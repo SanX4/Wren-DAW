@@ -1,9 +1,10 @@
-//! Gives the Windows programs the Wren icon in Explorer and shortcuts.
+//! Gives the Windows programs the Wren icon in Explorer and shortcuts, and the
+//! version details shown in their properties.
 //!
 //! It compiles `assets/wren.rc` with the Windows SDK's resource compiler
 //! (`rc.exe`) and links the result into the binaries. If `rc.exe` cannot be
-//! found, the build goes on without the icon and says so. The window's own icon
-//! is set in code and does not depend on this.
+//! found, the build goes on without them and says so. The window's own icon is
+//! set in code and does not depend on this.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,10 +21,22 @@ fn main() {
         println!("cargo:warning=rc.exe not found: the programs are built without the Wren icon. Set RC to its path.");
         return;
     };
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("wren.res");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let out = out_dir.join("wren.res");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let part = |name: &str| std::env::var(name).expect("Cargo sets the version");
+    let version = format!(
+        "#define WREN_VERSION_NUMBERS {},{},{},0\n#define WREN_VERSION_TEXT \"{}\"\n",
+        part("CARGO_PKG_VERSION_MAJOR"),
+        part("CARGO_PKG_VERSION_MINOR"),
+        part("CARGO_PKG_VERSION_PATCH"),
+        part("CARGO_PKG_VERSION"),
+    );
+    std::fs::write(out_dir.join("version.h"), version).expect("write version.h");
     let status = Command::new(&rc)
         .arg("/nologo")
+        .arg("/i")
+        .arg(&out_dir)
         .arg("/fo")
         .arg(&out)
         .arg(manifest.join("assets").join("wren.rc"))

@@ -1,6 +1,9 @@
 //! Machine settings (not project data), kept in `%APPDATA%\Wren`.
 //! Settings from `%APPDATA%\LightDAW`, the folder used before the rename, are
 //! copied over the first time.
+//!
+//! A portable copy (one with `portable.txt` beside the program) keeps them in
+//! its own `Data` folder instead.
 
 use ld_engine::PracticeSettings;
 use ld_engine::device::OutputChoice;
@@ -29,7 +32,34 @@ pub struct Settings {
 /// The files kept in the settings folder.
 const FILES: [&str; 2] = ["settings.json", "vst3-plugins.json"];
 
+/// A file with this name beside the program makes it portable: what Wren keeps
+/// then stays in the program's folder, and nothing goes to `%APPDATA%`.
+const PORTABLE_MARKER: &str = "portable.txt";
+
+/// The program's folder, if this is a portable copy.
+fn portable_root() -> Option<PathBuf> {
+    portable_folder(std::env::current_exe().ok()?.parent()?)
+}
+
+fn portable_folder(program_dir: &Path) -> Option<PathBuf> {
+    program_dir.join(PORTABLE_MARKER).is_file().then(|| program_dir.to_path_buf())
+}
+
+/// A portable copy writes down paths inside its own folder relative to it, so
+/// they still work when the folder moves or the drive gets another letter.
+fn path_to_keep(root: &Path, path: &Path) -> PathBuf {
+    path.strip_prefix(root).map_or_else(|_| path.to_path_buf(), Path::to_path_buf)
+}
+
+/// The other way round. Joining leaves a full path as it is.
+fn path_to_use(root: &Path, kept: &Path) -> PathBuf {
+    root.join(kept)
+}
+
 fn data_dir() -> Option<PathBuf> {
+    if let Some(root) = portable_root() {
+        return Some(root.join("Data"));
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
@@ -77,10 +107,14 @@ impl Settings {
 
     /// Falls back to defaults if the file is absent or unreadable.
     pub fn load() -> Self {
-        settings_file()
+        let mut settings: Self = settings_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(root) = portable_root() {
+            settings.last_project = settings.last_project.map(|kept| path_to_use(&root, &kept));
+        }
+        settings
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -88,12 +122,19 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self)?)
+        let mut kept = self.clone();
+        if let Some(root) = portable_root() {
+            kept.last_project = kept.last_project.map(|full| path_to_keep(&root, &full));
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&kept)?)
     }
 }
 
-/// Where recordings of a not-yet-saved project go.
+/// Where the demo song and recordings of a not-yet-saved project go.
 pub fn documents_dir() -> PathBuf {
+    if let Some(root) = portable_root() {
+        return root.join("Projects");
+    }
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(|home| PathBuf::from(home).join("Documents"))
@@ -149,6 +190,28 @@ mod tests {
         adopt_old_settings(&old, &new);
         assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_a_folder_with_the_marker_is_portable() {
+        let dir = std::env::temp_dir().join(format!("wren-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(portable_folder(&dir), None);
+        std::fs::write(dir.join(PORTABLE_MARKER), "").unwrap();
+        assert_eq!(portable_folder(&dir), Some(dir.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_portable_copy_keeps_working_after_it_moves() {
+        let (before, after) = (Path::new("E:\\Wren"), Path::new("G:\\Tools\\Wren"));
+        let kept = path_to_keep(before, &before.join("Projects").join("song.wren"));
+        assert!(kept.is_relative());
+        assert_eq!(path_to_use(after, &kept), after.join("Projects").join("song.wren"));
+        // A project outside the program's folder is kept as it is.
+        let elsewhere = Path::new("D:\\Music\\song.wren");
+        assert_eq!(path_to_keep(before, elsewhere), elsewhere);
+        assert_eq!(path_to_use(after, elsewhere), elsewhere);
     }
 
     #[test]

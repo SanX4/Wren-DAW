@@ -39,7 +39,7 @@ way: one window, one kind of track, and a practice room one key press away.
   <img src="crates/ld-app/assets/asio-compatible.png" alt="ASIO Compatible" width="120">
 </p>
 
-It is young (version 0.1.0) and does less than a big studio program. Please read
+It is young (still before version 1.0) and does less than a big studio program. Please read
 [what it cannot do yet](#what-it-cannot-do-yet).
 
 ## Screenshots
@@ -68,21 +68,37 @@ Cockos, the makers of REAPER.
 
 ## Download and install
 
-1. Get the zip from the [latest release](https://github.com/SanX4/Wren-DAW/releases/latest).
-2. Unzip it anywhere, for example into `Documents\Wren app`.
-3. Run `wren.exe`. There is nothing to install.
+Get Wren from the [latest release](https://github.com/SanX4/Wren-DAW/releases/latest).
+There are two editions of the same program:
 
-You need **64-bit Windows**; Wren has been tried on Windows 11 only. The program is
-not code-signed, so Windows SmartScreen may say it does not recognise it. The
-release page lists the zip's SHA-256 so you can check your download. If you choose
-to run it, click **More info**, then **Run anyway**.
+| Edition | File | Choose it if you want |
+|---|---|---|
+| **Setup** (recommended) | `Wren-<version>-windows-x64-setup.exe` | A Start menu entry, `.wren` files that open in Wren, and an uninstaller. No administrator rights needed. |
+| **Portable** | `Wren-<version>-windows-x64-portable.zip` | Nothing installed. Unzip it, also onto a USB drive, and run `wren.exe`. |
+
+The **setup** keeps your settings in `%APPDATA%\Wren` and puts demo songs and
+unsaved recordings in `Documents\Wren`. Uninstalling leaves both, so your work
+stays. The **portable** edition keeps them in the `Data` and `Projects` folders
+beside the program for as long as `portable.txt` is there. Keep it somewhere you
+can write to. Plugins you load may keep their own settings elsewhere.
+
+You need **64-bit Windows 10 or 11**; Wren has been tried on Windows 11 only. The
+files are not code-signed, so Windows SmartScreen may say it does not recognise
+them. Each release has a `SHA256SUMS.txt` so you can check your download:
+
+```powershell
+Get-FileHash .\Wren-*-setup.exe -Algorithm SHA256
+```
+
+If the result matches and you choose to run it, click **More info**, then
+**Run anyway**. What changed in each version is in the [changelog](CHANGELOG.md).
 
 ## How to use it
 
 ### Hear something in one minute
 
 1. Choose **File > Open demo project**. Wren makes a three-track song in
-   `Documents\Wren`.
+   `Documents\Wren` (in its `Projects` folder if it is the portable edition).
 2. Press **Space** to play and stop.
 3. Click **FX** on a track to change its effects.
 
@@ -171,7 +187,7 @@ panel; if sound stops after a change there, press **Apply** again.
 
 ## How well is it tested
 
-190 automated tests run without a sound card: sample-exact checks of editing and
+192 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and a test VST3 plugin that is loaded, changed, saved,
 reopened and exported.
@@ -205,6 +221,19 @@ the `LICENSE.txt` inside it.
 
 Run the tests with `cargo test --workspace`.
 
+### Make the downloads
+
+With what the ASIO build needs and [Inno Setup](https://jrsoftware.org/isinfo.php)
+6.6 or newer (6.7.3 was used), this builds the setup, the portable zip and
+`SHA256SUMS.txt` into `target\dist\release`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\package.ps1
+```
+
+The setup is described in [installer/wren.iss](installer/wren.iss). Its pictures
+come from `installer/make_images.py` (Python with Pillow).
+
 ### Command line
 
 ```powershell
@@ -224,6 +253,7 @@ Also `plugins [--rescan]`, `demo <folder>`, `devices` and
 | `crates/ld-engine` | Real-time mixing, export, recording, devices. |
 | `crates/ld-vst` | VST3 plugins: finding them, running them, their settings and windows. |
 | `crates/ld-app` | The editor (egui) and the command-line tool. |
+| `installer` | The Windows setup, the portable edition's files and the packaging script. |
 | `vendor/soundcraft` | VST3 host code from SoundCraft. See [what it is and what changed](vendor/soundcraft/VENDORED.md). |
 
 See [architecture](docs/architecture.md) for how they fit together and where new

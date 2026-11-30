@@ -1061,7 +1061,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "ld-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "ld-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1085,11 +1085,11 @@ dependencies = [
 
 [[package]]
 name = "ld-dsp"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "ld-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asio-sys",
  "cpal",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "ld-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hound",
  "symphonia",
@@ -1111,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "ld-vst"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ld-core",
  "ld-dsp",
