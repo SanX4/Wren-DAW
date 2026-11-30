@@ -1,0 +1,355 @@
+//! The whole path with a real VST3 file: the small test plugin that comes with
+//! the host library is built, then loaded, run, saved and exported.
+//!
+//! Its "Fixture Gain" multiplies by twice its one stored value. It also reports
+//! a delay of 3 samples that it does not really have, which shows what the
+//! engine does with a reported delay.
+
+use ld_core::{Blob, ClipId, FxId, Project, TrackId};
+use ld_engine::render::{RenderError, RenderOptions, prepare};
+use ld_engine::{LiveOptions, LoadedMedia, MediaLibrary, engine};
+use ld_media::AudioData;
+use ld_vst::scan::{Catalog, PluginEntry, ScannedFile};
+use ld_vst::{PluginHost, PluginStatus};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+const SR: u32 = 48_000;
+const REPORTED_LATENCY: usize = 3;
+
+/// Builds the test plugin once and installs it as a `.vst3` folder.
+fn bundle() -> &'static Path {
+    static BUNDLE: OnceLock<PathBuf> = OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        // Built from a copy, so that nothing is written into the vendored code.
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/soundcraft/vst3-host/tests/fixture");
+        let copy = tmp.join("vst3-fixture-source");
+        std::fs::create_dir_all(copy.join("src")).unwrap();
+        for file in ["Cargo.toml", "src/lib.rs"] {
+            std::fs::copy(original.join(file), copy.join(file)).unwrap();
+        }
+        let target = tmp.join("vst3-fixture-target");
+        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .args(["build", "--offline", "--quiet", "--manifest-path"])
+            .arg(copy.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target)
+            .env_remove("RUSTFLAGS")
+            .status()
+            .expect("run cargo");
+        assert!(status.success(), "building the test plugin failed");
+        let bundle = tmp.join(format!("installed-{}", std::process::id())).join("Fixture.vst3");
+        let (folder, library, built) = if cfg!(windows) {
+            ("x86_64-win", "Fixture.vst3", "vst3_fixture.dll")
+        } else if cfg!(target_os = "macos") {
+            ("MacOS", "Fixture", "libvst3_fixture.dylib")
+        } else {
+            ("x86_64-linux", "Fixture.so", "libvst3_fixture.so")
+        };
+        let folder = bundle.join("Contents").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(target.join("debug").join(built), folder.join(library)).unwrap();
+        bundle
+    })
+}
+
+fn catalog() -> Catalog {
+    let plugins: Vec<PluginEntry> = soundcraft_vst3_host::load_bundle(bundle())
+        .unwrap()
+        .into_iter()
+        .map(|d| PluginEntry {
+            kind: d.id,
+            name: d.name,
+            vendor: d.vendor,
+            version: d.version,
+            instrument: d.is_instrument,
+            file: bundle().to_path_buf(),
+        })
+        .collect();
+    Catalog {
+        files: vec![ScannedFile { path: bundle().to_path_buf(), stamp: Default::default(), plugins, error: None }],
+    }
+}
+
+fn gain_kind() -> String {
+    catalog().plugins().find(|p| p.name == "Fixture Gain").unwrap().kind.clone()
+}
+
+/// The test plugin's settings, in the host library's container: the processor's
+/// stored value and no separate controller state.
+fn settings(stored: f64) -> Blob {
+    let mut bytes = b"SCV3".to_vec();
+    bytes.extend_from_slice(&8_u32.to_le_bytes());
+    bytes.extend_from_slice(&stored.to_le_bytes());
+    bytes.extend_from_slice(&0_u32.to_le_bytes());
+    Blob::new(bytes)
+}
+
+/// The processor's stored value in settings the plugin has given. After it
+/// comes the window side's own state.
+fn stored_value(settings: &Option<Blob>) -> f64 {
+    let bytes = settings.as_ref().expect("settings are stored").bytes();
+    assert!(bytes.starts_with(b"SCV3"));
+    f64::from_le_bytes(bytes[8..16].try_into().unwrap())
+}
+
+fn source() -> Vec<f32> {
+    (0..4_800).map(|i| (i % 97) as f32 / 400.0 - 0.1).collect()
+}
+
+struct Song {
+    project: Project,
+    library: MediaLibrary,
+    track: TrackId,
+    _clip: ClipId,
+    plugin: FxId,
+}
+
+fn song(stored: Option<Blob>) -> Song {
+    let mut project = Project::default();
+    let mut library = MediaLibrary::new(SR);
+    let track = project.add_track("Guitar");
+    let audio = AudioData::new(vec![source()], SR);
+    let media = project.add_media("di.wav".into(), audio.duration(), 1, SR);
+    library.insert("di.wav".into(), LoadedMedia::new(audio, SR));
+    let clip = project.add_audio_clip(track, media, 0.0).unwrap();
+    let plugin = project.add_fx(Some(track), &gain_kind(), Default::default()).unwrap();
+    project.fx_slot_mut(plugin).unwrap().state = stored;
+    Song { project, library, track, _clip: clip, plugin }
+}
+
+fn options() -> RenderOptions {
+    RenderOptions { start: 0.0, end: 0.1, include_tail: false, sample_rate: SR }
+}
+
+fn export(song: &Song, host: &mut PluginHost) -> Vec<f32> {
+    let prepared = prepare(&song.project, &song.library, options(), &mut host.offline()).unwrap();
+    // Exports run on a worker thread, and the instance is dropped there.
+    let left = std::thread::spawn(move || prepared.run(|_| true).unwrap().audio.left().to_vec())
+        .join()
+        .unwrap();
+    host.collect();
+    left
+}
+
+/// What the export should be when the plugin multiplies by `gain`. The reported
+/// delay is cut from the front of the render.
+fn assert_gain(output: &[f32], gain: f32) {
+    let source = source();
+    assert_eq!(output.len(), source.len());
+    for i in 0..source.len() - REPORTED_LATENCY {
+        let want = gain * source[i + REPORTED_LATENCY];
+        assert!((output[i] - want).abs() < 1.0e-6, "sample {i}: {} against {want}", output[i]);
+    }
+}
+
+/// Runs the live engine long enough to pass the transport's fade-in and gives
+/// the gain it applied.
+fn live_gain(song: &Song, host: &mut PluginHost) -> f32 {
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), host));
+    assert!(controller.unavailable_plugins().is_empty(), "{:?}", host.status(song.project.fx_slot(song.plugin).unwrap()));
+    controller.play();
+    let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+    processor.process(&mut left, &mut right);
+    assert_eq!(controller.shared().plugin_latency(), REPORTED_LATENCY as u64);
+    let source = source();
+    let at = (500..1_000).find(|&i| source[i].abs() > 0.05).unwrap();
+    left[at] / source[at]
+}
+
+#[test]
+fn a_plugin_processes_the_export_with_its_stored_settings() {
+    let mut host = PluginHost::new(catalog());
+    assert_gain(&export(&song(Some(settings(0.25))), &mut host), 0.5);
+    assert_gain(&export(&song(Some(settings(1.0))), &mut host), 2.0);
+}
+
+#[test]
+fn a_new_plugin_puts_its_settings_into_the_project() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(None);
+    let (mut controller, _processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(
+        matches!(host.status(slot), PluginStatus::Running { latency: 3, has_window: true, window_open: false, warning: None }),
+        "{:?}",
+        host.status(slot)
+    );
+    host.poll(&mut song.project);
+    let stored = song.project.fx_slot(song.plugin).unwrap().state.clone().expect("settings were stored");
+    assert!(stored.bytes().starts_with(b"SCV3"));
+    // Reading them again changes nothing.
+    let before = song.project.clone();
+    host.capture(&mut song.project);
+    host.poll(&mut song.project);
+    assert!(song.project.same_content(&before));
+}
+
+#[test]
+fn loading_stored_settings_is_not_an_edit() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(Some(settings(0.25)));
+    let before = song.project.clone();
+    assert!((live_gain(&song, &mut host) - 0.5).abs() < 1.0e-6);
+    host.capture(&mut song.project);
+    host.poll(&mut song.project);
+    assert!(song.project.same_content(&before));
+}
+
+#[test]
+fn settings_survive_saving_and_reopening() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("saved-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("song.wren");
+    let mut first = song(None);
+    {
+        let mut host = PluginHost::new(catalog());
+        let (mut controller, _processor) = engine(SR);
+        assert!(controller.update_with_plugins(&first.project, &first.library, LiveOptions::default(), &mut host));
+        host.poll(&mut first.project);
+    }
+    // Stands for a change made in the plugin's window.
+    first.project.fx_slot_mut(first.plugin).unwrap().state = Some(settings(0.75));
+    ld_core::persist::save(&first.project, &file).unwrap();
+
+    let mut reopened = song(None);
+    reopened.project = ld_core::persist::load(&file).unwrap();
+    // The media path became relative to the project folder; only the plugin
+    // matters here.
+    reopened.library = {
+        let mut library = MediaLibrary::new(SR);
+        for media in &reopened.project.media {
+            library.insert(media.path.clone(), LoadedMedia::new(AudioData::new(vec![source()], SR), SR));
+        }
+        library
+    };
+    assert_gain(&export(&reopened, &mut PluginHost::new(catalog())), 1.5);
+}
+
+#[test]
+fn another_project_does_not_inherit_a_running_plugin() {
+    let mut host = PluginHost::new(catalog());
+    let first = song(Some(settings(0.25)));
+    let second = song(Some(settings(1.0)));
+    assert_eq!(first.plugin, second.plugin, "both projects number their slots alike");
+    let (mut controller, mut processor) = engine(SR);
+    let mut play = |song: &Song, host: &mut PluginHost| {
+        assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), host));
+        controller.seek(0.0);
+        controller.play();
+        let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+        processor.process(&mut left, &mut right);
+        let source = source();
+        let at = (500..1_000).find(|&i| source[i].abs() > 0.05).unwrap();
+        left[at] / source[at]
+    };
+    assert!((play(&first, &mut host) - 0.5).abs() < 1.0e-6);
+    host.forget_all();
+    assert!((play(&second, &mut host) - 2.0).abs() < 1.0e-6);
+}
+
+#[test]
+fn settings_that_cannot_be_restored_are_kept_and_reported() {
+    let mut host = PluginHost::new(catalog());
+    // The test plugin refuses a stored value outside 0 to 1.
+    let mut song = song(Some(settings(7.0)));
+    let before = song.project.clone();
+    live_gain(&song, &mut host);
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(matches!(host.status(slot), PluginStatus::Running { warning: Some(_), .. }));
+    host.capture(&mut song.project);
+    host.poll(&mut song.project);
+    assert!(song.project.same_content(&before), "the unreadable settings are still there");
+
+    let mut offline = host.offline();
+    let error = prepare(&song.project, &song.library, options(), &mut offline).err();
+    assert!(matches!(error, Some(RenderError::MissingPlugins(_))), "{error:?}");
+    assert!(offline.problems()[0].contains("settings"), "{:?}", offline.problems());
+}
+
+#[test]
+fn a_plugin_that_is_not_installed_is_reported_and_kept() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(Some(settings(0.25)));
+    let slot = song.project.fx_slot_mut(song.plugin).unwrap();
+    slot.kind = "vst3:00000000000000000000000000000000".into();
+    slot.name = Some("Lost Amp".into());
+    let before = song.project.clone();
+    let (mut controller, _processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert_eq!(controller.unavailable_plugins(), ["Lost Amp"]);
+    host.capture(&mut song.project);
+    host.poll(&mut song.project);
+    assert!(song.project.same_content(&before));
+    let slot = song.project.fx_slot(song.plugin).unwrap().clone();
+    assert_eq!(host.status(&slot), PluginStatus::Failed("It is not installed on this computer."));
+
+    // Once it is gone from the project it is forgotten.
+    song.project.remove_fx(Some(song.track), song.plugin);
+    host.poll(&mut song.project);
+    assert_eq!(host.status(&slot), PluginStatus::Waiting);
+}
+
+/// "Gain" in the test plugin. It shows 0 to 2 and stores half of that.
+const GAIN: &str = "7";
+
+/// What a plugin's window reports has to reach the half of the plugin that
+/// makes the sound. The test plugin keeps the two apart, as many do.
+#[test]
+fn a_setting_changed_in_the_window_reaches_the_sound_and_the_project() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(Some(settings(0.25)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    host.poll(&mut song.project);
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+    assert!(!host.change_setting(song.plugin, "no such setting", 1.0));
+
+    controller.play();
+    let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+    processor.process(&mut left, &mut right);
+    let source = source();
+    let at = (500..1_000).find(|&i| source[i].abs() > 0.05).unwrap();
+    assert!((left[at] / source[at] - 1.5).abs() < 1.0e-6, "gain {}", left[at] / source[at]);
+
+    // The project follows once the plugin has settled.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    host.poll(&mut song.project);
+    assert_eq!(stored_value(&song.project.fx_slot(song.plugin).unwrap().state), 0.75);
+}
+
+#[test]
+fn a_bypassed_plugin_still_takes_in_changes() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(Some(settings(0.25)));
+    song.project.fx_slot_mut(song.plugin).unwrap().bypass = true;
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    host.poll(&mut song.project);
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+
+    let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+    controller.play();
+    processor.process(&mut left, &mut right);
+    let source = source();
+    let at = (500..1_000).find(|&i| source[i].abs() > 0.05).unwrap();
+    assert!((left[at] / source[at] - 1.0).abs() < 1.0e-6, "bypassed sound is untouched");
+
+    // As when saving: the settings are read without waiting.
+    host.capture(&mut song.project);
+    assert_eq!(stored_value(&song.project.fx_slot(song.plugin).unwrap().state), 0.75);
+}
+
+#[test]
+fn windows_only_open_on_the_main_thread() {
+    let mut host = PluginHost::new(catalog());
+    let song = song(None);
+    live_gain(&song, &mut host);
+    // Tests do not run on the main thread, so no window appears.
+    let error = host.open_window(song.plugin).unwrap_err();
+    assert!(error.contains("main thread"), "{error}");
+}

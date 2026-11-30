@@ -1,0 +1,311 @@
+//! The effect chain window. Controls are generated from each effect's
+//! parameter list, so new effects need no UI code.
+
+use super::{App, theme};
+use eframe::egui::{self, RichText, Ui, Vec2};
+use ld_core::{FxId, FxSlot, Project, TrackId};
+use ld_dsp::{ParamSpec, Scale};
+use ld_vst::{PluginHost, PluginStatus};
+
+pub(super) fn show(app: &mut App, ctx: &egui::Context) {
+    let Some(target) = app.fx_window else { return };
+    let title = match target {
+        None => "FX: Master".to_string(),
+        Some(id) => match app.session.project.track(id) {
+            Some(track) => format!("FX: {}", track.name),
+            // The track was deleted or the edit that made it was undone.
+            None => {
+                app.fx_window = None;
+                return;
+            }
+        },
+    };
+    let mut open = true;
+    egui::Window::new(title)
+        .id(egui::Id::unique("fx-window"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos([300.0, 120.0])
+        .show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui(Vec2::new(210.0, 300.0), |ui| {
+                    ui.vertical(|ui| chain_list(app, ui, target));
+                });
+                ui.separator();
+                ui.allocate_ui(Vec2::new(380.0, 300.0), |ui| {
+                    ui.vertical(|ui| parameters(app, ui, target));
+                });
+            });
+        });
+    if !open {
+        app.fx_window = None;
+    }
+}
+
+enum Action {
+    Remove(FxId),
+    Move(FxId, usize),
+}
+
+fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
+    ui.set_min_width(200.0);
+    let chain: Vec<(FxId, String, bool)> = app
+        .session
+        .project
+        .fx_chain(target)
+        .map(|c| c.iter().map(|f| (f.id, display_name(&app.plugins, f), f.bypass)).collect())
+        .unwrap_or_default();
+    if app.fx_selected.is_none_or(|s| chain.iter().all(|f| f.0 != s)) {
+        app.fx_selected = chain.first().map(|f| f.0);
+    }
+    let mut action = None;
+    if chain.is_empty() {
+        ui.label(egui::RichText::new("No effects yet.").color(theme::TEXT_DIM));
+    }
+    for (index, (id, name, bypass)) in chain.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let mut enabled = !bypass;
+            if ui.checkbox(&mut enabled, "").on_hover_text("Enable or bypass").changed() {
+                app.session.begin("Bypass effect");
+                if let Some(slot) = app.session.project.fx_chain_mut(target).and_then(|c| c.iter_mut().find(|f| f.id == *id)) {
+                    slot.bypass = !enabled;
+                }
+            }
+            if ui.selectable_label(app.fx_selected == Some(*id), name).clicked() {
+                app.fx_selected = Some(*id);
+            }
+            if app.fx_selected == Some(*id) {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if index > 0 && ui.small_button("Up").on_hover_text("Earlier in the chain").clicked() {
+                    action = Some(Action::Move(*id, index - 1));
+                }
+                if index + 1 < chain.len() && ui.small_button("Down").on_hover_text("Later in the chain").clicked() {
+                    action = Some(Action::Move(*id, index + 1));
+                }
+                if ui.small_button("Remove").clicked() {
+                    action = Some(Action::Remove(*id));
+                }
+            }
+        });
+    }
+    match action {
+        Some(Action::Remove(id)) => {
+            // So that undo brings a plugin back as it is now.
+            app.capture_plugins();
+            app.session.begin("Remove effect");
+            app.session.project.remove_fx(target, id);
+        }
+        Some(Action::Move(id, to)) => {
+            app.session.begin("Reorder effects");
+            app.session.project.move_fx(target, id, to);
+        }
+        None => {}
+    }
+    ui.add_space(6.0);
+    ui.menu_button("+ Add effect", |ui| {
+        for spec in ld_dsp::EFFECTS {
+            if ui.button(spec.name).clicked() {
+                app.fx_selected = app.session.add_effect(target, spec.kind);
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.menu_button("VST3 plugins", |ui| plugin_menu(app, ui, target));
+    });
+}
+
+/// What the chain list calls a slot.
+fn display_name(plugins: &PluginHost, slot: &FxSlot) -> String {
+    if let Some(spec) = ld_dsp::find(&slot.kind) {
+        return spec.name.to_string();
+    }
+    if !Project::is_plugin_kind(&slot.kind) {
+        return format!("{} (unavailable)", slot.kind);
+    }
+    let name = plugin_name(plugins, slot);
+    match plugins.status(slot) {
+        PluginStatus::Failed(_) => format!("{name} (not loaded)"),
+        _ => name,
+    }
+}
+
+fn plugin_name(plugins: &PluginHost, slot: &FxSlot) -> String {
+    slot.name
+        .clone()
+        .or_else(|| plugins.catalog().find(&slot.kind).map(|p| p.name.clone()))
+        .unwrap_or_else(|| slot.kind.clone())
+}
+
+/// The installed plugins, under their makers' names.
+fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
+    ui.set_min_width(240.0);
+    let scanning = app.plugins.scan_progress().map(|(done, total, _)| (done, total));
+    if let Some((done, total)) = scanning {
+        ui.label(RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::ACCENT));
+    }
+    let found: Vec<(String, String, String)> = app
+        .plugins
+        .catalog()
+        .effects()
+        .into_iter()
+        .map(|p| (p.kind.clone(), p.name.clone(), p.vendor.clone()))
+        .collect();
+    if found.is_empty() && scanning.is_none() {
+        ui.label(RichText::new("No VST3 effects found.").color(theme::TEXT_DIM));
+    }
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        let mut maker = None;
+        for (kind, name, vendor) in &found {
+            if maker != Some(vendor) {
+                maker = Some(vendor);
+                let shown = if vendor.is_empty() { "Unknown maker" } else { vendor };
+                ui.label(RichText::new(shown).size(11.0).color(theme::TEXT_DIM));
+            }
+            if ui.button(name).clicked() {
+                app.add_plugin(target, kind, name);
+                ui.close();
+            }
+        }
+    });
+    ui.separator();
+    if ui.add_enabled(scanning.is_none(), egui::Button::new("Scan plugins again")).clicked() {
+        app.rescan_plugins();
+        ui.close();
+    }
+}
+
+/// The right side of the window for a plugin: its state and the way into its
+/// own window, where its settings are.
+fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
+    let Some(slot) = app.session.project.fx_slot(id).cloned() else { return };
+    ui.heading(plugin_name(&app.plugins, &slot));
+    if let Some(entry) = app.plugins.catalog().find(&slot.kind) {
+        let maker = format!("{}  {}", entry.vendor, entry.version);
+        ui.label(RichText::new(maker.trim()).color(theme::TEXT_DIM));
+    }
+    ui.add_space(8.0);
+    let (mut open, mut close) = (false, false);
+    match app.plugins.status(&slot) {
+        PluginStatus::Running { latency, has_window, window_open, warning } => {
+            if has_window {
+                ui.horizontal(|ui| {
+                    let label = if window_open { "Show plugin window" } else { "Open plugin window" };
+                    open = ui.button(label).clicked();
+                    if window_open {
+                        close = ui.button("Close it").clicked();
+                    }
+                });
+            } else {
+                ui.label("This plugin has no window of its own, so Wren cannot change its settings yet.");
+            }
+            if latency > 0 {
+                let ms = latency as f64 / f64::from(app.audio.rate()) * 1000.0;
+                ui.label(format!("It delays audio by {ms:.1} ms. The other tracks are held back to match."));
+            }
+            if let Some(warning) = warning {
+                ui.label(RichText::new(warning).color(theme::SOLO));
+            }
+        }
+        PluginStatus::Waiting if app.audio.controller.is_none() => {
+            ui.label("Plugins load when an audio device is open.");
+        }
+        PluginStatus::Waiting => {
+            ui.label("Loading...");
+        }
+        PluginStatus::Failed(reason) => {
+            ui.label(RichText::new(format!("Could not be loaded. {reason}")).color(theme::SOLO));
+            ui.label("Audio passes through it, and its settings stay in the project.");
+        }
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Its settings are saved with the project. Undo does not change them.").color(theme::TEXT_DIM));
+    if open {
+        // Opened later in this frame, while this window is still the active one.
+        app.window_wanted = Some(id);
+    }
+    if close {
+        app.plugins.close_window(id, &mut app.session.project);
+    }
+}
+
+fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
+    ui.set_min_width(370.0);
+    let selected_plugin = app
+        .fx_selected
+        .filter(|&id| app.session.project.fx_slot(id).is_some_and(|f| Project::is_plugin_kind(&f.kind)));
+    if let Some(id) = selected_plugin {
+        plugin_panel(app, ui, id);
+        return;
+    }
+    let Some(slot) = app
+        .session
+        .project
+        .fx_chain_mut(target)
+        .and_then(|c| c.iter_mut().find(|f| Some(f.id) == app.fx_selected))
+    else {
+        ui.label(egui::RichText::new("Add an effect to edit it here.").color(theme::TEXT_DIM));
+        return;
+    };
+    let Some(spec) = ld_dsp::find(&slot.kind) else {
+        ui.label(format!(
+            "This build does not include the effect \"{}\". It stays in the project and audio passes through it.",
+            slot.kind
+        ));
+        return;
+    };
+    ui.heading(spec.name);
+    ui.add_space(4.0);
+    let values = spec.resolve_params(&slot.params);
+    egui::Grid::new(("fx-params", slot.id)).num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+        for (param, current) in spec.params.iter().zip(values) {
+            ui.label(param.name);
+            if let Some(value) = control(ui, param, current) {
+                slot.params.insert(param.id.to_string(), value);
+            }
+            ui.end_row();
+        }
+    });
+    ui.add_space(8.0);
+    if ui.button("Reset to defaults").clicked() {
+        slot.params = spec.default_params();
+    }
+}
+
+/// Draws the control for one parameter and returns a new value if it changed.
+fn control(ui: &mut Ui, param: &ParamSpec, current: f32) -> Option<f32> {
+    let mut value = current;
+    match param.scale {
+        Scale::Toggle => {
+            let mut on = current >= 0.5;
+            if ui.checkbox(&mut on, "").changed() {
+                value = if on { 1.0 } else { 0.0 };
+            }
+        }
+        Scale::Choice(options) => {
+            let selected = (current.round() as usize).min(options.len() - 1);
+            egui::ComboBox::from_id_salt(param.id)
+                .selected_text(options[selected])
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for (index, option) in options.iter().enumerate() {
+                        if ui.selectable_label(index == selected, *option).clicked() {
+                            value = index as f32;
+                        }
+                    }
+                });
+        }
+        Scale::Linear | Scale::Logarithmic => {
+            ui.spacing_mut().slider_width = 220.0;
+            let decimals = if param.max - param.min >= 100.0 { 0 } else { 2 };
+            let suffix = if param.unit.is_empty() { String::new() } else { format!(" {}", param.unit) };
+            ui.add(
+                egui::Slider::new(&mut value, param.min..=param.max)
+                    .logarithmic(param.scale == Scale::Logarithmic)
+                    .fixed_decimals(decimals)
+                    .suffix(suffix),
+            );
+        }
+    }
+    (value != current).then(|| param.clamp(value))
+}

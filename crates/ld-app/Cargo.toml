@@ -1,0 +1,38 @@
+[package]
+name = "ld-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ld-core.workspace = true
+ld-media.workspace = true
+ld-dsp.workspace = true
+ld-engine.workspace = true
+ld-vst.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# Developer tool: `wren --screenshot <file.png>` saves the window and exits.
+ui-test = []
+# ASIO drivers. Building it needs Steinberg's ASIO SDK and libclang: see the README.
+asio = ["ld-engine/asio"]
+
+[lib]
+name = "ld_app"
+path = "src/lib.rs"
+
+# The editor. No console window in release builds.
+[[bin]]
+name = "wren"
+path = "src/main.rs"
+
+# Command-line rendering and diagnostics.
+[[bin]]
+name = "wren-cli"
+path = "src/bin/wren-cli.rs"

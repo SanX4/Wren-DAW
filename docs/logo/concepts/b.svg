@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- B v2: low start, high kick, a round head on the first stroke. -->
+  <polyline points="44,116 84,204 128,128 172,204 222,40" fill="none" stroke="#000" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="44" cy="88" r="22" fill="#000"/>
+</svg>

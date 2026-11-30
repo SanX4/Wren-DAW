@@ -1,0 +1,22 @@
+[package]
+name = "ld-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ld-core.workspace = true
+ld-media.workspace = true
+ld-dsp.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+hound.workspace = true
+serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+asio-sys = { workspace = true, optional = true }
+
+[features]
+# ASIO drivers. Building it needs Steinberg's ASIO SDK and libclang: see the README.
+asio = ["cpal/asio", "dep:asio-sys"]

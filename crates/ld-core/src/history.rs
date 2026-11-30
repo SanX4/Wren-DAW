@@ -1,0 +1,174 @@
+//! Undo and redo.
+//!
+//! The history stores whole-project snapshots. A project holds no sample data,
+//! so a snapshot is small, and every edit is undoable without the edit code
+//! having to describe how to reverse itself.
+
+use crate::model::Project;
+
+const DEFAULT_LIMIT: usize = 200;
+
+struct Entry {
+    label: String,
+    project: Project,
+}
+
+pub struct History {
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    pending: Option<Entry>,
+    limit: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::with_limit(DEFAULT_LIMIT)
+    }
+}
+
+impl History {
+    pub fn with_limit(limit: usize) -> Self {
+        Self { undo: Vec::new(), redo: Vec::new(), pending: None, limit: limit.max(1) }
+    }
+
+    /// Remembers the state before an edit. A gesture such as a drag calls this
+    /// once when it starts; further calls before `commit` are ignored.
+    pub fn begin(&mut self, label: &str, current: &Project) {
+        if self.pending.is_none() {
+            self.pending = Some(Entry { label: label.to_string(), project: current.clone() });
+        }
+    }
+
+    /// Finishes an edit. Returns false when nothing actually changed, in which
+    /// case no undo step is created.
+    pub fn commit(&mut self, current: &Project) -> bool {
+        let Some(entry) = self.pending.take() else { return false };
+        if entry.project.same_content(current) {
+            return false;
+        }
+        self.undo.push(entry);
+        if self.undo.len() > self.limit {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        true
+    }
+
+    /// A complete edit in one call.
+    pub fn edit<R>(&mut self, label: &str, project: &mut Project, f: impl FnOnce(&mut Project) -> R) -> R {
+        // A gesture that is still open is closed first so it keeps its own step.
+        self.commit(project);
+        self.begin(label, project);
+        let result = f(project);
+        self.commit(project);
+        result
+    }
+
+    pub fn undo(&mut self, project: &mut Project) -> Option<String> {
+        self.commit(project);
+        let entry = self.undo.pop()?;
+        let label = entry.label.clone();
+        let replaced = restore(project, entry.project);
+        self.redo.push(Entry { label: label.clone(), project: replaced });
+        Some(label)
+    }
+
+    pub fn redo(&mut self, project: &mut Project) -> Option<String> {
+        self.commit(project);
+        let entry = self.redo.pop()?;
+        let label = entry.label.clone();
+        let replaced = restore(project, entry.project);
+        self.undo.push(Entry { label: label.clone(), project: replaced });
+        Some(label)
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|e| e.label.as_str())
+    }
+
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.pending = None;
+    }
+}
+
+fn restore(project: &mut Project, mut snapshot: Project) -> Project {
+    snapshot.next_id = snapshot.next_id.max(project.next_id);
+    std::mem::replace(project, snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_and_redo_walk_through_edits() {
+        let mut p = Project::default();
+        let mut h = History::default();
+        h.edit("Add track", &mut p, |p| p.add_track("A"));
+        h.edit("Add track", &mut p, |p| p.add_track("B"));
+        assert_eq!(h.undo(&mut p).as_deref(), Some("Add track"));
+        assert_eq!(p.tracks.len(), 1);
+        h.undo(&mut p);
+        assert!(p.tracks.is_empty());
+        assert_eq!(h.undo(&mut p), None);
+        h.redo(&mut p);
+        h.redo(&mut p);
+        assert_eq!(p.tracks.len(), 2);
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step() {
+        let mut p = Project::default();
+        let mut h = History::default();
+        for i in 0..50 {
+            h.begin("Change tempo", &p);
+            p.set_tempo(100.0 + i as f64);
+        }
+        assert!(h.commit(&p));
+        h.undo(&mut p);
+        assert_eq!(p.tempo_bpm, 120.0);
+        assert_eq!(h.undo_label(), None);
+    }
+
+    #[test]
+    fn a_gesture_that_changes_nothing_leaves_redo_intact() {
+        let mut p = Project::default();
+        let mut h = History::default();
+        h.edit("Add track", &mut p, |p| p.add_track("A"));
+        h.undo(&mut p);
+        h.begin("Click", &p);
+        assert!(!h.commit(&p));
+        assert_eq!(h.redo_label(), Some("Add track"));
+    }
+
+    #[test]
+    fn ids_are_not_reused_after_undo() {
+        let mut p = Project::default();
+        let mut h = History::default();
+        let first = h.edit("Add track", &mut p, |p| p.add_track("A"));
+        h.undo(&mut p);
+        let second = h.edit("Add track", &mut p, |p| p.add_track("B"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut p = Project::default();
+        let mut h = History::with_limit(3);
+        for _ in 0..10 {
+            h.edit("Add track", &mut p, |p| p.add_track(""));
+        }
+        let mut steps = 0;
+        while h.undo(&mut p).is_some() {
+            steps += 1;
+        }
+        assert_eq!(steps, 3);
+        assert_eq!(p.tracks.len(), 7);
+    }
+}

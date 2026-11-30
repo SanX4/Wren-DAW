@@ -1,0 +1,782 @@
+//! Runs the real editor frame without a window and drives it with mouse and
+//! keyboard events. The audio engine runs too, with the test in place of the
+//! sound card.
+
+use super::audio::Audio;
+use super::{App, dialogs};
+use crate::session::Session;
+use crate::settings::Settings;
+use eframe::egui::{
+    self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, TouchPhase,
+    Vec2, ViewportCommand, ViewportEvent, ViewportId,
+};
+use ld_core::{ClipId, Project, TrackId};
+use ld_engine::{LoadedMedia, Processor, engine};
+use ld_media::AudioData;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const RATE: u32 = 48_000;
+const BLOCK: usize = 800;
+/// A point on the clip that is clear of its handles and edges.
+const BODY: f32 = 0.6;
+/// A point just under the top edge: item volume and fade handles.
+const TOP: f32 = 0.05;
+
+struct Harness {
+    ctx: egui::Context,
+    app: App,
+    processor: Processor,
+    time: f64,
+    /// Loudest sample the engine produced since the last reset.
+    loudest: f32,
+}
+
+impl Harness {
+    /// Two tracks at 120 BPM. The first holds a clip from 2 s to 6 s, cut from
+    /// an 8 s file.
+    fn new() -> (Harness, TrackId, TrackId, ClipId) {
+        let tone: Vec<f32> = (0..RATE * 8)
+            .map(|i| 0.25 * (i as f32 * 220.0 * std::f32::consts::TAU / RATE as f32).sin())
+            .collect();
+        let file = PathBuf::from("C:\\wren-test\\tone.wav");
+
+        let mut project = Project::default();
+        let first = project.add_track("A");
+        let second = project.add_track("B");
+        let media = project.add_media(file.clone(), 8.0, 1, RATE);
+        let clip = project.add_audio_clip(first, media, 2.0).expect("clip");
+        project.trim_clip_end(clip, 6.0);
+
+        let ctx = egui::Context::default();
+        let (controller, processor) = engine(RATE);
+        let mut app = App::with_audio(&ctx, Settings::default(), Audio::detached(controller));
+        app.audio.insert(file, LoadedMedia::new(AudioData::new(vec![tone], RATE), RATE));
+        app.session = Session::open(project, None);
+
+        let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0 };
+        harness.settle();
+        (harness, first, second, clip)
+    }
+
+    /// One UI frame followed by one block of audio.
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+            time: Some(self.time),
+            focused: true,
+            events,
+            ..RawInput::default()
+        };
+        let app = &mut self.app;
+        let mut output = self.ctx.run_ui(input, |ui| app.frame(ui));
+        // There is no renderer to give the font texture to.
+        output.textures_delta.clear();
+        let (mut left, mut right) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+        self.processor.process(&mut left, &mut right);
+        self.loudest = left.iter().chain(&right).fold(self.loudest, |m, s| m.max(s.abs()));
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn button(pos: Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::PointerButton { pos, button, pressed, modifiers }
+    }
+
+    fn click_with(&mut self, at: Pos2, modifiers: Modifiers) {
+        // Long enough that this is not the second half of a double click.
+        self.time += 1.0;
+        self.frame(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(at)]);
+        self.frame(vec![Self::button(at, PointerButton::Primary, true, modifiers)]);
+        self.frame(vec![Self::button(at, PointerButton::Primary, false, modifiers)]);
+        self.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    }
+
+    fn click(&mut self, at: Pos2) {
+        self.click_with(at, Modifiers::NONE);
+    }
+
+    fn double_click(&mut self, at: Pos2) {
+        self.time += 1.0;
+        self.frame(vec![Event::PointerMoved(at)]);
+        for _ in 0..2 {
+            self.frame(vec![Self::button(at, PointerButton::Primary, true, Modifiers::NONE)]);
+            self.frame(vec![Self::button(at, PointerButton::Primary, false, Modifiers::NONE)]);
+        }
+        self.settle();
+    }
+
+    fn drag_with(&mut self, from: Pos2, to: Pos2, modifiers: Modifiers) {
+        self.time += 1.0;
+        self.frame(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(from)]);
+        self.frame(Vec::new());
+        self.frame(vec![Self::button(from, PointerButton::Primary, true, modifiers)]);
+        for step in 1..=8 {
+            self.frame(vec![Event::PointerMoved(from + (to - from) * (step as f32 / 8.0))]);
+        }
+        self.frame(vec![Self::button(to, PointerButton::Primary, false, modifiers)]);
+        self.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        self.settle();
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.drag_with(from, to, Modifiers::NONE);
+    }
+
+    fn key_with(&mut self, key: Key, modifiers: Modifiers) {
+        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        self.frame(vec![Event::ModifiersChanged(modifiers), event(true)]);
+        self.frame(vec![event(false), Event::ModifiersChanged(Modifiers::NONE)]);
+        self.settle();
+    }
+
+    fn key(&mut self, key: Key) {
+        self.key_with(key, Modifiers::NONE);
+    }
+
+    fn ctrl(&mut self, key: Key) {
+        self.key_with(key, Modifiers::COMMAND);
+    }
+
+    fn at(&self, time: f64, row: usize, fraction: f32) -> Pos2 {
+        self.app.view.point(time, row, fraction)
+    }
+
+    fn clip(&self, id: ClipId) -> ld_core::Clip {
+        self.app.session.project.clip(id).expect("clip exists").clone()
+    }
+
+    fn clips_on(&self, row: usize) -> Vec<ld_core::Clip> {
+        let mut clips = self.app.session.project.tracks[row].clips.clone();
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        clips
+    }
+}
+
+#[track_caller]
+fn close(actual: f64, expected: f64, tolerance: f64) {
+    assert!((actual - expected).abs() <= tolerance, "expected {expected}, got {actual}");
+}
+
+#[test]
+fn dragging_an_item_moves_it_on_the_grid_as_one_undo_step() {
+    let (mut h, _, _, clip) = Harness::new();
+    h.drag(h.at(3.0, 0, BODY), h.at(5.07, 0, BODY));
+    close(h.clip(clip).start, 4.0, 1.0e-9);
+    close(h.clip(clip).length, 4.0, 1.0e-9);
+    assert_eq!(h.app.session.undo_label(), Some("Move items"));
+
+    h.ctrl(Key::Z);
+    close(h.clip(clip).start, 2.0, 1.0e-9);
+    assert_eq!(h.app.session.undo_label(), None, "the whole drag was a single step");
+    h.ctrl(Key::Y);
+    close(h.clip(clip).start, 4.0, 1.0e-9);
+}
+
+#[test]
+fn shift_ignores_snap() {
+    let (mut h, _, _, clip) = Harness::new();
+    h.drag_with(h.at(3.0, 0, BODY), h.at(4.2, 0, BODY), Modifiers::SHIFT);
+    close(h.clip(clip).start, 3.2, 0.03);
+}
+
+#[test]
+fn items_move_between_tracks_but_not_before_the_start() {
+    let (mut h, _, _, clip) = Harness::new();
+    h.drag(h.at(5.0, 0, BODY), h.at(0.2, 1, BODY));
+    assert!(h.clips_on(0).is_empty());
+    assert_eq!(h.clips_on(1).len(), 1);
+    close(h.clip(clip).start, 0.0, 1.0e-9);
+}
+
+#[test]
+fn ctrl_drag_leaves_the_original_and_moves_a_copy() {
+    let (mut h, _, _, clip) = Harness::new();
+    h.drag_with(h.at(3.0, 0, BODY), h.at(9.0, 0, BODY), Modifiers::COMMAND);
+    let clips = h.clips_on(0);
+    assert_eq!(clips.len(), 2);
+    close(h.clip(clip).start, 2.0, 1.0e-9);
+    close(clips[1].start, 8.0, 1.0e-9);
+}
+
+#[test]
+fn dragging_the_edges_trims() {
+    let (mut h, _, _, clip) = Harness::new();
+    let right = h.at(6.0, 0, BODY) - Vec2::new(2.0, 0.0);
+    h.drag(right, h.at(5.0, 0, BODY));
+    close(h.clip(clip).length, 3.0, 1.0e-9);
+
+    let left = h.at(2.0, 0, BODY) + Vec2::new(2.0, 0.0);
+    h.drag(left, h.at(3.0, 0, BODY));
+    let trimmed = h.clip(clip);
+    close(trimmed.start, 3.0, 1.0e-9);
+    close(trimmed.offset, 1.0, 1.0e-9);
+    close(trimmed.end(), 5.0, 1.0e-9);
+}
+
+#[test]
+fn fade_handles_item_volume_and_slip() {
+    let (mut h, _, _, clip) = Harness::new();
+    // An unused fade is grabbed in the item's top corner.
+    h.drag(h.at(2.0, 0, TOP) + Vec2::new(4.0, 0.0), h.at(3.0, 0, TOP));
+    close(h.clip(clip).fade_in, 1.0, 0.03);
+    h.drag(h.at(6.0, 0, TOP) - Vec2::new(4.0, 0.0), h.at(5.5, 0, TOP));
+    close(h.clip(clip).fade_out, 0.5, 0.03);
+
+    // The top edge between the handles sets the item volume.
+    let edge = h.at(4.0, 0, 0.04);
+    h.drag(edge, edge + Vec2::new(0.0, 30.0));
+    close(f64::from(h.clip(clip).gain_db), -6.0, 0.3);
+
+    h.drag_with(h.at(4.0, 0, BODY), h.at(3.0, 0, BODY), Modifiers::ALT);
+    let slipped = h.clip(clip);
+    close(slipped.start, 2.0, 1.0e-9);
+    close(slipped.offset, 1.0, 0.03);
+}
+
+#[test]
+fn click_sets_the_cursor_then_split_delete_and_undo_work() {
+    let (mut h, first, _, clip) = Harness::new();
+    h.click(h.at(4.02, 0, BODY));
+    close(h.app.session.cursor, 4.0, 1.0e-9);
+    assert!(h.app.session.selection.contains(&clip));
+    assert_eq!(h.app.session.selected_track, Some(first));
+
+    h.key(Key::S);
+    let halves = h.clips_on(0);
+    assert_eq!(halves.len(), 2, "split at the cursor");
+    close(halves[0].end(), 4.0, 1.0e-9);
+    close(halves[1].offset, 2.0, 1.0e-9);
+
+    h.click(h.at(5.0, 0, BODY));
+    h.key(Key::Delete);
+    assert_eq!(h.clips_on(0).len(), 1);
+    h.ctrl(Key::Z);
+    h.ctrl(Key::Z);
+    assert_eq!(h.clips_on(0).len(), 1);
+    close(h.clip(clip).length, 4.0, 1.0e-9);
+}
+
+#[test]
+fn copy_paste_and_duplicate_shortcuts() {
+    let (mut h, ..) = Harness::new();
+    h.click(h.at(3.0, 0, BODY));
+    h.ctrl(Key::D);
+    assert_eq!(h.clips_on(0).len(), 2);
+
+    h.ctrl(Key::A);
+    // The platform layer sends these instead of key events.
+    h.frame(vec![Event::Copy]);
+    h.click(h.at(12.0, 1, BODY));
+    h.frame(vec![Event::Paste("Wren clips".to_string())]);
+    h.settle();
+    let pasted = h.clips_on(1);
+    assert_eq!(pasted.len(), 2, "pasted onto the selected track");
+    close(pasted[0].start, 12.0, 1.0e-9);
+}
+
+#[test]
+fn new_tracks_from_double_click_and_keyboard() {
+    let (mut h, ..) = Harness::new();
+    h.double_click(h.at(3.0, 2, BODY));
+    assert_eq!(h.app.session.project.tracks.len(), 3);
+    h.ctrl(Key::T);
+    assert_eq!(h.app.session.project.tracks.len(), 4);
+}
+
+#[test]
+fn double_clicking_an_item_opens_its_properties() {
+    let (mut h, _, _, clip) = Harness::new();
+    h.double_click(h.at(4.0, 0, BODY));
+    assert_eq!(h.app.properties, Some(clip));
+}
+
+#[test]
+fn dragging_the_ruler_selects_a_loop_and_escape_clears_it() {
+    let (mut h, ..) = Harness::new();
+    let ruler_y = h.app.view.lanes().top() - 12.0;
+    let on_ruler = |h: &Harness, time| Pos2::new(h.app.view.x(time), ruler_y);
+    h.drag(on_ruler(&h, 2.0), on_ruler(&h, 8.0));
+    let region = h.app.session.project.loop_region.expect("loop region");
+    close(region.start, 2.0, 1.0e-9);
+    close(region.end, 8.0, 1.0e-9);
+
+    h.key(Key::R);
+    assert!(h.app.session.project.loop_enabled);
+    h.key(Key::Escape);
+    assert_eq!(h.app.session.project.loop_region, None);
+
+    h.click(on_ruler(&h, 7.0));
+    close(h.app.session.cursor, 7.0, 1.0e-9);
+}
+
+#[test]
+fn the_wheel_zooms_around_the_pointer() {
+    let (mut h, ..) = Harness::new();
+    let at = h.at(5.0, 0, BODY);
+    let zoom = h.app.view.zoom;
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 2.0),
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.settle();
+    assert!(h.app.view.zoom > zoom);
+    close(h.app.view.time(at.x), 5.0, 0.01);
+}
+
+#[test]
+fn space_plays_the_project_through_the_engine_and_stops() {
+    let (mut h, ..) = Harness::new();
+    h.app.session.cursor = 2.5;
+    h.loudest = 0.0;
+    h.key(Key::Space);
+    assert!(h.app.playing);
+    for _ in 0..60 {
+        h.frame(Vec::new());
+    }
+    let position = h.app.position();
+    assert!(position > 3.3, "the playhead advanced to {position}");
+    assert!(h.loudest > 0.1, "audio came out of the engine: {}", h.loudest);
+    close(h.app.session.cursor, 2.5, 1.0e-9);
+
+    h.key(Key::Space);
+    assert!(!h.app.playing);
+    close(h.app.position(), 2.5, 1.0e-9);
+
+    // Enter pauses and leaves the cursor where playback was.
+    h.key(Key::Space);
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    h.key(Key::Enter);
+    assert!(!h.app.playing);
+    assert!(h.app.session.cursor > 2.9);
+}
+
+#[test]
+fn ctrl_p_opens_practice_where_space_runs_the_click_instead_of_the_song() {
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::P);
+    assert_eq!(h.app.screen, super::practice::Screen::Practice);
+    h.loudest = 0.0;
+    h.key(Key::Space);
+    assert!(!h.app.playing, "the song stays stopped");
+    for _ in 0..60 {
+        h.frame(Vec::new());
+    }
+    let state = h.app.practice_state();
+    assert!(state.running);
+    // One second at 100 BPM: the beat that started it and one more.
+    assert_eq!(state.beats, 2, "{state:?}");
+    assert!(h.loudest > 0.01 && h.loudest < 0.5, "the click is heard, quietly: {}", h.loudest);
+
+    h.key(Key::Space);
+    assert!(!h.app.practice_state().running);
+
+    // Back in Arrange, Space plays the song again; that stops a running click.
+    h.key(Key::Space);
+    assert!(h.app.practice_state().running);
+    h.ctrl(Key::P);
+    assert_eq!(h.app.screen, super::practice::Screen::Arrange);
+    h.key(Key::Space);
+    assert!(h.app.playing);
+    h.settle();
+    assert!(!h.app.practice_state().running, "one click at a time");
+}
+
+#[test]
+fn clicking_start_on_the_practice_screen_plays_the_click() {
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::P);
+    h.settle();
+    let start = h.app.practice.start_rect.expect("Start is drawn");
+    h.loudest = 0.0;
+    h.click(start.center());
+    for _ in 0..60 {
+        h.frame(Vec::new());
+    }
+    let state = h.app.practice_state();
+    assert!(state.running, "{state:?}");
+    assert!(h.loudest > 0.01, "the click is heard: {}", h.loudest);
+    h.click(start.center());
+    assert!(!h.app.practice_state().running);
+}
+
+#[test]
+fn practice_keys_change_the_tempo_and_tap_sets_it() {
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::P);
+    h.key(Key::Plus);
+    assert_eq!(h.app.settings.practice.bpm, 101.0);
+    h.key(Key::Minus);
+    h.key(Key::Minus);
+    assert_eq!(h.app.settings.practice.bpm, 99.0);
+    // The arrange keys do nothing here.
+    let zoom = h.app.view.zoom;
+    h.settle();
+    assert_eq!(h.app.view.zoom, zoom);
+
+    // Four taps half a second apart: 120 BPM.
+    let base = h.time + 5.0;
+    for i in 0..4 {
+        h.time = base + f64::from(i) * 0.5 - 1.0 / 60.0;
+        h.key(Key::T);
+    }
+    assert_eq!(h.app.settings.practice.bpm, 120.0);
+    // The engine follows.
+    h.key(Key::Space);
+    h.settle();
+    assert_eq!(h.app.practice_state().bpm, 120.0);
+}
+
+#[test]
+fn the_speed_trainer_raises_the_tempo_each_bar_and_holds_at_the_target() {
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::P);
+    let trainer = &mut h.app.settings.practice.trainer;
+    (trainer.enabled, trainer.start_bpm, trainer.target_bpm, trainer.step_bpm, trainer.every) = (true, 100.0, 110.0, 5.0, 1);
+    h.key(Key::Space);
+    let mut tempos = vec![h.app.practice_state().bpm];
+    // 12 s: a bar at 100 BPM is 2.4 s.
+    for _ in 0..720 {
+        h.frame(Vec::new());
+        let bpm = h.app.practice_state().bpm;
+        if tempos.last() != Some(&bpm) {
+            tempos.push(bpm);
+        }
+    }
+    assert_eq!(tempos, [100.0, 105.0, 110.0]);
+    let state = h.app.practice_state();
+    assert!(state.at_target && state.running, "{state:?}");
+    // The goal card came up, and left again by itself.
+    let now = |h: &Harness| h.ctx.input(|i| i.time);
+    assert!(h.app.practice.goal.current(now(&h)).is_some());
+    for _ in 0..600 {
+        h.frame(Vec::new());
+    }
+    assert!(h.app.practice.goal.current(now(&h)).is_none());
+    // + and − change the start tempo while the trainer is on.
+    h.key(Key::Plus);
+    assert_eq!(h.app.settings.practice.trainer.start_bpm, 101.0);
+    assert_eq!(h.app.settings.practice.bpm, 100.0);
+}
+
+#[test]
+fn the_scrollbar_can_be_dragged_while_playing() {
+    let (mut h, ..) = Harness::new();
+    // A short view of a long song, so there is somewhere to scroll to.
+    h.app.session.project.tracks[0].clips[0].start = 200.0;
+    h.app.session.cursor = 1.0;
+    h.app.play();
+    h.settle();
+
+    let bar = h.app.view.horizontal_bar();
+    let thumb = Pos2::new(bar.left() + 8.0, bar.center().y);
+    let to = Pos2::new(bar.center().x, bar.center().y);
+    h.time += 1.0;
+    h.frame(vec![Event::PointerMoved(thumb)]);
+    h.frame(vec![Harness::button(thumb, PointerButton::Primary, true, Modifiers::NONE)]);
+    for step in 1..=8 {
+        h.frame(vec![Event::PointerMoved(thumb + (to - thumb) * (step as f32 / 8.0))]);
+    }
+    let dragged_to = h.app.view.scroll;
+    assert!(dragged_to > 30.0, "moved away from the playhead: {dragged_to}");
+    // Holding still must not let the view slide back.
+    for _ in 0..30 {
+        h.frame(Vec::new());
+        close(h.app.view.scroll, dragged_to, 1.0e-6);
+    }
+    h.frame(vec![Harness::button(to, PointerButton::Primary, false, Modifiers::NONE)]);
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    close(h.app.view.scroll, dragged_to, 1.0e-6);
+    assert!(h.app.playing && h.app.position() > 1.5, "playback carried on");
+
+    // Playing again goes back to following.
+    h.key(Key::Space);
+    h.key(Key::Space);
+    assert!(h.app.view.scroll < 1.0, "{}", h.app.view.scroll);
+}
+
+#[test]
+fn the_thumb_stays_under_the_pointer() {
+    let (mut h, ..) = Harness::new();
+    h.app.session.project.tracks[0].clips[0].start = 200.0;
+    h.settle();
+    let bar = h.app.view.horizontal_bar();
+    let grab = Pos2::new(bar.left() + 8.0, bar.center().y);
+    // Past the far end and back to the start: it stops at both ends.
+    h.drag(grab, Pos2::new(bar.right() + 300.0, bar.center().y));
+    let end = h.app.view.scroll;
+    assert!(end > 150.0 && end < 204.0, "{end}");
+    h.drag(Pos2::new(bar.right() - 8.0, bar.center().y), Pos2::new(bar.left() - 300.0, bar.center().y));
+    close(h.app.view.scroll, 0.0, 1.0e-9);
+}
+
+#[test]
+fn following_resumes_when_the_playhead_comes_back_into_view() {
+    let (mut h, ..) = Harness::new();
+    h.app.session.project.tracks[0].clips[0].start = 200.0;
+    h.app.session.cursor = 1.0;
+    h.app.play();
+    h.settle();
+    let bar = h.app.view.horizontal_bar();
+    // A click far along the bar looks there; a click at its start comes back.
+    h.click(Pos2::new(bar.center().x, bar.center().y));
+    assert!(h.app.view.scroll > 30.0);
+    h.click(Pos2::new(bar.left() + 1.0, bar.center().y));
+    close(h.app.view.scroll, 0.0, 1.0);
+    // Run until the playhead passes the right edge: the view pages along.
+    let visible = f64::from(h.app.view.lanes().width()) / h.app.view.zoom;
+    for _ in 0..((visible + 2.0) * 60.0) as usize {
+        h.frame(Vec::new());
+    }
+    assert!(h.app.view.scroll > visible * 0.5, "{}", h.app.view.scroll);
+}
+
+#[test]
+fn the_tracks_scroll_with_their_own_bar() {
+    let (mut h, ..) = Harness::new();
+    for _ in 0..20 {
+        h.app.session.add_track();
+    }
+    h.settle();
+    let bar = h.app.view.vertical_bar();
+    assert!(bar.height() > 100.0 && bar.left() >= h.app.view.lanes().right(), "{bar:?}");
+    let grab = Pos2::new(bar.center().x, bar.top() + 6.0);
+    h.drag(grab, Pos2::new(bar.center().x, bar.bottom() + 200.0));
+    let rows = (h.app.session.project.tracks.len() + 1) as f32;
+    let furthest = rows * h.app.view.track_height - h.app.view.lanes().height();
+    assert!((h.app.view.scroll_y - furthest).abs() < 0.5, "{} of {furthest}", h.app.view.scroll_y);
+    h.drag(Pos2::new(bar.center().x, bar.bottom() - 6.0), Pos2::new(bar.center().x, bar.top() - 200.0));
+    assert_eq!(h.app.view.scroll_y, 0.0);
+    // Dragging a scrollbar is not an edit.
+    assert_eq!(h.app.session.project.loop_region, None);
+}
+
+#[test]
+fn recording_needs_an_armed_track() {
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::R);
+    assert_eq!(h.app.recording_from, None);
+    let (message, _, is_error) = h.app.status.as_ref().expect("a message");
+    assert!(*is_error && message.contains("Arm a track"), "{message}");
+}
+
+#[test]
+fn typing_a_name_does_not_trigger_shortcuts() {
+    let (mut h, first, ..) = Harness::new();
+    h.app.renaming = Some((first, "A".to_string()));
+    h.settle();
+    let tracks = h.app.session.project.tracks.len();
+    h.key(Key::Space);
+    h.key(Key::S);
+    h.key(Key::R);
+    assert!(!h.app.playing);
+    assert!(!h.app.session.project.loop_enabled);
+    assert_eq!(h.app.session.project.tracks.len(), tracks);
+    h.frame(vec![Event::Text("lto".to_string())]);
+    h.key(Key::Enter);
+    assert_eq!(h.app.renaming, None);
+    assert!(h.app.session.project.tracks[0].name.contains("lto"));
+    assert!(!h.app.playing, "the Enter that confirmed the name did not also pause or play");
+}
+
+#[test]
+fn unsaved_changes_are_not_discarded_without_asking() {
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::N);
+    assert!(h.app.dialog.is_none(), "nothing to lose yet");
+
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::T);
+    h.ctrl(Key::N);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Unsaved(_))));
+    assert_eq!(h.app.session.project.tracks.len(), 3);
+    h.key(Key::Escape);
+    assert!(h.app.dialog.is_none());
+    assert_eq!(h.app.session.project.tracks.len(), 3, "cancelling keeps the project");
+}
+
+#[test]
+fn closing_the_window_with_unsaved_changes_is_held_back() {
+    /// Asks the editor to close, as the title bar button does, and reports
+    /// whether it refused.
+    fn request_close(h: &mut Harness) -> bool {
+        h.time += 1.0 / 60.0;
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+            time: Some(h.time),
+            ..RawInput::default()
+        };
+        input.viewports.entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close);
+        let app = &mut h.app;
+        let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
+        output.textures_delta.clear();
+        output.viewport_output[&ViewportId::ROOT].commands.contains(&ViewportCommand::CancelClose)
+    }
+
+    let (mut h, ..) = Harness::new();
+    assert!(!request_close(&mut h), "an untouched project closes at once");
+
+    let (mut h, ..) = Harness::new();
+    h.ctrl(Key::T);
+    assert!(request_close(&mut h));
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Unsaved(_))));
+}
+
+#[test]
+fn ctrl_s_writes_the_project_and_reopening_restores_it() {
+    let (mut h, _, _, clip) = Harness::new();
+    let folder = std::env::temp_dir().join(format!("wren-save-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("song.wren");
+    h.app.session.path = Some(file.clone());
+
+    h.drag(h.at(3.0, 0, BODY), h.at(7.0, 0, BODY));
+    assert!(h.app.session.is_dirty());
+    h.ctrl(Key::S);
+    assert!(!h.app.session.is_dirty());
+    let saved = h.app.session.project.clone();
+
+    h.app.load_project(&file);
+    h.settle();
+    assert!(h.app.session.project.same_content(&saved));
+    close(h.clip(clip).start, 6.0, 1.0e-9);
+    assert!(!h.app.session.is_dirty());
+
+    // A file that cannot be read leaves the open project alone.
+    h.app.load_project(&folder.join("absent.wren"));
+    assert!(h.app.session.project.same_content(&saved));
+    assert!(h.app.status.as_ref().is_some_and(|s| s.2));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_last_project_is_offered_at_the_next_start() {
+    let folder = std::env::temp_dir().join(format!("wren-reopen-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("last song.wren");
+
+    let (mut h, ..) = Harness::new();
+    assert_eq!(h.app.settings.last_project, None);
+    // Nothing to offer before a project has had a file.
+    h.app.offer_last_project();
+    assert!(h.app.dialog.is_none());
+    // Saving remembers the file.
+    h.app.session.path = Some(file.clone());
+    h.ctrl(Key::T);
+    h.ctrl(Key::S);
+    assert_eq!(h.app.settings.last_project, Some(file.clone()));
+    let remembered = h.app.settings.clone();
+
+    // The next start asks, and nothing opens until there is an answer.
+    let next_start = || {
+        let (mut next, ..) = Harness::new();
+        next.app.settings = remembered.clone();
+        next.app.offer_last_project();
+        next.settle();
+        assert!(matches!(next.app.dialog, Some(dialogs::Dialog::Reopen(_))));
+        assert_eq!(next.app.session.path, None);
+        next
+    };
+    let mut yes = next_start();
+    yes.key(Key::Enter);
+    assert!(yes.app.dialog.is_none());
+    assert_eq!(yes.app.session.path, Some(file.clone()));
+    assert_eq!(yes.app.session.project.tracks.len(), 3);
+    assert!(!yes.app.playing, "the Enter that answered did nothing else");
+
+    // Turning it down keeps it for another time.
+    let mut no = next_start();
+    no.key(Key::Escape);
+    assert!(no.app.dialog.is_none());
+    assert_eq!(no.app.session.path, None);
+    assert_eq!(no.app.settings.last_project, Some(file.clone()));
+
+    // Opening a file remembers it too; a file that is gone is not offered.
+    no.app.settings.last_project = None;
+    no.app.load_project(&file);
+    assert_eq!(no.app.settings.last_project, Some(file.clone()));
+    std::fs::remove_dir_all(&folder).unwrap();
+    let (mut gone, ..) = Harness::new();
+    gone.app.settings = remembered.clone();
+    gone.app.offer_last_project();
+    assert!(gone.app.dialog.is_none());
+    assert!(gone.app.status.as_ref().is_some_and(|s| s.0.contains("no longer")));
+}
+
+#[test]
+fn every_effect_window_and_dialog_draws() {
+    let (mut h, first, ..) = Harness::new();
+    for spec in ld_dsp::EFFECTS {
+        let slot = h.app.session.add_effect(Some(first), spec.kind).expect("added");
+        h.app.fx_window = Some(Some(first));
+        h.app.fx_selected = Some(slot);
+        h.settle();
+        assert_eq!(h.app.fx_selected, Some(slot));
+    }
+    // A project from a newer version can name effects this build lacks.
+    let unknown = h.app.session.project.add_fx(None, "from_the_future", Default::default()).expect("added");
+    h.app.fx_window = Some(None);
+    h.app.fx_selected = Some(unknown);
+    h.settle();
+
+    h.app.properties = h.app.session.project.tracks[0].clips.first().map(|c| c.id);
+    h.settle();
+    assert!(h.app.properties.is_some());
+
+    h.app.open_render_dialog();
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Render(_))));
+    h.app.dialog = Some(dialogs::Dialog::Help);
+    h.settle();
+    assert!(h.app.dialog.is_some());
+    h.app.dialog = Some(dialogs::Dialog::About);
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::About)));
+
+    // With the chain full of effects, playback still produces sound.
+    h.app.dialog = None;
+    h.app.session.cursor = 2.0;
+    h.loudest = 0.0;
+    h.app.play();
+    for _ in 0..60 {
+        h.frame(Vec::new());
+    }
+    assert!(h.loudest > 0.001 && h.loudest.is_finite(), "{}", h.loudest);
+}
+
+#[test]
+fn an_imported_file_is_decoded_and_placed() {
+    let (mut h, _, second, _) = Harness::new();
+    let folder = std::env::temp_dir().join(format!("wren-import-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("hit.wav");
+    let audio = AudioData::new(vec![vec![0.5; 22_050]], 44_100);
+    ld_media::write_wav(&file, &audio, ld_media::WavFormat::Pcm16).unwrap();
+
+    h.app.import_files(vec![file, folder.join("missing.wav")], Some(second), 1.0);
+    let began = Instant::now();
+    while h.app.session.project.tracks[1].clips.is_empty() || h.app.status.as_ref().is_none_or(|s| !s.2) {
+        assert!(began.elapsed() < Duration::from_secs(10), "import did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+    let clips = h.clips_on(1);
+    assert_eq!(clips.len(), 1, "the missing file added nothing");
+    close(clips[0].start, 1.0, 1.0e-9);
+    close(clips[0].length, 0.5, 1.0e-3);
+    assert!(h.app.session.is_dirty());
+    let _ = std::fs::remove_dir_all(folder);
+}

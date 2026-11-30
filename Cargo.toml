@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = ["crates/ld-core", "crates/ld-media", "crates/ld-dsp", "crates/ld-engine", "crates/ld-vst", "crates/ld-app"]
+# Third-party code kept in the tree. It is built as a dependency, not as part of this workspace.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+ld-core = { path = "crates/ld-core" }
+ld-media = { path = "crates/ld-media" }
+ld-dsp = { path = "crates/ld-dsp" }
+ld-engine = { path = "crates/ld-engine" }
+ld-vst = { path = "crates/ld-vst" }
+soundcraft-dsp = { path = "vendor/soundcraft/dsp" }
+soundcraft-vst3-host = { path = "vendor/soundcraft/vst3-host" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+hound = "3.5"
+rtrb = "0.4"
+cpal = "0.18"
+# The part of cpal that talks to the ASIO SDK. Only used for the list of drivers.
+asio-sys = "0.4"
+symphonia = { version = "0.6", default-features = false, features = ["wav", "aiff", "pcm", "adpcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "alac"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.18"
+
+# Debug builds stay usable for audio: dependencies and the DSP path are optimised.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.package.ld-dsp]
+opt-level = 2
+
+[profile.dev.package.ld-engine]
+opt-level = 2
+
+[profile.dev.package.ld-media]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

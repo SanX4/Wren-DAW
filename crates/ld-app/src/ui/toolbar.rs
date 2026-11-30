@@ -1,0 +1,479 @@
+//! The menu bar and the transport bar.
+
+use super::{App, dialogs, theme};
+use eframe::egui::{self, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
+use ld_core::time::format_clock;
+use ld_core::time::Grid;
+use ld_core::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
+
+fn item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
+    let button = egui::Button::new(text).shortcut_text(shortcut);
+    let clicked = ui.add_enabled(enabled, button).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
+    egui::Panel::top("menu").show(ui, |ui| {
+        let ctx = ui.ctx().clone();
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if item(ui, "New project", "Ctrl+N", true) {
+                    app.ask_then(dialogs::Pending::New, &ctx);
+                }
+                if item(ui, "Open project...", "Ctrl+O", true) {
+                    app.ask_then(dialogs::Pending::Open(None), &ctx);
+                }
+                if item(ui, "Open demo project", "", true) {
+                    app.ask_then(dialogs::Pending::Demo, &ctx);
+                }
+                ui.separator();
+                if item(ui, "Save", "Ctrl+S", true) {
+                    app.save();
+                }
+                if item(ui, "Save as...", "Ctrl+Shift+S", true) {
+                    app.save_as();
+                }
+                ui.separator();
+                if item(ui, "Insert audio files...", "Insert", true) {
+                    app.pick_and_import();
+                }
+                if item(ui, "Render to file...", "Ctrl+Alt+R", true) {
+                    app.open_render_dialog();
+                }
+                ui.separator();
+                if item(ui, "Quit", "", true) {
+                    app.ask_then(dialogs::Pending::Quit, &ctx);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let idle = app.recording_from.is_none();
+                let undo = app.session.undo_label().map_or("Undo".to_string(), |l| format!("Undo {l}"));
+                let redo = app.session.redo_label().map_or("Redo".to_string(), |l| format!("Redo {l}"));
+                let can_undo = idle && app.session.undo_label().is_some();
+                let can_redo = idle && app.session.redo_label().is_some();
+                if item(ui, &undo, "Ctrl+Z", can_undo) {
+                    app.undo();
+                }
+                if item(ui, &redo, "Ctrl+Y", can_redo) {
+                    app.redo();
+                }
+                ui.separator();
+                let selected = !app.session.selection.is_empty();
+                if item(ui, "Cut", "Ctrl+X", selected) {
+                    app.copy(&ctx);
+                    app.session.delete_selection();
+                }
+                if item(ui, "Copy", "Ctrl+C", selected) {
+                    app.copy(&ctx);
+                }
+                if item(ui, "Paste", "Ctrl+V", true) {
+                    app.session.paste();
+                }
+                if item(ui, "Duplicate", "Ctrl+D", selected) {
+                    app.session.duplicate_selection();
+                }
+                if item(ui, "Split at cursor", "S", idle) {
+                    app.session.split_at_cursor();
+                }
+                if item(ui, "Delete items", "Del", selected) {
+                    app.session.delete_selection();
+                }
+                if item(ui, "Select all items", "Ctrl+A", true) {
+                    app.session.select_all();
+                }
+                if item(ui, "Item properties...", "F2", selected) {
+                    app.properties = app.session.selection.iter().next().copied();
+                }
+            });
+            ui.menu_button("Track", |ui| {
+                if item(ui, "New track", "Ctrl+T", true) {
+                    app.session.add_track();
+                }
+                let selected = app.session.selected_track;
+                if item(ui, "Delete selected track", "", selected.is_some() && app.recording_from.is_none()) {
+                    if let Some(track) = selected {
+                        app.delete_track(track);
+                    }
+                }
+                if item(ui, "Master effects...", "", true) {
+                    app.fx_window = Some(None);
+                    app.fx_selected = None;
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if ui.checkbox(&mut app.show_mixer, "Mixer  (Ctrl+M)").clicked() {
+                    ui.close();
+                }
+                ui.checkbox(&mut app.follow, "Follow playhead");
+                let practising = app.screen == super::practice::Screen::Practice;
+                if item(ui, if practising { "Back to Arrange" } else { "Practice" }, "Ctrl+P", true) {
+                    let next = if practising { super::practice::Screen::Arrange } else { super::practice::Screen::Practice };
+                    app.switch_screen(next, &ctx, true);
+                }
+                ui.separator();
+                if item(ui, "Zoom in", "+", true) {
+                    app.view.zoom_about_center(1.5);
+                }
+                if item(ui, "Zoom out", "-", true) {
+                    app.view.zoom_about_center(1.0 / 1.5);
+                }
+            });
+            ui.menu_button("Options", |ui| {
+                if item(ui, "Audio settings...", "", true) {
+                    app.open_audio_settings();
+                }
+                ui.checkbox(&mut app.metronome, "Metronome");
+                ui.checkbox(&mut app.snap, "Snap to grid");
+            });
+            ui.menu_button("Help", |ui| {
+                if item(ui, "Shortcuts and mouse", "", true) {
+                    app.dialog = Some(dialogs::Dialog::Help);
+                }
+                if item(ui, "About Wren", "", true) {
+                    app.dialog = Some(dialogs::Dialog::About);
+                }
+            });
+            super::practice::tabs(app, ui);
+        });
+    });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Icon {
+    ToStart,
+    Play,
+    Pause,
+    Stop,
+    Record,
+    Loop,
+}
+
+/// A transport button. The icons are drawn here because the bundled fonts do not
+/// have the media symbols.
+fn transport_button(ui: &mut Ui, icon: Icon, lit: Option<Color32>, hint: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(34.0, 28.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint));
+    let ctx = ui.ctx().clone();
+    // The lit colour is remembered so it can fade out after the button goes dark.
+    let colour_id = response.id.with("colour");
+    if let Some(colour) = lit {
+        ctx.data_mut(|d| d.insert_temp(colour_id, colour));
+    }
+    let lit_colour = lit.or_else(|| ctx.data(|d| d.get_temp(colour_id))).unwrap_or(theme::ACCENT);
+    let lit_t = theme::fade(&ctx, response.id.with("lit"), lit.is_some());
+    let hover = theme::fade(&ctx, response.id.with("hover"), response.hovered());
+    let press = theme::press(ui, &response);
+    // Playing breathes slowly; recording pulses a little faster.
+    let pulse = match (lit.is_some(), icon) {
+        (true, Icon::Play) => theme::breathe(&ctx, 2.4),
+        (true, Icon::Record) => theme::breathe(&ctx, 1.1),
+        _ => 0.0,
+    };
+
+    let rest_icon = if icon == Icon::Record { theme::RECORD } else { theme::TEXT };
+    let color = theme::mix(rest_icon, theme::ON_ACCENT, lit_t);
+    let painter = ui.painter();
+    let rect = theme::pressed(rect, press);
+    let rest = theme::mix(theme::CONTROL, theme::CONTROL_HOVER, hover);
+    let fill = theme::mix(rest, theme::mix(lit_colour, Color32::WHITE, hover * 0.12 + pulse * 0.10), lit_t);
+    let edge = theme::mix(theme::EDGE, theme::shade(theme::ACCENT, 0.7), hover);
+    painter.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0, theme::mix(edge, lit_colour, lit_t)), StrokeKind::Inside);
+
+    let c = rect.center();
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let triangle = |a: Pos2, b: Pos2, d: Pos2| {
+        painter.add(Shape::convex_polygon(vec![a, b, d], color, Stroke::NONE));
+    };
+    let bar = |x: f32, width: f32| {
+        let area = Rect::from_min_size(at(x, -6.0), Vec2::new(width, 12.0));
+        painter.rect_filled(area, CornerRadius::ZERO, color);
+    };
+    match icon {
+        Icon::ToStart => {
+            bar(-6.0, 2.5);
+            triangle(at(6.0, -6.0), at(6.0, 6.0), at(-3.0, 0.0));
+        }
+        Icon::Play => triangle(at(-4.0, -7.0), at(7.0, 0.0), at(-4.0, 7.0)),
+        Icon::Pause => {
+            bar(-5.0, 3.5);
+            bar(1.5, 3.5);
+        }
+        Icon::Stop => {
+            painter.rect_filled(Rect::from_center_size(c, Vec2::splat(11.0)), CornerRadius::ZERO, color);
+        }
+        Icon::Record => {
+            painter.circle_filled(c, 6.0, color);
+        }
+        Icon::Loop => {
+            // Most of a circle, with an arrow head on the open end.
+            let radius = 6.5;
+            let point = |angle: f32| at(angle.cos() * radius, angle.sin() * radius);
+            let (from, to) = (0.45_f32, 5.5_f32);
+            let arc = (0..=24).map(|i| point(from + (to - from) * i as f32 / 24.0)).collect();
+            painter.add(Shape::line(arc, Stroke::new(1.8, color)));
+            let tip = point(to);
+            let along = Vec2::new(-to.sin(), to.cos());
+            let across = Vec2::new(to.cos(), to.sin());
+            triangle(tip + along * 4.5, tip + across * 3.5, tip - across * 3.5);
+        }
+    }
+    response.on_hover_text(hint).clicked()
+}
+
+pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
+    egui::Panel::bottom("transport").exact_size(42.0).show(ui, |ui| {
+        ui.horizontal_centered(|ui| {
+            if transport_button(ui, Icon::ToStart, None, "Go to start (Home)") {
+                app.seek(0.0);
+                app.view.scroll = 0.0;
+            }
+            let playing = app.playing && app.recording_from.is_none();
+            if transport_button(ui, Icon::Play, playing.then_some(theme::ACCENT), "Play or stop (Space)") {
+                app.toggle_play();
+            }
+            if transport_button(ui, Icon::Pause, None, "Pause (Enter)") {
+                app.pause();
+            }
+            if transport_button(ui, Icon::Stop, None, "Stop (Space)") {
+                app.stop();
+            }
+            let recording = app.recording_from.is_some();
+            let lit = recording.then_some(theme::RECORD);
+            if transport_button(ui, Icon::Record, lit, "Record armed tracks (Ctrl+R)") {
+                app.toggle_record();
+            }
+            let looping = app.session.project.loop_enabled;
+            if transport_button(ui, Icon::Loop, looping.then_some(theme::LOOP), "Loop playback (R)") {
+                app.toggle_loop();
+            }
+
+            ui.separator();
+            let position = app.position();
+            let bars = app.session.project.format_bar_beat(position);
+            ui.add_sized(
+                [196.0, 28.0],
+                egui::Label::new(
+                    RichText::new(format!("{bars:>9}  {}", format_clock(position))).monospace().size(15.0),
+                )
+                .selectable(false),
+            );
+            ui.separator();
+
+            let mut tempo = app.session.project.tempo_bpm;
+            let drag = egui::DragValue::new(&mut tempo)
+                .range(MIN_TEMPO_BPM..=MAX_TEMPO_BPM)
+                .speed(0.25)
+                .max_decimals(2)
+                .suffix(" BPM");
+            if ui.add(drag).on_hover_text("Project tempo (double-click to type)").changed() {
+                app.session.project.set_tempo(tempo);
+            }
+            let signature = &mut app.session.project.time_signature;
+            ui.add(egui::DragValue::new(&mut signature.numerator).range(1..=32).speed(0.05))
+                .on_hover_text("Beats per bar");
+            ui.label("/");
+            egui::ComboBox::from_id_salt("denominator")
+                .width(34.0)
+                .selected_text(signature.denominator.to_string())
+                .show_ui(ui, |ui| {
+                    for value in [2, 4, 8, 16] {
+                        ui.selectable_value(&mut signature.denominator, value, value.to_string());
+                    }
+                });
+
+            ui.separator();
+            if theme::toggle(ui, app.metronome, "Click", theme::ACCENT, "Metronome") {
+                app.metronome = !app.metronome;
+            }
+            if theme::toggle(ui, app.snap, "Snap", theme::ACCENT, "Snap to grid (hold Shift to bypass)") {
+                app.snap = !app.snap;
+            }
+            egui::ComboBox::from_id_salt("grid")
+                .width(70.0)
+                .selected_text(app.grid.label())
+                .show_ui(ui, |ui| {
+                    for grid in Grid::ALL {
+                        ui.selectable_value(&mut app.grid, grid, grid.label());
+                    }
+                });
+
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                audio_summary(app, ui);
+                let loading = app.loader.pending();
+                if loading > 0 {
+                    ui.label(RichText::new(format!("Loading {loading}...")).color(theme::ACCENT));
+                }
+                if let Some((done, total, file)) = app.plugins.scan_progress() {
+                    let text = format!("Scanning plugins {}/{total}: {file}", (done + 1).min(total));
+                    ui.label(RichText::new(text).color(theme::ACCENT));
+                }
+                if let Some((message, since, is_error)) = &app.status {
+                    // Slides up and fades in, then fades out before it goes.
+                    let age = since.elapsed().as_secs_f32();
+                    let left = super::STATUS_SECONDS as f32 - age;
+                    let appear = (age / 0.25).clamp(0.0, 1.0);
+                    let opacity = appear.min((left / 1.0).clamp(0.0, 1.0));
+                    if opacity < 1.0 {
+                        ui.ctx().request_repaint();
+                    }
+                    let color = if *is_error { theme::SOLO } else { theme::TEXT_DIM };
+                    let lift = (1.0 - appear) * (1.0 - appear) * 8.0;
+                    ui.scope(|ui| {
+                        ui.set_opacity(opacity);
+                        let label = egui::Label::new(RichText::new(message).color(color)).truncate();
+                        let rect = ui.available_rect_before_wrap().translate(Vec2::new(0.0, lift));
+                        ui.put(rect.with_max_y(rect.max.y), label).on_hover_text(message);
+                    });
+                }
+            });
+        });
+    });
+}
+
+/// How long the audio readout keeps its figures before looking again.
+const READOUT_SECONDS: f64 = 2.0;
+/// The first look at a newly opened device comes sooner, as it is still settling.
+const FIRST_READOUT_SECONDS: f64 = 0.5;
+/// The figures stay as they are until the average has moved at least this far,
+/// so that one sitting between two numbers does not flip between them.
+const STEADY_MS: f64 = 0.75;
+const STEADY_CPU_PERCENT: f64 = 2.0;
+/// Wide enough for the usual figures, so the button does not change size.
+const READOUT_WIDTH: f32 = 190.0;
+
+/// The latency and CPU figures in the audio readout. They are measured for
+/// every buffer, so what is shown is an average that changes only now and then.
+#[derive(Default)]
+pub(super) struct Readout {
+    /// The rate of the device the figures belong to, and whether it is ASIO.
+    device: Option<(u32, bool)>,
+    next_look: f64,
+    /// Sums of the measurements since the last look, and how many there were.
+    sum_ms: f64,
+    sum_cpu: f64,
+    count: u32,
+    shown_ms: f64,
+    shown_cpu: f64,
+}
+
+impl Readout {
+    /// Takes this frame's measurements and returns the latency in milliseconds
+    /// and the CPU load in percent to show.
+    fn feed(&mut self, now: f64, device: (u32, bool), ms: f64, cpu: f64) -> (f64, f64) {
+        // A device that has not run yet has nothing worth holding on to.
+        if ms <= 0.0 {
+            self.device = None;
+            return (ms, cpu);
+        }
+        if self.device != Some(device) {
+            *self = Readout {
+                device: Some(device),
+                next_look: now + FIRST_READOUT_SECONDS,
+                shown_ms: ms.round(),
+                shown_cpu: cpu.round(),
+                ..Readout::default()
+            };
+        }
+        self.sum_ms += ms;
+        self.sum_cpu += cpu;
+        self.count += 1;
+        if now >= self.next_look {
+            let (ms, cpu) = (self.sum_ms / f64::from(self.count), self.sum_cpu / f64::from(self.count));
+            if (ms - self.shown_ms).abs() >= STEADY_MS {
+                self.shown_ms = ms.round();
+            }
+            if (cpu - self.shown_cpu).abs() >= STEADY_CPU_PERCENT {
+                self.shown_cpu = cpu.round();
+            }
+            (self.sum_ms, self.sum_cpu, self.count) = (0.0, 0.0, 0);
+            self.next_look = now + READOUT_SECONDS;
+        }
+        (self.shown_ms, self.shown_cpu)
+    }
+}
+
+fn audio_summary(app: &mut App, ui: &mut Ui) {
+    let text = match (&app.audio.io, &app.audio.controller) {
+        (Some(io), Some(controller)) => {
+            let shared = controller.shared();
+            let rate = f64::from(io.sample_rate());
+            let latency = shared.latency().1.max(f64::from(shared.buffer_frames()) / rate);
+            let now = ui.input(|i| i.time);
+            let (ms, cpu) = app.readout.feed(
+                now,
+                (io.sample_rate(), io.is_asio()),
+                latency * 1000.0,
+                f64::from(shared.cpu_load()) * 100.0,
+            );
+            format!(
+                "{}{:.1} kHz  {ms:.0} ms  CPU {cpu:.0}%",
+                if io.is_asio() { "ASIO  " } else { "" },
+                rate / 1000.0,
+            )
+        }
+        _ => "No audio device".to_string(),
+    };
+    let name = app.audio.io.as_ref().map_or("Click to choose a device", |io| io.output_name());
+    let hint = format!("{name}\nAudio settings");
+    let button = egui::Button::new(RichText::new(text).size(11.5)).min_size(Vec2::new(READOUT_WIDTH, 0.0));
+    if ui.add(button).on_hover_text(hint).clicked() {
+        app.open_audio_settings();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Readout;
+
+    const ASIO: (u32, bool) = (48_000, true);
+
+    /// Runs `seconds` of frames at 60 a second from `start`, with the CPU load
+    /// and latency wobbling around the values given, and returns every change
+    /// in what is shown, with its time.
+    fn run(readout: &mut Readout, start: f64, seconds: f64, ms: f64, cpu: f64) -> Vec<(f64, f64, f64)> {
+        let mut changes: Vec<(f64, f64, f64)> = Vec::new();
+        for frame in 0..(seconds * 60.0) as u32 {
+            let now = start + f64::from(frame) / 60.0;
+            let wobble = [-1.0, 0.8, 0.1, -0.6, 1.0, -0.3][frame as usize % 6];
+            let (a, b) = readout.feed(now, ASIO, ms + wobble * 0.4, cpu + wobble * 4.0);
+            if changes.last().is_none_or(|c| (c.1, c.2) != (a, b)) {
+                changes.push((now, a, b));
+            }
+        }
+        changes
+    }
+
+    #[test]
+    fn wobbling_figures_are_shown_steadily() {
+        let mut readout = Readout::default();
+        run(&mut readout, 0.0, 3.0, 13.5, 10.5);
+        // Half-way between two numbers, with the load jumping every frame.
+        let changes = run(&mut readout, 3.0, 30.0, 13.5, 10.5);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+    }
+
+    #[test]
+    fn a_real_change_shows_up_within_a_few_seconds_and_not_every_frame() {
+        let mut readout = Readout::default();
+        run(&mut readout, 0.0, 5.0, 14.0, 10.0);
+        let changes = run(&mut readout, 5.0, 10.0, 9.0, 40.0);
+        // The old figures, perhaps one in between, then the new ones.
+        assert!(changes.len() <= 3, "{changes:?}");
+        let &(when, ms, cpu) = changes.last().unwrap();
+        assert!(when <= 5.0 + 4.1, "took until {when}");
+        assert!((ms - 9.0).abs() <= 1.0 && (cpu - 40.0).abs() <= 1.0, "{ms} ms, {cpu}%");
+        assert!(changes.windows(2).all(|c| c[1].0 - c[0].0 >= 1.9 || c[0].0 == 5.0), "{changes:?}");
+    }
+
+    #[test]
+    fn a_new_device_is_shown_at_once() {
+        let mut readout = Readout::default();
+        // Not running yet, then running.
+        assert_eq!(readout.feed(0.0, ASIO, 0.0, 0.0), (0.0, 0.0));
+        assert_eq!(readout.feed(0.1, ASIO, 14.0, 10.0), (14.0, 10.0));
+        assert_eq!(readout.feed(0.2, (44_100, false), 31.0, 3.0), (31.0, 3.0));
+    }
+}

@@ -1,0 +1,66 @@
+//! Shared helpers: projects over synthetic audio, so no files or devices.
+
+#![allow(dead_code)]
+
+use ld_core::{ClipId, Project, TrackId};
+use ld_engine::render::{RenderOptions, render};
+use ld_engine::{LoadedMedia, MediaLibrary};
+use ld_media::AudioData;
+use std::path::PathBuf;
+
+pub const SR: u32 = 48_000;
+
+pub struct Fixture {
+    pub project: Project,
+    pub library: MediaLibrary,
+    files: usize,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        Self { project: Project::default(), library: MediaLibrary::new(SR), files: 0 }
+    }
+
+    /// Adds a track holding one clip of `samples` (mono) starting at `start`.
+    pub fn track_with(&mut self, samples: Vec<f32>, start: f64) -> (TrackId, ClipId) {
+        let track = self.project.add_track("");
+        let clip = self.clip_on(track, samples, start);
+        (track, clip)
+    }
+
+    pub fn clip_on(&mut self, track: TrackId, samples: Vec<f32>, start: f64) -> ClipId {
+        self.files += 1;
+        let path = PathBuf::from(format!("synthetic-{}.wav", self.files));
+        let audio = AudioData::new(vec![samples], SR);
+        let media = self.project.add_media(path.clone(), audio.duration(), 1, SR);
+        self.library.insert(path, LoadedMedia::new(audio, SR));
+        self.project.add_audio_clip(track, media, start).unwrap()
+    }
+
+    /// Renders `0..end` without a tail and returns both channels.
+    pub fn render_to(&self, end: f64) -> (Vec<f32>, Vec<f32>) {
+        let options = RenderOptions { start: 0.0, end, include_tail: false, sample_rate: SR };
+        let rendered = render(&self.project, &self.library, options, |_| true).unwrap();
+        (rendered.audio.left().to_vec(), rendered.audio.right().to_vec())
+    }
+}
+
+pub fn noise(len: usize, mut seed: u32) -> Vec<f32> {
+    (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32 - 0.5) * 0.8
+        })
+        .collect()
+}
+
+/// A different value at every sample, so a position can be read off the output.
+pub fn ramp(len: usize) -> Vec<f32> {
+    (0..len).map(|i| i as f32 / len as f32 * 0.9).collect()
+}
+
+pub fn seconds(samples: usize) -> f64 {
+    samples as f64 / f64::from(SR)
+}

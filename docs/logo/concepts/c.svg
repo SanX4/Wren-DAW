@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- C v2: head clip pushed past the body (beak), tail clips step up to the right. -->
+  <path fill="#000" fill-rule="evenodd" d="
+    M192 30h16a18 18 0 0 1 0 36h-16a18 18 0 0 1 0-36z
+    M42 78h52a18 18 0 0 1 0 36h-52a18 18 0 0 1 0-36z M66 89a7 7 0 1 0 0 14a7 7 0 1 0 0-14z
+    M146 78h40a18 18 0 0 1 0 36h-40a18 18 0 0 1 0-36z
+    M66 126h120a18 18 0 0 1 0 36h-120a18 18 0 0 1 0-36z
+    M88 174h68a18 18 0 0 1 0 36h-68a18 18 0 0 1 0-36z"/>
+</svg>

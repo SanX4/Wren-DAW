@@ -1,0 +1,14 @@
+# Vendored from SoundCraft; see ../VENDORED.md for the source commit and the changes made.
+[package]
+name = "soundcraft-dsp"
+description = "SoundCraft DSP: the plugin interface that soundcraft-vst3-host implements"
+version = "0.20.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/storytold/soundcraft"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+log = "0.4"
+rustfft = "6"

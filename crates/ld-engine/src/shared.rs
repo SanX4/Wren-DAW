@@ -1,0 +1,128 @@
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*};
+use crate::practice::{PracticeClick, PracticeState};
+use std::time::Instant;
+
+/// State the audio callbacks publish for the UI and recorder to read.
+pub struct Shared {
+    epoch: Instant,
+    pub(crate) position: AtomicI64,
+    pub(crate) playing: AtomicBool,
+    /// While set, the input callback hands its samples to the recorder.
+    pub(crate) capturing: AtomicBool,
+    /// Timeline position, in samples, when capture began.
+    pub(crate) capture_start: AtomicI64,
+    /// When capture was switched on, in nanoseconds since `epoch`.
+    pub(crate) capture_start_ns: AtomicU64,
+    /// When the first captured input buffer arrived; zero until then.
+    pub(crate) first_input_ns: AtomicU64,
+    pub(crate) input_latency_ns: AtomicU64,
+    pub(crate) output_latency_ns: AtomicU64,
+    /// Samples by which plugins delay the mix.
+    pub(crate) plugin_latency: AtomicU64,
+    /// Input frames lost because the recorder could not keep up.
+    pub(crate) dropped_frames: AtomicU64,
+    pub(crate) load_permille: AtomicU32,
+    pub(crate) buffer_frames: AtomicU32,
+    pub(crate) callbacks: AtomicU64,
+    practice_running: AtomicBool,
+    practice_at_target: AtomicBool,
+    /// `f64` bits.
+    practice_bpm: AtomicU64,
+    practice_beats: AtomicU64,
+    practice_beat_in_bar: AtomicU32,
+    practice_bar: AtomicU64,
+    /// `f64` bits.
+    practice_until_step: AtomicU64,
+    /// `f64` bits.
+    practice_elapsed: AtomicU64,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            epoch: Instant::now(),
+            position: AtomicI64::new(0),
+            playing: AtomicBool::new(false),
+            capturing: AtomicBool::new(false),
+            capture_start: AtomicI64::new(0),
+            capture_start_ns: AtomicU64::new(0),
+            first_input_ns: AtomicU64::new(0),
+            input_latency_ns: AtomicU64::new(0),
+            output_latency_ns: AtomicU64::new(0),
+            plugin_latency: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+            load_permille: AtomicU32::new(0),
+            buffer_frames: AtomicU32::new(0),
+            callbacks: AtomicU64::new(0),
+            practice_running: AtomicBool::new(false),
+            practice_at_target: AtomicBool::new(false),
+            practice_bpm: AtomicU64::new(100.0_f64.to_bits()),
+            practice_beats: AtomicU64::new(0),
+            practice_beat_in_bar: AtomicU32::new(0),
+            practice_bar: AtomicU64::new(0),
+            practice_until_step: AtomicU64::new(0),
+            practice_elapsed: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Shared {
+    /// Nanoseconds since the engine started. Cheap and safe in callbacks.
+    pub(crate) fn now_ns(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX).max(1)
+    }
+
+    /// Share of the available time the output callback is using, from 0 to 1.
+    pub fn cpu_load(&self) -> f32 {
+        self.load_permille.load(Relaxed) as f32 / 1000.0
+    }
+
+    /// Frames in the most recent output callback.
+    pub fn buffer_frames(&self) -> u32 {
+        self.buffer_frames.load(Relaxed)
+    }
+
+    /// How many output callbacks have run.
+    pub fn callbacks(&self) -> u64 {
+        self.callbacks.load(Relaxed)
+    }
+
+    /// Samples by which plugins delay the mix, at the engine's rate.
+    pub fn plugin_latency(&self) -> u64 {
+        self.plugin_latency.load(Relaxed)
+    }
+
+    /// Reported `(input, output)` latency in seconds.
+    pub fn latency(&self) -> (f64, f64) {
+        (
+            self.input_latency_ns.load(Relaxed) as f64 * 1.0e-9,
+            self.output_latency_ns.load(Relaxed) as f64 * 1.0e-9,
+        )
+    }
+
+    pub(crate) fn publish_practice(&self, click: &PracticeClick) {
+        self.practice_running.store(click.running, Relaxed);
+        self.practice_at_target.store(click.at_target, Relaxed);
+        self.practice_bpm.store(click.bpm.to_bits(), Relaxed);
+        self.practice_beat_in_bar.store(click.beat_in_bar(), Relaxed);
+        self.practice_bar.store(click.bar, Relaxed);
+        self.practice_until_step.store(click.until_step().to_bits(), Relaxed);
+        self.practice_elapsed.store(click.elapsed().to_bits(), Relaxed);
+        self.practice_beats.store(click.beats, Release);
+    }
+
+    /// The practice metronome as of the last audio callback.
+    pub fn practice(&self) -> PracticeState {
+        let beats = self.practice_beats.load(Acquire);
+        PracticeState {
+            running: self.practice_running.load(Relaxed),
+            bpm: f64::from_bits(self.practice_bpm.load(Relaxed)),
+            beats,
+            beat_in_bar: self.practice_beat_in_bar.load(Relaxed),
+            bar: self.practice_bar.load(Relaxed),
+            at_target: self.practice_at_target.load(Relaxed),
+            until_step: f64::from_bits(self.practice_until_step.load(Relaxed)),
+            elapsed: f64::from_bits(self.practice_elapsed.load(Relaxed)),
+        }
+    }
+}

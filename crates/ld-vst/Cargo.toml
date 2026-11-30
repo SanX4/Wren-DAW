@@ -1,0 +1,19 @@
+[package]
+name = "ld-vst"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ld-core.workspace = true
+ld-dsp.workspace = true
+ld-engine.workspace = true
+soundcraft-dsp.workspace = true
+soundcraft-vst3-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rtrb.workspace = true
+
+[dev-dependencies]
+ld-media.workspace = true

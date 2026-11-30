@@ -1,0 +1,14 @@
+/target
+*.tmp
+__pycache__/
+*.pyc
+
+# Settings for one PC only. Copy config.toml.example to config.toml to use.
+/.cargo/config.toml
+
+# Private working notes.
+/docs/reaper-study.md
+/docs/guitarist-art-prompts.md
+
+# The large source pictures. The build only needs the small ones in 64/.
+/crates/ld-app/assets/guitarists/*.png

@@ -1,0 +1,271 @@
+use crate::blob::Blob;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Bumped only when an older build could no longer read a newer file correctly.
+/// Version 2 added plugin settings ([`FxSlot::state`]). A project without any
+/// is still written as version 1, so older builds can open it.
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Faders at or below this level are treated as silent.
+pub const MIN_VOLUME_DB: f32 = -90.0;
+pub const MAX_VOLUME_DB: f32 = 12.0;
+
+/// Shortest clip an edit can produce, in seconds.
+pub const MIN_CLIP_LENGTH: f64 = 0.001;
+
+pub const MIN_TEMPO_BPM: f64 = 20.0;
+pub const MAX_TEMPO_BPM: f64 = 400.0;
+
+macro_rules! id_type {
+    ($($name:ident),+) => {$(
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub u64);
+    )+};
+}
+id_type!(TrackId, ClipId, MediaId, FxId, MarkerId);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub format_version: u32,
+    pub tempo_bpm: f64,
+    pub time_signature: TimeSignature,
+    pub media: Vec<Media>,
+    pub tracks: Vec<Track>,
+    pub master: Bus,
+    pub loop_region: Option<Region>,
+    pub loop_enabled: bool,
+    pub markers: Vec<Marker>,
+    /// Source of every id in the project. It only ever grows, so an id is never
+    /// reused for a different object, not even after undo.
+    pub(crate) next_id: u64,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            format_version: FORMAT_VERSION,
+            tempo_bpm: 120.0,
+            time_signature: TimeSignature::default(),
+            media: Vec::new(),
+            tracks: Vec::new(),
+            master: Bus::default(),
+            loop_region: None,
+            loop_enabled: false,
+            markers: Vec::new(),
+            next_id: 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeSignature {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+impl Default for TimeSignature {
+    fn default() -> Self {
+        Self { numerator: 4, denominator: 4 }
+    }
+}
+
+/// An audio file referenced by clips. Sample data is never stored in the project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Media {
+    pub id: MediaId,
+    pub path: PathBuf,
+    pub name: String,
+    /// Length of the file in seconds.
+    pub duration: f64,
+    pub channels: u16,
+    pub sample_rate: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Track {
+    pub id: TrackId,
+    pub name: String,
+    pub color: [u8; 3],
+    pub volume_db: f32,
+    /// -1.0 is hard left, 1.0 is hard right.
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub armed: bool,
+    /// Pass the live input through this track while it is armed.
+    pub monitor: bool,
+    pub input: InputRouting,
+    pub fx: Vec<FxSlot>,
+    pub clips: Vec<Clip>,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            id: TrackId::default(),
+            name: String::new(),
+            color: TRACK_COLORS[0],
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            armed: false,
+            monitor: false,
+            input: InputRouting::default(),
+            fx: Vec::new(),
+            clips: Vec::new(),
+        }
+    }
+}
+
+pub const TRACK_COLORS: [[u8; 3]; 8] = [
+    [88, 148, 196],
+    [104, 168, 118],
+    [196, 150, 84],
+    [172, 112, 168],
+    [196, 104, 104],
+    [92, 166, 166],
+    [142, 134, 196],
+    [164, 164, 96],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum InputRouting {
+    /// One hardware input, recorded as a mono file.
+    Mono { channel: u16 },
+    /// Two adjacent hardware inputs, recorded as a stereo file.
+    Stereo { first_channel: u16 },
+}
+
+impl Default for InputRouting {
+    fn default() -> Self {
+        InputRouting::Mono { channel: 0 }
+    }
+}
+
+/// The master bus.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bus {
+    pub volume_db: f32,
+    pub fx: Vec<FxSlot>,
+}
+
+/// A window onto a source, placed on the timeline. Editing a clip never touches
+/// the underlying file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: ClipId,
+    pub name: String,
+    /// Position on the timeline.
+    pub start: f64,
+    pub length: f64,
+    /// Where in the source the clip begins.
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+    pub source: ClipSource,
+}
+
+impl Clip {
+    pub fn end(&self) -> f64 {
+        self.start + self.length
+    }
+}
+
+/// What a clip plays. New material types (MIDI first) become new variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClipSource {
+    Audio { media: MediaId },
+}
+
+impl ClipSource {
+    pub fn media(&self) -> Option<MediaId> {
+        match self {
+            ClipSource::Audio { media } => Some(*media),
+        }
+    }
+}
+
+/// One effect in a chain. The effect is identified by a string and its
+/// parameters by name, so the model does not depend on the DSP code and an
+/// effect this build does not know about survives a load/save round trip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FxSlot {
+    pub id: FxId,
+    pub kind: String,
+    #[serde(default)]
+    pub bypass: bool,
+    #[serde(default)]
+    pub params: BTreeMap<String, f32>,
+    /// What a plugin saves for itself. Built-in effects keep everything in
+    /// `params` and leave this empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Blob>,
+    /// A plugin's display name, so it can be named on a computer that does not
+    /// have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Project {
+    /// True if `kind` names a hosted plugin (`format:id`) rather than a
+    /// built-in effect.
+    pub fn is_plugin_kind(kind: &str) -> bool {
+        kind.contains(':')
+    }
+
+    /// Every effect slot, on the tracks and then on the master bus.
+    pub fn fx_slots(&self) -> impl Iterator<Item = &FxSlot> {
+        self.tracks.iter().flat_map(|t| &t.fx).chain(&self.master.fx)
+    }
+
+    pub fn fx_slots_mut(&mut self) -> impl Iterator<Item = &mut FxSlot> {
+        self.tracks.iter_mut().flat_map(|t| &mut t.fx).chain(&mut self.master.fx)
+    }
+
+    pub fn fx_slot(&self, id: FxId) -> Option<&FxSlot> {
+        self.fx_slots().find(|f| f.id == id)
+    }
+
+    pub fn fx_slot_mut(&mut self, id: FxId) -> Option<&mut FxSlot> {
+        self.fx_slots_mut().find(|f| f.id == id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: MarkerId,
+    pub position: f64,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Region {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Region {
+    /// A region from two points in either order, clamped to the timeline.
+    pub fn new(a: f64, b: f64) -> Self {
+        let (a, b) = (a.max(0.0), b.max(0.0));
+        Self { start: a.min(b), end: a.max(b) }
+    }
+
+    pub fn length(&self) -> f64 {
+        self.end - self.start
+    }
+}

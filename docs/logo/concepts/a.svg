@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- A v2: centred (bbox moved right 18, up 4), thicker tail, shorter beak. -->
+  <g transform="translate(18 -4)">
+    <path fill="#000" fill-rule="evenodd" d="M108 98a62 62 0 1 1 0 124a62 62 0 1 1 0-124z M84 126a10 10 0 1 0 0 20a10 10 0 1 0 0-20z"/>
+    <path fill="#000" d="M55 122L22 140L53 157z"/>
+    <line x1="156" y1="152" x2="186" y2="44" stroke="#000" stroke-width="32" stroke-linecap="round"/>
+  </g>
+</svg>

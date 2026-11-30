@@ -1,0 +1,627 @@
+//! Audio hardware, through cpal: Windows audio (WASAPI, shared mode), or an ASIO
+//! driver in builds that include ASIO.
+//!
+//! The two differ in how input is opened. Windows input is a device of its own
+//! and is added while output runs. An ASIO driver serves both directions at
+//! once and calls their callbacks in the order the streams were made, so here
+//! output is closed and made again after input: each buffer of input then
+//! reaches the mix in the same cycle, not one buffer later.
+
+use crate::controller::{Controller, engine};
+use crate::processor::{MAX_BLOCK, MAX_INPUT_CHANNELS, MonitorFeed, Processor};
+use crate::record::{InputTap, RecordError, Recorder, Take, TakeRequest, compensated_start};
+use crate::shared::Shared;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{BufferSize, ErrorKind, SampleFormat, SizedSample, StreamConfig};
+use rtrb::{Consumer, RingBuffer};
+use std::fmt;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// Seconds of input the recorder can fall behind the device without loss.
+const CAPTURE_QUEUE_SECONDS: usize = 10;
+/// An ASIO driver set below this is asked for one of the preferred rates.
+const LOWEST_ASIO_RATE: u32 = 44_100;
+const PREFERRED_ASIO_RATES: [u32; 2] = [48_000, 44_100];
+
+#[derive(Debug)]
+pub enum DeviceError {
+    NoDevice(String),
+    Backend(String),
+    UnsupportedFormat(String),
+    NoAsioSupport,
+    NoAsioDriverChosen,
+    AsioDriverNotOpened(String),
+    NoInput,
+    AlreadyRecording,
+    NotRecording,
+    /// The engine did not accept a command, so the device has likely stopped.
+    Unresponsive,
+    Record(RecordError),
+}
+
+impl fmt::Display for DeviceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DeviceError::NoDevice(what) => write!(f, "no {what} device found"),
+            DeviceError::Backend(why) => write!(f, "audio device error: {why}"),
+            DeviceError::UnsupportedFormat(format) => write!(f, "unsupported sample format {format}"),
+            DeviceError::NoAsioSupport => write!(f, "this build of Wren has no ASIO support"),
+            DeviceError::NoAsioDriverChosen => write!(f, "no ASIO driver is chosen"),
+            DeviceError::AsioDriverNotOpened(name) => write!(
+                f,
+                "the ASIO driver \"{name}\" could not be opened. Check that its audio \
+                 interface is connected and that no other program is using it"
+            ),
+            DeviceError::NoInput => write!(f, "no audio input is open"),
+            DeviceError::AlreadyRecording => write!(f, "already recording"),
+            DeviceError::NotRecording => write!(f, "not recording"),
+            DeviceError::Unresponsive => write!(f, "the audio device is not responding"),
+            DeviceError::Record(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for DeviceError {}
+
+fn backend(e: cpal::Error) -> DeviceError {
+    DeviceError::Backend(e.to_string())
+}
+
+fn name_of(device: &cpal::Device) -> String {
+    device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "Unknown device".to_string())
+}
+
+/// Windows output devices.
+pub fn output_device_names() -> Vec<String> {
+    cpal::default_host()
+        .output_devices()
+        .map(|devices| devices.map(|d| name_of(&d)).collect())
+        .unwrap_or_default()
+}
+
+/// Windows input devices.
+pub fn input_device_names() -> Vec<String> {
+    cpal::default_host()
+        .input_devices()
+        .map(|devices| devices.map(|d| name_of(&d)).collect())
+        .unwrap_or_default()
+}
+
+fn asio_host_id() -> Option<cpal::HostId> {
+    cpal::available_hosts().into_iter().find(|id| id.name() == "ASIO")
+}
+
+/// Whether this build can use ASIO drivers.
+pub fn asio_supported() -> bool {
+    asio_host_id().is_some()
+}
+
+/// The installed ASIO drivers. None of them is loaded to make the list, so one
+/// may still fail to open, e.g. if its interface is not connected.
+pub fn asio_driver_names() -> Vec<String> {
+    #[cfg(all(windows, feature = "asio"))]
+    {
+        asio_sys::Asio::new().driver_names()
+    }
+    #[cfg(not(all(windows, feature = "asio")))]
+    {
+        Vec::new()
+    }
+}
+
+/// The named ASIO driver. There is no default and no stand-in: opening some
+/// other driver could send sound somewhere the user is not expecting it.
+fn pick_asio(wanted: Option<&str>) -> Result<cpal::Device, DeviceError> {
+    let id = asio_host_id().ok_or(DeviceError::NoAsioSupport)?;
+    let wanted = wanted.ok_or(DeviceError::NoAsioDriverChosen)?;
+    let host = cpal::host_from_id(id).map_err(backend)?;
+    // This loads each driver in turn until it reaches the wanted one, and
+    // finds nothing while another ASIO stream is open.
+    host.devices()
+        .map_err(backend)?
+        .find(|d| name_of(d) == wanted)
+        .ok_or_else(|| DeviceError::AsioDriverNotOpened(wanted.to_string()))
+}
+
+/// The rate to run an ASIO driver at. The rate it is already set to is kept,
+/// as that is the user's choice in the driver, unless it is too low for music
+/// (ASIO4ALL has been seen idling at 8 kHz) or the driver does not say.
+fn asio_rate(current: u32, supports: impl Fn(u32) -> bool) -> u32 {
+    if current >= LOWEST_ASIO_RATE {
+        return current;
+    }
+    let fallback = if current == 0 { PREFERRED_ASIO_RATES[0] } else { current };
+    PREFERRED_ASIO_RATES.into_iter().find(|&rate| supports(rate)).unwrap_or(fallback)
+}
+
+/// The named Windows device, or the system default if it is absent or unnamed.
+fn pick_device(wanted: Option<&str>, output: bool) -> Result<cpal::Device, DeviceError> {
+    let host = cpal::default_host();
+    if let Some(wanted) = wanted {
+        let found = if output {
+            host.output_devices().map_err(backend)?.find(|d| name_of(d) == wanted)
+        } else {
+            host.input_devices().map_err(backend)?.find(|d| name_of(d) == wanted)
+        };
+        if let Some(device) = found {
+            return Ok(device);
+        }
+    }
+    let default = if output { host.default_output_device() } else { host.default_input_device() };
+    default.ok_or_else(|| DeviceError::NoDevice(if output { "output" } else { "input" }.into()))
+}
+
+/// What to play through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutputChoice<'a> {
+    /// Windows audio in shared mode: the named device, or the system default.
+    Windows(Option<&'a str>),
+    /// An ASIO driver, which supplies the input as well. `buffer` is in
+    /// samples; `None` keeps the size set in the driver.
+    Asio { driver: Option<&'a str>, buffer: Option<u32> },
+}
+
+/// Problems reported by running streams.
+#[derive(Default)]
+struct Status {
+    failed: AtomicBool,
+    message: Mutex<Option<String>>,
+}
+
+impl Status {
+    fn report(&self, error: cpal::Error) {
+        // These are warnings: the stream keeps running.
+        let fatal = !matches!(
+            error.kind(),
+            ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+        );
+        if fatal {
+            self.fail(error.to_string());
+        }
+    }
+
+    fn fail(&self, why: String) {
+        if let Ok(mut message) = self.message.lock() {
+            *message = Some(why);
+        }
+        self.failed.store(true, Ordering::Release);
+    }
+}
+
+struct Input {
+    _stream: cpal::Stream,
+    name: String,
+    sample_rate: u32,
+    channels: usize,
+    /// Absent while a recorder owns it.
+    capture: Option<Consumer<f32>>,
+}
+
+pub struct RecordingResult {
+    pub takes: Vec<Take>,
+    /// Timeline position of each take's first sample; may be negative.
+    pub start: f64,
+    /// Rate of the recorded files.
+    pub sample_rate: u32,
+    pub dropped_frames: u64,
+}
+
+/// The engine's audio half, held here as well as by the output callback so that
+/// an output stream can be closed and made again without losing it. Only one
+/// output stream exists at a time, so the callback never has to wait for it.
+type SharedProcessor = Arc<Mutex<Processor>>;
+
+/// Open streams. Dropping this stops audio.
+pub struct AudioIo {
+    // The streams are declared first so that they close first.
+    /// Absent only while it is being made again, or if that failed.
+    output: Option<cpal::Stream>,
+    input: Option<Input>,
+    processor: SharedProcessor,
+    device: cpal::Device,
+    format: SampleFormat,
+    config: StreamConfig,
+    asio: bool,
+    output_name: String,
+    /// Something asked for that the driver would not do.
+    note: Option<String>,
+    shared: Arc<Shared>,
+    status: Arc<Status>,
+    recorder: Option<Recorder>,
+}
+
+fn build_output<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    processor: SharedProcessor,
+    shared: Arc<Shared>,
+    status: Arc<Status>,
+) -> Result<cpal::Stream, cpal::Error>
+where
+    T: SizedSample + cpal::FromSample<f32>,
+{
+    let channels = usize::from(config.channels).max(1);
+    let rate = f64::from(config.sample_rate);
+    let mut left = vec![0.0_f32; MAX_BLOCK];
+    let mut right = vec![0.0_f32; MAX_BLOCK];
+    let convert = |v: f32| <T as cpal::FromSample<f32>>::from_sample_(v.clamp(-1.0, 1.0));
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let began = Instant::now();
+            let time = info.timestamp();
+            let latency = time.playback.duration_since(time.callback);
+            shared.output_latency_ns.store(latency.as_nanos() as u64, Relaxed);
+            let frames = data.len() / channels;
+            if frames > 0 {
+                shared.buffer_frames.store(frames as u32, Relaxed);
+            }
+            let Ok(mut processor) = processor.try_lock() else {
+                data.fill(T::EQUILIBRIUM);
+                return;
+            };
+            for part in data.chunks_mut(MAX_BLOCK * channels) {
+                let count = part.len() / channels;
+                processor.process(&mut left[..count], &mut right[..count]);
+                for ((frame, &l), &r) in part.chunks_exact_mut(channels).zip(&left).zip(&right) {
+                    frame.fill(T::EQUILIBRIUM);
+                    if channels == 1 {
+                        frame[0] = convert((l + r) * 0.5);
+                    } else {
+                        frame[0] = convert(l);
+                        frame[1] = convert(r);
+                    }
+                }
+            }
+            if frames > 0 {
+                let available = frames as f64 / rate;
+                let load = (began.elapsed().as_secs_f64() / available * 1000.0) as u32;
+                shared.load_permille.store(load, Relaxed);
+                shared.callbacks.fetch_add(1, Release);
+            }
+        },
+        move |error| status.report(error),
+        None,
+    )
+}
+
+fn build_input<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    mut tap: InputTap,
+    shared: Arc<Shared>,
+    status: Arc<Status>,
+) -> Result<cpal::Stream, cpal::Error>
+where
+    T: SizedSample,
+    f32: cpal::FromSample<T>,
+{
+    device.build_input_stream(
+        config,
+        move |data: &[T], info: &cpal::InputCallbackInfo| {
+            let time = info.timestamp();
+            let latency = time.callback.duration_since(time.capture);
+            shared.input_latency_ns.store(latency.as_nanos() as u64, Relaxed);
+            tap.push(data);
+        },
+        move |error| status.report(error),
+        None,
+    )
+}
+
+/// Calls a stream builder with the Rust type matching the device's format.
+macro_rules! for_sample_format {
+    ($format:expr, $build:ident ( $($arg:expr),* )) => {
+        match $format {
+            SampleFormat::F32 => $build::<f32>($($arg),*),
+            SampleFormat::F64 => $build::<f64>($($arg),*),
+            SampleFormat::I16 => $build::<i16>($($arg),*),
+            SampleFormat::I24 => $build::<cpal::I24>($($arg),*),
+            SampleFormat::I32 => $build::<i32>($($arg),*),
+            SampleFormat::U8 => $build::<u8>($($arg),*),
+            SampleFormat::U16 => $build::<u16>($($arg),*),
+            other => return Err(DeviceError::UnsupportedFormat(other.to_string())),
+        }
+        .map_err(backend)
+    };
+}
+
+/// Makes and starts an output stream.
+fn start_output(
+    device: &cpal::Device,
+    format: SampleFormat,
+    config: StreamConfig,
+    processor: &SharedProcessor,
+    shared: &Arc<Shared>,
+    status: &Arc<Status>,
+) -> Result<cpal::Stream, DeviceError> {
+    let stream = for_sample_format!(
+        format,
+        build_output(device, config, processor.clone(), shared.clone(), status.clone())
+    )?;
+    stream.play().map_err(backend)?;
+    Ok(stream)
+}
+
+impl AudioIo {
+    /// Starts playback and returns the controller for its engine.
+    pub fn open(choice: OutputChoice<'_>) -> Result<(AudioIo, Controller), DeviceError> {
+        let (device, asio, buffer) = match choice {
+            OutputChoice::Windows(name) => (pick_device(name, true)?, false, None),
+            OutputChoice::Asio { driver, buffer } => (pick_asio(driver)?, true, buffer),
+        };
+        let supported = device.default_output_config().map_err(backend)?;
+        let mut config = supported.config();
+        if asio {
+            config.sample_rate = asio_rate(config.sample_rate, |rate| {
+                device.supported_output_configs().is_ok_and(|mut ranges| {
+                    ranges.any(|r| (r.min_sample_rate()..=r.max_sample_rate()).contains(&rate))
+                })
+            });
+        }
+        let format = supported.sample_format();
+        let (controller, processor) = engine(config.sample_rate);
+        let processor = Arc::new(Mutex::new(processor));
+        let shared = controller.shared().clone();
+        let status = Arc::new(Status::default());
+        let start = |config| start_output(&device, format, config, &processor, &shared, &status);
+
+        let mut note = None;
+        let mut started = None;
+        if let Some(frames) = buffer {
+            let fixed = StreamConfig { buffer_size: BufferSize::Fixed(frames), ..config };
+            match start(fixed) {
+                Ok(stream) => {
+                    config = fixed;
+                    started = Some(stream);
+                }
+                Err(e) => {
+                    note = Some(format!(
+                        "The driver did not accept a buffer of {frames} samples, so its own \
+                         setting is used ({e})"
+                    ));
+                }
+            }
+        }
+        let stream = match started {
+            Some(stream) => stream,
+            None => start(config)?,
+        };
+
+        let io = AudioIo {
+            output: Some(stream),
+            input: None,
+            output_name: name_of(&device),
+            processor,
+            device,
+            format,
+            config,
+            asio,
+            note,
+            shared,
+            status,
+            recorder: None,
+        };
+        Ok((io, controller))
+    }
+
+    pub fn output_name(&self) -> &str {
+        &self.output_name
+    }
+
+    pub fn is_asio(&self) -> bool {
+        self.asio
+    }
+
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.config.sample_rate
+    }
+
+    /// A message if a stream has stopped working.
+    pub fn failure(&self) -> Option<String> {
+        if !self.status.failed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.status.message.lock().ok().and_then(|m| m.clone())
+    }
+
+    /// `(name, sample rate, channels)` of the open input.
+    pub fn input_info(&self) -> Option<(&str, u32, usize)> {
+        self.input.as_ref().map(|i| (i.name.as_str(), i.sample_rate, i.channels))
+    }
+
+    /// Monitoring needs both devices to run at the same rate.
+    pub fn can_monitor(&self) -> bool {
+        self.input.as_ref().is_some_and(|i| i.sample_rate == self.config.sample_rate)
+    }
+
+    /// Opens an input. With ASIO it is the driver's own, whatever `name` says,
+    /// and sound stops for a moment while the driver is set up again.
+    pub fn open_input(&mut self, controller: &mut Controller, name: Option<&str>) -> Result<(), DeviceError> {
+        if self.recorder.is_some() {
+            return Err(DeviceError::AlreadyRecording);
+        }
+        self.close_input(controller);
+        let (input, feed) = if self.asio {
+            // Input has to be made before output; see the top of this file.
+            self.output = None;
+            let device = self.device.clone();
+            let input = self.make_input(&device);
+            let restarted = self.restart_output();
+            match (input, restarted) {
+                (Ok(made), Ok(())) => made,
+                (Err(e), Ok(())) => return Err(e),
+                (made, Err(_)) => {
+                    // Try again without the input, so that there is still sound.
+                    drop(made);
+                    if let Err(e) = self.restart_output() {
+                        self.status.fail(e.to_string());
+                        return Err(e);
+                    }
+                    return Err(DeviceError::Backend(
+                        "the driver would not run input and output together".to_string(),
+                    ));
+                }
+            }
+        } else {
+            self.make_input(&pick_device(name, false)?)?
+        };
+        if !controller.set_monitor(feed) {
+            return Err(DeviceError::Unresponsive);
+        }
+        self.input = Some(input);
+        Ok(())
+    }
+
+    /// Makes and starts an input stream, and the feed that carries it into the
+    /// mix if the rates allow.
+    fn make_input(&self, device: &cpal::Device) -> Result<(Input, Option<MonitorFeed>), DeviceError> {
+        let supported = device.default_input_config().map_err(backend)?;
+        let mut config = supported.config();
+        if self.asio {
+            // One driver, so one rate and one buffer size. Large interfaces may
+            // have more inputs than the engine carries; the first ones are used.
+            config.sample_rate = self.config.sample_rate;
+            config.buffer_size = self.config.buffer_size;
+            config.channels = config.channels.min(MAX_INPUT_CHANNELS as u16);
+        }
+        let channels = usize::from(config.channels);
+        if channels == 0 || channels > MAX_INPUT_CHANNELS {
+            return Err(DeviceError::Backend(format!("input has {channels} channels")));
+        }
+        let (capture_tx, capture_rx) =
+            RingBuffer::new(config.sample_rate as usize * channels * CAPTURE_QUEUE_SECONDS);
+        let (monitor_tx, monitor_rx) = RingBuffer::new(MAX_BLOCK * 16 * channels);
+        let tap = InputTap::new(channels, capture_tx, monitor_tx, self.shared.clone());
+        let stream = for_sample_format!(
+            supported.sample_format(),
+            build_input(device, config, tap, self.shared.clone(), self.status.clone())
+        )?;
+        stream.play().map_err(backend)?;
+        let feed = (config.sample_rate == self.config.sample_rate).then(|| {
+            let feed = MonitorFeed::new(monitor_rx, channels);
+            if self.asio { feed.same_clock() } else { feed }
+        });
+        let input = Input {
+            _stream: stream,
+            name: name_of(device),
+            sample_rate: config.sample_rate,
+            channels,
+            capture: Some(capture_rx),
+        };
+        Ok((input, feed))
+    }
+
+    fn restart_output(&mut self) -> Result<(), DeviceError> {
+        self.output = Some(start_output(
+            &self.device,
+            self.format,
+            self.config,
+            &self.processor,
+            &self.shared,
+            &self.status,
+        )?);
+        Ok(())
+    }
+
+    /// Releases the input device. Has no effect while recording.
+    pub fn close_input(&mut self, controller: &mut Controller) {
+        if self.recorder.is_some() || self.input.is_none() {
+            return;
+        }
+        controller.set_monitor(None);
+        self.input = None;
+        self.shared.input_latency_ns.store(0, Relaxed);
+        if self.asio {
+            // The driver keeps its input buffers while any stream is open, so
+            // it is closed completely and reopened for output only.
+            self.output = None;
+            if let Err(e) = self.restart_output() {
+                self.status.fail(e.to_string());
+            }
+        }
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    /// Starts the transport and records the requested takes.
+    pub fn start_recording(&mut self, controller: &mut Controller, takes: Vec<TakeRequest>) -> Result<(), DeviceError> {
+        if self.recorder.is_some() {
+            return Err(DeviceError::AlreadyRecording);
+        }
+        let input = self.input.as_mut().ok_or(DeviceError::NoInput)?;
+        let ring = input.capture.take().ok_or(DeviceError::NoInput)?;
+        let recorder = match Recorder::start(ring, input.channels, input.sample_rate, takes, self.shared.clone()) {
+            Ok(recorder) => recorder,
+            Err((ring, error)) => {
+                input.capture = Some(ring);
+                return Err(DeviceError::Record(error));
+            }
+        };
+        if !controller.record() {
+            input.capture = recorder.finish().0;
+            return Err(DeviceError::Unresponsive);
+        }
+        self.recorder = Some(recorder);
+        Ok(())
+    }
+
+    /// Stops the transport and finishes the files.
+    pub fn stop_recording(&mut self, controller: &mut Controller, manual_offset: f64) -> Result<RecordingResult, DeviceError> {
+        let recorder = self.recorder.take().ok_or(DeviceError::NotRecording)?;
+        controller.stop();
+        let (ring, takes) = recorder.finish();
+        // Covers a device that never processed the stop command.
+        self.shared.capturing.store(false, Release);
+
+        let own_rate = self.config.sample_rate;
+        let (input_latency, device_latency) = self.shared.latency();
+        // The performer also plays along to audio that plugins have delayed.
+        let output_latency = device_latency + self.shared.plugin_latency() as f64 / f64::from(own_rate);
+        let began = self.shared.capture_start_ns.load(Acquire);
+        let first = self.shared.first_input_ns.load(Acquire);
+        let delay = first.saturating_sub(began) as f64 * 1.0e-9;
+        let position = self.shared.capture_start.load(Acquire) as f64 / f64::from(own_rate);
+
+        let sample_rate = match &mut self.input {
+            Some(input) => {
+                input.capture = ring;
+                input.sample_rate
+            }
+            None => own_rate,
+        };
+        Ok(RecordingResult {
+            takes: takes.map_err(DeviceError::Record)?,
+            start: compensated_start(position, delay, input_latency, output_latency, manual_offset),
+            sample_rate,
+            dropped_frames: self.shared.dropped_frames.load(Relaxed),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asio_rate;
+
+    #[test]
+    fn an_asio_driver_keeps_its_rate_unless_it_is_too_low() {
+        assert_eq!(asio_rate(96_000, |_| true), 96_000);
+        assert_eq!(asio_rate(44_100, |_| true), 44_100);
+        assert_eq!(asio_rate(8_000, |_| true), 48_000);
+        assert_eq!(asio_rate(8_000, |rate| rate == 44_100), 44_100);
+        assert_eq!(asio_rate(32_000, |_| false), 32_000, "better than refusing to run");
+        assert_eq!(asio_rate(0, |_| false), 48_000);
+    }
+}

@@ -1,0 +1,204 @@
+# Architecture
+
+## Crates
+
+```
+ld-app ──► ld-engine ──► ld-dsp
+  │  │          ├──────► ld-media
+  │  └─────────►└──────► ld-core
+  └──► ld-vst ──► ld-engine, ld-dsp, ld-core, vendor/soundcraft
+```
+
+`ld-core` depends on no other crate here. It describes a song without knowing how
+it is played or drawn. `ld-engine` knows nothing about VST3: it asks an
+`EffectProvider` for any effect that is not built in.
+
+## Threads
+
+```
+UI thread                                   Audio thread
+─────────                                   ────────────
+Session (Project, undo, selection)
+   │ edit
+   ▼
+Controller::update ── compiles ──► Graph ──ring──► Processor::process
+                                                       │
+        old graphs and monitor feeds ◄──── ring ───────┘   (freed on the UI side)
+        playhead, meters, CPU load  ◄──── atomics ─────┘
+```
+
+**Loader threads** decode and resample files, several at once, and hand the results
+over in the order they were asked for. An **export thread** runs the same
+`Processor` offline. While recording, a **writer thread** moves input from a ring
+buffer to disk.
+
+### Rules for the audio thread
+
+Code reachable from `Processor::process` must not allocate, free, lock or do I/O.
+
+- Everything is allocated while the graph is compiled, on the UI thread.
+- A running effect keeps its state across edits: the new graph takes the instance
+  from the old one, matched by its `FxKey`: the slot's `FxId` plus the built-in
+  effect or plugin instance in it. Changing a knob does not cut off a reverb tail.
+- Anything the audio thread replaces goes back through a ring and is dropped on
+  the UI thread. If that ring is full, the command waits.
+
+`ld-engine/tests/realtime.rs` counts allocations and frees inside `process`. It
+cannot detect locks or I/O, so check those in review.
+
+## Things that must stay true
+
+- **Times in the model are seconds.** The engine converts to samples when it
+  compiles. `source_delta` is computed from `offset - start`, so the two halves of
+  a split read exactly the same samples.
+- **Playback and export share one processing path.** Do not add mixing code to
+  only one of them.
+- **IDs are never reused**, including after undo.
+- **Effect and parameter keys are saved in project files.** Never rename one.
+- **Unknown effects survive.** A build that lacks an effect passes audio through
+  it and keeps its settings when saving.
+- **Writing a user-named file** goes through `persist::uses_file` first, so source
+  audio cannot be overwritten. It compares files on disk, not path text, because
+  Windows ignores letter case.
+- **The microphone is open only while a track is armed**, and opening a project
+  never arms one.
+
+## The practice click
+
+The Practice screen's metronome (`ld-engine/src/practice.rs`) is separate from
+the song's click. It runs whether or not the song plays, keeps its own beat
+counter, and is mixed in after the master bus, so it is never exported. Its
+tempo changes only on a beat: the Speed Trainer steps on the downbeat after N
+bars, or on the first beat after N seconds, then holds at the target. The UI
+sends `Command::Practice` with the settings and reads beats, bar, tempo and
+"target reached" from `Shared::practice()` to animate the beat dots on time.
+Guitar monitoring needs nothing extra: armed, monitored tracks already play
+their input through their effects while the transport is stopped.
+
+## Audio devices
+
+`ld-engine/src/device.rs` uses `cpal` for both Windows audio and ASIO.
+
+- A Windows input is a device of its own, added while output runs.
+- One ASIO driver serves both directions and calls the stream callbacks in the
+  order the streams were made. So to open the input, output is closed, then input
+  and output are made in that order: a buffer of input reaches the mix in the
+  same cycle instead of the next one. The `Processor` is held outside the output
+  callback so that it survives this. Closing the input reopens the driver for
+  output alone.
+- One clock drives both, so the monitor feed keeps at most one device buffer
+  waiting (`MonitorFeed::same_clock`). Anything more would be delay that the
+  reported latency does not include.
+- No other ASIO driver is ever opened in place of the chosen one, and there is no
+  fall back to Windows audio: sound must not appear somewhere unexpected.
+- ASIO is behind the `asio` feature because building it needs Steinberg's SDK,
+  and `asio-sys` downloads that by itself if `CPAL_ASIO_DIR` is unset.
+
+## Undo
+
+`History` stores whole-project snapshots. Audio is not part of the project, so
+snapshots are small. The UI calls `Session::checkpoint` whenever the pointer is up
+and no text field has focus, which turns a whole drag into one step. Call
+`Session::begin("name")` before a change to label it.
+
+## Plugins
+
+A slot whose `kind` contains a colon, such as `vst3:<class id>`, is a plugin.
+`ld-vst` implements `EffectProvider` for the engine; the code that talks to VST3
+itself is borrowed from SoundCraft
+([details](../vendor/soundcraft/VENDORED.md)).
+
+- **Threads.** Plugins are created, shown, asked for their settings and
+  destroyed on the main thread. Only processing happens elsewhere. An effect the
+  engine or an export drops sends its instance back to the main thread through a
+  channel.
+- **Changes from a plugin's window** are reported on the main thread. The host
+  must carry them to the processing side itself: they go through a ring to
+  `PluginEffect`, which hands them to the plugin before its next block. A
+  bypassed plugin gets a short silent block, so that they still reach it. Without
+  this a plugin whose two halves are separate ignores its own knobs.
+- **Settings** are opaque bytes in `FxSlot::state`. They are read half a second
+  after the last change, when the window closes, and before anything that saves,
+  exports, removes or reloads. Merely loading a plugin must not change the
+  project.
+- **Undo** leaves plugin settings alone: snapshots are compared and restored
+  without them.
+- **Slot ids restart in every project**, so replacing the project drops all
+  instances (`PluginHost::forget_all`).
+- **Export** makes new instances in offline mode on the main thread
+  (`render::prepare`), then renders on a worker. It refuses to run if an active
+  plugin is missing or its settings cannot be restored.
+- **Delay compensation.** Tracks are delayed to match the slowest one, and the
+  export trims the delay from the start. Tracks being monitored are not delayed.
+- **Scanning** loads each plugin file in a copy of the program
+  (`--scan-vst3`), so a crash or hang costs only that copy. Instances in use are
+  not isolated like this.
+
+A real plugin may need Windows messages handled before its settings show a
+change (the one tried did not without them, in a helper program). Keep that in
+mind when testing outside the editor.
+
+## Where new features go
+
+### A new effect
+
+Implement `ld_dsp::Effect` and add one `EffectSpec` to `EFFECTS`. Saving, the
+engine, the menus and the sliders all work from that table.
+
+### A new audio file format
+
+Add it in `ld-media/src/decode.rs` and to `IMPORT_EXTENSIONS`. Nothing outside
+that crate depends on the format.
+
+### MIDI
+
+`ClipSource` is where item types are declared. Add a `Midi` variant. The compiler
+then stops at the places that assume audio: `ClipSource::media` in `ld-core` and
+clip compilation in `ld-engine/src/graph.rs`. You will also need:
+
+- a `FORMAT_VERSION` bump, so older builds report a clear message;
+- a note-event path through the graph, with sample-accurate timing;
+- an instrument at the start of a track's chain, which means `Effect` (or a
+  sibling trait) must accept events. For VST3 instruments the borrowed host
+  already has note input, and `ld-vst` has to stop leaving instruments out;
+- a piano roll in the UI.
+
+Tracks have no audio or MIDI type, so one track can hold both.
+
+### Another plugin format (CLAP)
+
+Write a crate like `ld-vst` that implements `EffectProvider` for `clap:` kinds,
+and have the app pass the engine a provider that tries both. The model, engine,
+export and delay compensation need no change. `ld-app` currently names
+`PluginHost` directly in its menus and in `Audio::sync`, so those need a small
+common interface.
+
+### Running plugins in a separate process
+
+This is what would stop a crashing plugin from taking the editor down. Audio
+would cross processes through shared memory within one callback, and each
+plugin window would have to belong to the other process.
+
+### Sends, buses and folder tracks
+
+Today each track mixes straight into the master. `Processor::render_block` would
+need to process the strips in dependency order into bus buffers allocated at
+compile time.
+
+### Automation
+
+Add envelopes to the model, compile them to sample positions, and evaluate them in
+blocks. Faders are already smoothed; each effect needs checking for how it handles
+fast parameter changes.
+
+### Long recordings and large projects
+
+`LoadedMedia` holds a whole file. Disk streaming would replace it with a read-ahead
+cache fed by a worker thread. `ClipNode` is the only part of the audio path that
+reads samples.
+
+## Testing the editor
+
+`ld-app/src/ui/gesture_tests.rs` runs the real `App::frame` with no window or
+sound card and sends it input events. The test plays the part of the sound card by
+calling `Processor::process`. Add a test there for each new gesture.

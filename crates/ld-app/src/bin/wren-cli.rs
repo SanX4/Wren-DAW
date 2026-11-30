@@ -1,0 +1,260 @@
+//! Command-line tools: render without the editor, make the demo, list plugins
+//! and check the audio device.
+
+use anyhow::{Context, Result, bail};
+use ld_app::settings::Settings;
+use ld_core::{Project, persist};
+use ld_engine::device::{
+    AudioIo, OutputChoice, asio_driver_names, asio_supported, input_device_names, output_device_names,
+};
+use ld_engine::render::{RenderOptions, prepare};
+use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary};
+use ld_media::{WavFormat, write_wav};
+use ld_vst::PluginHost;
+use ld_vst::scan;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const USAGE: &str = "\
+Wren command line
+
+  wren-cli render <project.wren> <out.wav> [--bits 16|24|32] [--rate HZ] [--no-tail]
+  wren-cli demo <new-folder>
+  wren-cli plugins [--rescan]   lists the installed VST3 plugins
+  wren-cli devices
+  wren-cli check-audio [--asio DRIVER] [--buffer SAMPLES] [--input]
+                                opens an output (the Windows default unless
+                                --asio is given) and runs it silently for 2 s.
+                                --input then also opens the input (microphone
+                                or instrument) for a moment; nothing is saved
+                                or played back
+";
+
+fn option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>> {
+    match args.iter().position(|a| a == name) {
+        Some(i) => Ok(Some(args.get(i + 1).with_context(|| format!("{name} needs a value"))?)),
+        None => Ok(None),
+    }
+}
+
+/// The installed plugins, loading only the files that are new or changed (all
+/// of them with `everything`). The list is shared with the editor.
+fn plugin_host(everything: bool) -> Result<PluginHost> {
+    let mut host = PluginHost::with_cache(Settings::plugin_cache());
+    let installed = scan::installed_files();
+    if everything || host.catalog().is_stale(&installed) {
+        let program = std::env::current_exe().context("cannot find this program's own file")?;
+        let catalog = scan::update(host.catalog(), &installed, &program, everything, |done, total, file| {
+            eprintln!("scanning {}/{total}: {}", done + 1, file.display());
+        });
+        if let Some(cache) = Settings::plugin_cache() {
+            if let Err(e) = catalog.save(&cache) {
+                eprintln!("warning: could not save the plugin list: {e}");
+            }
+        }
+        host.set_catalog(catalog);
+    }
+    Ok(host)
+}
+
+fn plugins_command(args: &[String]) -> Result<()> {
+    let host = plugin_host(args.iter().any(|a| a == "--rescan"))?;
+    for plugin in host.catalog().effects() {
+        println!("{}  |  {} {}  |  {}", plugin.name, plugin.vendor, plugin.version, plugin.kind);
+    }
+    let instruments = host.catalog().plugins().filter(|p| p.instrument).count();
+    if instruments > 0 {
+        println!("({instruments} instrument(s) not listed: Wren has no MIDI yet)");
+    }
+    for file in &host.catalog().files {
+        if let Some(error) = &file.error {
+            println!("could not read {}: {error}", file.path.display());
+        }
+    }
+    Ok(())
+}
+
+fn uses_plugins(project: &Project) -> bool {
+    project.fx_slots().any(|f| !f.bypass && Project::is_plugin_kind(&f.kind))
+}
+
+fn render_command(args: &[String]) -> Result<()> {
+    let [project_path, output, ..] = args else { bail!("{USAGE}") };
+    let format = match option(args, "--bits")? {
+        None | Some("24") => WavFormat::Pcm24,
+        Some("16") => WavFormat::Pcm16,
+        Some("32") => WavFormat::Float32,
+        Some(other) => bail!("unsupported bit depth {other}"),
+    };
+    let rate: u32 = match option(args, "--rate")? {
+        Some(text) => text.parse().context("--rate takes a number in Hz")?,
+        None => 48_000,
+    };
+    if !(8_000..=384_000).contains(&rate) {
+        bail!("--rate must be between 8000 and 384000");
+    }
+    let project = persist::load(Path::new(project_path))?;
+    let output = std::path::absolute(output)?;
+    if persist::uses_file(&project, &output) {
+        bail!("refusing to overwrite audio the project uses");
+    }
+    if persist::same_file(Path::new(project_path), &output) {
+        bail!("refusing to overwrite the project file");
+    }
+    let mut library = MediaLibrary::new(rate);
+    for media in &project.media {
+        match LoadedMedia::load(&media.path, rate) {
+            Ok(loaded) => library.insert(media.path.clone(), loaded),
+            // Reported by the renderer if the range needs the file.
+            Err(e) => eprintln!("warning: {}: {e}", media.path.display()),
+        }
+    }
+    let options = RenderOptions {
+        start: 0.0,
+        end: project.content_end(),
+        include_tail: !args.iter().any(|a| a == "--no-tail"),
+        sample_rate: rate,
+    };
+    // Plugins are created and destroyed here on the main thread.
+    let mut host = if uses_plugins(&project) { plugin_host(false)? } else { PluginHost::new(Default::default()) };
+    let began = std::time::Instant::now();
+    let mut offline = host.offline();
+    let prepared = prepare(&project, &library, options, &mut offline);
+    let problems = offline.problems().join("\n");
+    let result = match prepared {
+        Ok(prepared) => prepared.run(|_| true),
+        Err(e) => {
+            host.shutdown();
+            bail!("{e}\n{problems}");
+        }
+    };
+    host.shutdown();
+    let result = result?;
+    write_wav(&output, &result.audio, format)?;
+    println!(
+        "{}: {:.2} s, {} Hz, {}, peak {:+.2} dBFS, rendered in {:.2} s",
+        output.display(),
+        result.audio.duration(),
+        rate,
+        format.label(),
+        ld_dsp::util::gain_to_db(result.peak),
+        began.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+/// Runs the real output device with an empty project, so nothing is heard.
+fn check_audio(args: &[String]) -> Result<()> {
+    let buffer = option(args, "--buffer")?
+        .map(|text| text.parse::<u32>().context("--buffer takes a number of samples"))
+        .transpose()?;
+    let choice = match option(args, "--asio")? {
+        Some(driver) => OutputChoice::Asio { driver: Some(driver), buffer },
+        None if buffer.is_some() => bail!("--buffer only works with --asio"),
+        None => OutputChoice::Windows(None),
+    };
+    let (io, mut controller) = AudioIo::open(choice)?;
+    println!("output: {} at {} Hz", io.output_name(), io.sample_rate());
+    if let Some(note) = io.note() {
+        println!("note: {note}");
+    }
+    let library = MediaLibrary::new(io.sample_rate());
+    let project = ld_core::Project::default();
+    if !controller.update(&project, &library, LiveOptions::default()) || !controller.play() {
+        bail!("the engine did not accept commands");
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let (position, playing) = (controller.position(), controller.is_playing());
+    let shared = controller.shared().clone();
+    controller.stop();
+    std::thread::sleep(Duration::from_millis(200));
+    controller.collect_garbage();
+    println!(
+        "callbacks: {}, buffer: {} frames, output latency: {:.1} ms, load: {:.1}%",
+        shared.callbacks(),
+        shared.buffer_frames(),
+        shared.latency().1 * 1000.0,
+        shared.cpu_load() * 100.0
+    );
+    println!("transport advanced {position:.3} s while playing={playing}, stopped={}", !controller.is_playing());
+    if let Some(failure) = io.failure() {
+        bail!("stream error: {failure}");
+    }
+    if shared.callbacks() == 0 || !(1.5..2.6).contains(&position) {
+        bail!("the device did not run at the expected speed");
+    }
+    println!("audio output OK");
+    if args.iter().any(|a| a == "--input") {
+        check_input(io, controller)?;
+    }
+    Ok(())
+}
+
+/// Opens the input while output runs, then closes it, as arming and disarming a
+/// track do. The input is neither recorded nor monitored.
+fn check_input(mut io: AudioIo, mut controller: Controller) -> Result<()> {
+    let shared = controller.shared().clone();
+    let running = |what: &str| -> Result<()> {
+        let before = shared.callbacks();
+        std::thread::sleep(Duration::from_secs(1));
+        let count = shared.callbacks() - before;
+        println!("{what}: {count} output callbacks in 1 s");
+        if count < 5 {
+            bail!("output stopped {what}");
+        }
+        Ok(())
+    };
+    io.open_input(&mut controller, None)?;
+    running("with the input open")?;
+    let (name, rate, channels) = io.input_info().context("the input did not stay open")?;
+    let (input, output) = shared.latency();
+    println!("input: {name} at {rate} Hz, {channels} channel(s)");
+    println!("reported latency: input {:.1} ms, output {:.1} ms", input * 1000.0, output * 1000.0);
+    if input == 0.0 {
+        bail!("no audio arrived from the input");
+    }
+    io.close_input(&mut controller);
+    running("after closing the input")?;
+    controller.collect_garbage();
+    if let Some(failure) = io.failure() {
+        bail!("stream error: {failure}");
+    }
+    println!("audio input OK");
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    // A copy of this program is run to look inside each plugin file.
+    if let Some(code) = scan::run_child_if_asked(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("render") => render_command(&args[1..]),
+        Some("plugins") => plugins_command(&args[1..]),
+        Some("demo") => {
+            let folder = PathBuf::from(args.get(1).context("demo needs a folder")?);
+            let project = ld_app::demo::create(&std::path::absolute(folder)?)?;
+            println!("{}", project.display());
+            Ok(())
+        }
+        Some("devices") => {
+            println!("Outputs:");
+            output_device_names().iter().for_each(|n| println!("  {n}"));
+            println!("Inputs:");
+            input_device_names().iter().for_each(|n| println!("  {n}"));
+            if asio_supported() {
+                println!("ASIO drivers:");
+                asio_driver_names().iter().for_each(|n| println!("  {n}"));
+            } else {
+                println!("(this build has no ASIO support)");
+            }
+            Ok(())
+        }
+        Some("check-audio") => check_audio(&args[1..]),
+        _ => {
+            print!("{USAGE}");
+            Ok(())
+        }
+    }
+}

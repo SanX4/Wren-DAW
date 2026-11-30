@@ -1,0 +1,263 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/png/wren-horizontal-violet-1360.png">
+    <img src="docs/logo/png/wren-horizontal-deep-violet-1360.png" alt="Wren" width="420">
+  </picture>
+</p>
+
+<p align="center">
+  <b>A small, free multitrack studio and practice room for guitarists.</b><br>
+  Plug in, load your amp sim, play. Then turn on the Speed Trainer and get faster.
+</p>
+
+<p align="center">
+  <a href="https://github.com/SanX4/Wren-DAW/releases/latest"><b>Download for Windows</b></a>
+  &nbsp;·&nbsp; <a href="#how-to-use-it">How to use it</a>
+  &nbsp;·&nbsp; <a href="#features">Features</a>
+  &nbsp;·&nbsp; <a href="#what-it-cannot-do-yet">Limits</a>
+</p>
+
+![The Wren editor: three tracks on a timeline with the mixer below](docs/screenshots/arrange.png)
+
+## Why Wren
+
+Some days you only want to play. Wren is a music workstation that stays out of the
+way: one window, one kind of track, and a practice room one key press away.
+
+- **Light.** One program, about 11 MB, written in Rust.
+- **Your own sounds.** It runs your VST® 3 effect plugins, such as amp sims, in
+  their own windows.
+- **Low delay.** With your interface's ASIO® driver you can play through those
+  plugins live.
+- **Made for practice.** A metronome with a Speed Trainer that raises the tempo for
+  you, and a rock-show surprise when you reach your goal.
+- **Free and open.** No account, no licence key. The source is all here.
+
+<p>
+  <img src="crates/ld-app/assets/vst-compatible.png" alt="VST Compatible" width="120">
+  &nbsp;
+  <img src="crates/ld-app/assets/asio-compatible.png" alt="ASIO Compatible" width="120">
+</p>
+
+It is young (version 0.1.0) and does less than a big studio program. Please read
+[what it cannot do yet](#what-it-cannot-do-yet).
+
+## Screenshots
+
+| Effects on any track | Practice room with the Speed Trainer |
+|---|---|
+| ![The compressor in a track's effect window](docs/screenshots/effects.png) | ![The Practice screen while the Speed Trainer raises the tempo](docs/screenshots/practice.png) |
+
+## Features
+
+| Area | What you get |
+|---|---|
+| **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. |
+| **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. |
+| **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
+| **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export. Delay added by a plugin is compensated, so tracks stay in time. |
+| **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings. |
+| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. *Not yet tried with a real input: test it before you rely on it.* |
+| **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
+| **Export** | WAV at 16-bit, 24-bit or 32-bit float, at the sample rate you choose, for the whole song or the loop, with effect tails. |
+| **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. When you open Wren, it offers to reopen your last project. |
+
+If you know REAPER, the way of working and many shortcuts will feel familiar. Wren
+is separate software with its own code. It is not affiliated with or endorsed by
+Cockos, the makers of REAPER.
+
+## Download and install
+
+1. Get the zip from the [latest release](https://github.com/SanX4/Wren-DAW/releases/latest).
+2. Unzip it anywhere, for example into `Documents\Wren app`.
+3. Run `wren.exe`. There is nothing to install.
+
+You need **64-bit Windows**; Wren has been tried on Windows 11 only. The program is
+not code-signed, so Windows SmartScreen may say it does not recognise it. The
+release page lists the zip's SHA-256 so you can check your download. If you choose
+to run it, click **More info**, then **Run anyway**.
+
+## How to use it
+
+### Hear something in one minute
+
+1. Choose **File > Open demo project**. Wren makes a three-track song in
+   `Documents\Wren`.
+2. Press **Space** to play and stop.
+3. Click **FX** on a track to change its effects.
+
+### Make your own song
+
+1. Press **Ctrl+T** for a new track.
+2. Drag an audio file onto it, or press **Insert**.
+3. Drag items to move them and drag their edges to trim them. Drag a top corner for
+   a fade. Press **S** to split at the edit cursor.
+4. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV.
+
+Wren points at your audio files where they are and does not copy them. To keep a
+song in one folder, put the audio there before you import it.
+
+### Play your guitar through an amp sim
+
+You need an audio interface, headphones and a VST3 effect plugin.
+
+1. **Options > Audio settings:** choose **ASIO**, pick your interface's own ASIO
+   driver and press **Apply**.
+2. Press **Ctrl+T** for a new track.
+3. Click **FX** on it, choose **+ Add effect > VST3 plugins**, and pick your amp
+   sim. Its window opens.
+4. Click the **R** button on the track to arm it. (The R *key* does something
+   else: it turns looping on and off.)
+5. Click **In** and pick the input your guitar is plugged into.
+6. Switch on **Mon**. Use headphones, so the microphone or speakers do not feed
+   back.
+
+**No sound?** Check that **R** and **Mon** are on, that the **M** button on the
+track is *off* (M means mute), and try the other inputs under **In**. Check the
+gain knob on your interface too.
+
+Windows audio also works, but its delay is noticeable when you play live. Leave
+**Buffer size** on the driver's own setting and change it in the driver's control
+panel; if sound stops after a change there, press **Apply** again.
+
+### Practise
+
+1. Press **Ctrl+P** to open Practice.
+2. Set the tempo, time and feel. **Space** starts and stops the click, **+** and
+   **−** change the tempo, **T** taps it.
+3. For speed work, switch on the **Speed Trainer**: set a start tempo, a target,
+   and how fast to climb.
+4. To hear your guitar here, pick your track under **Guitar**, then click the **R**
+   button and **Mon**.
+
+### Shortcuts
+
+**Help > Shortcuts and mouse** shows them all.
+
+| Keys | Action |
+|---|---|
+| Space / Enter | Play or stop / pause |
+| Ctrl+R | Record armed tracks |
+| R | Loop playback on or off |
+| S | Split at the edit cursor |
+| M | Add a marker |
+| Ctrl+T | New track |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+M | Show or hide the mixer |
+| Wheel / Alt+wheel | Zoom / scroll sideways |
+| Ctrl+P | Switch between Arrange and Practice |
+
+## What it cannot do yet
+
+- **No autosave.** Save often.
+- **A plugin that crashes while in use closes Wren.** Only the search for plugins
+  runs in separate processes.
+- **No MIDI or virtual instruments.** VST3 *effects* only; no VST2 or CLAP.
+- **Recording has not been tried with a real input.** It has been tested with
+  generated audio. Timing uses the delay the driver reports and has not been
+  measured; if takes land late, set **Recording offset** in Audio settings.
+- No sends, buses or folder tracks, automation, takes and comping, or
+  time-stretching.
+- Undo does not change settings made inside a plugin's window. Plugins get no
+  sidechain input.
+- Audio is held in memory: about 23 MB per minute of stereo at 48 kHz, and one
+  file can be at most about 46 minutes. Files with more than two channels keep only
+  the first two.
+- ASIO uses one driver for both input and output, Wren cannot open a driver's
+  control panel, and not every ASIO driver will start. A driver that stops asking
+  for audio is not detected.
+- Windows audio is shared mode only. Export is WAV only. Shortcuts cannot be
+  changed. Windows only.
+
+## How well is it tested
+
+190 automated tests run without a sound card: sample-exact checks of editing and
+mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
+with generated audio, and a test VST3 plugin that is loaded, changed, saved,
+reopened and exported.
+
+On real equipment it has had light testing on one Windows 11 PC. Live guitar
+through an amp-sim plugin over ASIO has worked with one interface (a Focusrite
+Scarlett Solo) and one plugin (Neural DSP Archetype Nolly X). Eight installed VST3
+effects processed audio in command-line export. Your plugins and interface may
+behave differently; [issues](https://github.com/SanX4/Wren-DAW/issues) are welcome.
+
+## Build it yourself
+
+You need Rust 1.100 or newer and the MSVC build tools with the Windows SDK.
+
+```powershell
+cargo run --release --bin wren
+```
+
+That build uses Windows audio only. ASIO is a build option:
+
+```powershell
+cargo run --release --bin wren --features asio
+```
+
+The ASIO build also needs `libclang` from [LLVM](https://llvm.org/) and
+Steinberg's ASIO SDK. If you do not set `CPAL_ASIO_DIR`, the `asio-sys` build
+script downloads the SDK by itself. If a tool is not found, copy
+[`.cargo/config.toml.example`](.cargo/config.toml.example) to
+`.cargo/config.toml` and set your paths. The SDK has its own licence terms: read
+the `LICENSE.txt` inside it.
+
+Run the tests with `cargo test --workspace`.
+
+### Command line
+
+```powershell
+cargo run --release --bin wren-cli -- render song.wren mix.wav --bits 24
+```
+
+Also `plugins [--rescan]`, `demo <folder>`, `devices` and
+`check-audio [--asio DRIVER] [--buffer SAMPLES] [--input]`.
+
+### Layout
+
+| Folder | Contents |
+|---|---|
+| `crates/ld-core` | Project model, editing, undo, project files. No audio or UI code. |
+| `crates/ld-media` | Decoding, resampling, waveform peaks, WAV writing. |
+| `crates/ld-dsp` | Effects and their parameter table. |
+| `crates/ld-engine` | Real-time mixing, export, recording, devices. |
+| `crates/ld-vst` | VST3 plugins: finding them, running them, their settings and windows. |
+| `crates/ld-app` | The editor (egui) and the command-line tool. |
+| `vendor/soundcraft` | VST3 host code from SoundCraft. See [what it is and what changed](vendor/soundcraft/VENDORED.md). |
+
+See [architecture](docs/architecture.md) for how they fit together and where new
+features go, the [roadmap](docs/roadmap.md) for what comes next, and the
+[logo kit](docs/logo/README.md). The `ui-test` build feature saves a picture of the
+app's own window; its options are listed at the top of
+`crates/ld-app/src/ui/screenshot.rs`.
+
+*Wren was called LightDAW while it was being made: `.ldaw` projects still open.*
+
+## License
+
+Wren is free software under the **[GNU General Public License, version 3](LICENSE)**
+(GPL-3.0-only). Copyright © 2026 SanX4. You may use, study, share and change it. If
+you share it, changed or not, you must pass on the same freedoms and the source
+code. It comes with **no warranty**. The music you make with it is yours.
+
+GPL version 3 was chosen because the released program includes ASIO support, and
+Steinberg offers its ASIO SDK under GPL version 3 as one of its two licences.
+
+- The VST3 host code in `vendor/soundcraft` comes from
+  [SoundCraft](https://github.com/storytold/soundcraft) and stays under its own
+  [MIT](vendor/soundcraft/LICENSE-MIT) or
+  [Apache-2.0](vendor/soundcraft/LICENSE-APACHE) licence.
+- Every library and font in the release, with its licence, is listed in
+  [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+- The licence does **not** give any right to use the guitarists' names, quotes or
+  likenesses in the Practice celebration. They belong to their owners. The quotes
+  are as sourced on Wikiquote. None of these people is connected with Wren or has
+  endorsed it.
+
+## Trademarks
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH. VST is a
+registered trademark of Steinberg Media Technologies GmbH. REAPER is a trademark of
+Cockos Incorporated. Other product names belong to their owners and are used only
+to say what Wren works with.

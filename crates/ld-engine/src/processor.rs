@@ -1,0 +1,468 @@
+//! The audio-thread half of the engine. Nothing here allocates or frees.
+
+use crate::graph::{ClipNode, Graph, Strip};
+use crate::practice::{PracticeClick, PracticeSettings};
+use crate::shared::Shared;
+use ld_core::InputRouting;
+use ld_dsp::Transport;
+use ld_dsp::util::smoothing_coefficient;
+use rtrb::{Consumer, Producer};
+use std::sync::Arc;
+use std::sync::atomic::Ordering::{Relaxed, Release};
+
+/// Largest block processed in one pass; longer device buffers are split.
+pub const MAX_BLOCK: usize = 512;
+/// Length of the ramp applied when the transport starts or stops.
+const DECLICK_SAMPLES: f32 = 128.0;
+/// Fader moves reach their target with this time constant.
+const GAIN_SMOOTHING_SECONDS: f32 = 0.005;
+/// Most input channels a monitor feed can carry.
+pub const MAX_INPUT_CHANNELS: usize = 64;
+/// Monitoring never lags further behind the input than this many frames.
+const MAX_MONITOR_BACKLOG: usize = MAX_BLOCK * 4;
+
+pub(crate) enum Command {
+    Graph(Box<Graph>),
+    Play,
+    /// Play and capture input.
+    Record,
+    Stop,
+    Seek(i64),
+    Monitor(Option<MonitorFeed>),
+    Practice(PracticeSettings),
+    /// Starts the practice click from its first beat.
+    PracticeStart,
+    PracticeStop,
+}
+
+/// Things the audio thread is done with, returned so the UI thread frees them.
+pub(crate) enum Garbage {
+    Graph(#[allow(dead_code)] Box<Graph>),
+    Monitor(#[allow(dead_code)] Option<MonitorFeed>),
+}
+
+/// Live input on its way to the mix, as interleaved frames.
+pub struct MonitorFeed {
+    pub(crate) ring: Consumer<f32>,
+    pub(crate) channels: usize,
+    same_clock: bool,
+}
+
+impl MonitorFeed {
+    pub fn new(ring: Consumer<f32>, channels: usize) -> Self {
+        Self { ring, channels: channels.clamp(1, MAX_INPUT_CHANNELS), same_clock: false }
+    }
+
+    /// For an input and output run by one clock, as with an ASIO driver. They
+    /// cannot drift apart, so no more than one device buffer is ever left
+    /// waiting: anything older would only be heard late.
+    pub fn same_clock(mut self) -> Self {
+        self.same_clock = true;
+        self
+    }
+}
+
+struct Stereo {
+    left: Box<[f32; MAX_BLOCK]>,
+    right: Box<[f32; MAX_BLOCK]>,
+}
+
+impl Stereo {
+    fn new() -> Self {
+        Self { left: Box::new([0.0; MAX_BLOCK]), right: Box::new([0.0; MAX_BLOCK]) }
+    }
+}
+
+pub struct Processor {
+    sample_rate: u32,
+    graph: Box<Graph>,
+    commands: Consumer<Command>,
+    garbage: Producer<Garbage>,
+    shared: Arc<Shared>,
+    monitor: Option<MonitorFeed>,
+    /// Interleaved input for the current block.
+    input: Vec<f32>,
+    input_frames: usize,
+
+    playing: bool,
+    stopping: bool,
+    position: i64,
+    /// Transport declick level, 0 to 1.
+    ramp: f32,
+    envelope: Box<[f32; MAX_BLOCK]>,
+    track: Stereo,
+    mix: Stereo,
+    gain_coefficient: f32,
+    clip_limit: i64,
+    /// The practice metronome, which runs apart from the song.
+    practice: PracticeClick,
+}
+
+impl Processor {
+    pub(crate) fn new(
+        sample_rate: u32,
+        commands: Consumer<Command>,
+        garbage: Producer<Garbage>,
+        shared: Arc<Shared>,
+    ) -> Self {
+        Self {
+            sample_rate,
+            graph: Box::new(Graph::empty()),
+            commands,
+            garbage,
+            shared,
+            monitor: None,
+            input: vec![0.0; MAX_BLOCK * MAX_INPUT_CHANNELS],
+            input_frames: 0,
+            playing: false,
+            stopping: false,
+            position: 0,
+            ramp: 0.0,
+            envelope: Box::new([0.0; MAX_BLOCK]),
+            track: Stereo::new(),
+            mix: Stereo::new(),
+            gain_coefficient: smoothing_coefficient(GAIN_SMOOTHING_SECONDS, sample_rate as f32),
+            clip_limit: i64::MAX,
+            practice: PracticeClick::new(sample_rate),
+        }
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Fills the output buffers. `left` and `right` must be the same length.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.handle_commands();
+        let total = left.len().min(right.len());
+        let mut done = 0;
+        while done < total {
+            let mut frames = (total - done).min(MAX_BLOCK);
+            let loop_samples = self.active_loop();
+            if let Some((_, end)) = loop_samples {
+                // Split the block so the jump back lands on the exact sample.
+                if self.position < end {
+                    frames = frames.min((end - self.position) as usize);
+                }
+            }
+            self.render_block(frames);
+            left[done..done + frames].copy_from_slice(&self.mix.left[..frames]);
+            right[done..done + frames].copy_from_slice(&self.mix.right[..frames]);
+            done += frames;
+            if self.playing {
+                let before = self.position;
+                self.position += frames as i64;
+                if let Some((start, end)) = loop_samples {
+                    if before < end && self.position >= end {
+                        self.position = start;
+                    }
+                }
+                if self.stopping && self.ramp <= 0.0 {
+                    self.playing = false;
+                    self.stopping = false;
+                }
+            }
+        }
+        self.publish();
+    }
+
+    /// Looping is off while recording, so a take is one continuous file.
+    fn active_loop(&self) -> Option<(i64, i64)> {
+        if !self.playing || self.shared.capturing.load(Relaxed) {
+            None
+        } else {
+            self.graph.loop_samples
+        }
+    }
+
+    fn publish(&self) {
+        self.shared.publish_practice(&self.practice);
+        self.shared.position.store(self.position, Relaxed);
+        self.shared.plugin_latency.store(self.graph.latency as u64, Relaxed);
+        self.shared.playing.store(self.playing && !self.stopping, Release);
+    }
+
+    fn handle_commands(&mut self) {
+        loop {
+            // Commands that retire something wait until there is room to hand it back.
+            match self.commands.peek() {
+                Ok(Command::Graph(_) | Command::Monitor(_)) if self.garbage.is_full() => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            let Ok(command) = self.commands.pop() else { break };
+            match command {
+                Command::Graph(mut graph) => {
+                    graph.adopt(&mut self.graph);
+                    std::mem::swap(&mut self.graph, &mut graph);
+                    self.retire(Garbage::Graph(graph));
+                }
+                Command::Monitor(feed) => {
+                    let old = std::mem::replace(&mut self.monitor, feed);
+                    self.retire(Garbage::Monitor(old));
+                }
+                Command::Play => self.start(),
+                Command::Record => {
+                    self.start();
+                    self.shared.capture_start.store(self.position, Relaxed);
+                    self.shared.first_input_ns.store(0, Relaxed);
+                    self.shared.capture_start_ns.store(self.shared.now_ns(), Relaxed);
+                    self.shared.capturing.store(true, Release);
+                }
+                Command::Stop => {
+                    self.shared.capturing.store(false, Release);
+                    if self.playing {
+                        self.stopping = true;
+                    }
+                }
+                Command::Practice(settings) => self.practice.set(settings),
+                Command::PracticeStart => self.practice.start(),
+                Command::PracticeStop => self.practice.stop(),
+                Command::Seek(position) => {
+                    self.position = position.max(0);
+                    self.ramp = 0.0;
+                    // Audio from the old position must not follow the jump.
+                    for track in &mut self.graph.tracks {
+                        track.delay.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    fn retire(&mut self, item: Garbage) {
+        if let Err(rtrb::PushError::Full(item)) = self.garbage.push(item) {
+            // Unreachable, as space was checked. Leaking beats freeing here.
+            std::mem::forget(item);
+        }
+    }
+
+    fn start(&mut self) {
+        if !self.playing {
+            self.ramp = 0.0;
+        }
+        self.playing = true;
+        self.stopping = false;
+    }
+
+    /// Begins playing at `position` with no fade-in, for offline rendering.
+    pub(crate) fn start_offline(&mut self, position: i64) {
+        self.handle_commands();
+        self.position = position;
+        self.playing = true;
+        self.stopping = false;
+        self.ramp = 1.0;
+    }
+
+    pub(crate) fn graph(&self) -> &Graph {
+        &self.graph
+    }
+
+    /// Plays no clip audio from `end` onwards, so an offline render can let
+    /// effects ring out. Clips are not reshaped: their fades are unaffected.
+    pub(crate) fn limit_clips_to(&mut self, end: i64) {
+        self.clip_limit = end;
+    }
+
+    fn read_input(&mut self, frames: usize) {
+        self.input_frames = 0;
+        let Some(feed) = &mut self.monitor else { return };
+        let channels = feed.channels;
+        // If the input clock runs ahead, skip old audio to keep latency bounded.
+        let waiting = feed.ring.slots() / channels;
+        let (limit, keep) = if feed.same_clock {
+            let buffer = (self.shared.buffer_frames() as usize).max(frames);
+            (buffer, buffer)
+        } else {
+            (MAX_MONITOR_BACKLOG, MAX_BLOCK)
+        };
+        if waiting > limit {
+            let excess = (waiting - keep) * channels;
+            if let Ok(chunk) = feed.ring.read_chunk(excess) {
+                chunk.commit_all();
+            }
+        }
+        let available = (feed.ring.slots() / channels).min(frames);
+        let samples = available * channels;
+        if feed.ring.pop_entire_slice(&mut self.input[..samples]).is_ok() {
+            self.input_frames = available;
+        }
+    }
+
+    fn render_block(&mut self, frames: usize) {
+        self.read_input(frames);
+        let rolling = self.playing;
+        if rolling {
+            let step = if self.stopping { -1.0 } else { 1.0 } / DECLICK_SAMPLES;
+            for level in &mut self.envelope[..frames] {
+                self.ramp = (self.ramp + step).clamp(0.0, 1.0);
+                *level = self.ramp;
+            }
+        }
+        self.mix.left[..frames].fill(0.0);
+        self.mix.right[..frames].fill(0.0);
+
+        let channels = self.monitor.as_ref().map_or(0, |m| m.channels);
+        let coefficient = self.gain_coefficient;
+        let transport = self.transport();
+        for track in &mut self.graph.tracks {
+            let left = &mut self.track.left[..frames];
+            let right = &mut self.track.right[..frames];
+            left.fill(0.0);
+            right.fill(0.0);
+            if rolling {
+                for clip in &track.clips {
+                    add_clip(clip, self.position, self.clip_limit, left, right, &self.envelope[..frames]);
+                }
+            }
+            if let Some(routing) = track.monitor {
+                add_input(routing, &self.input, channels, self.input_frames, left, right);
+            }
+            run_strip(&mut track.strip, left, right, coefficient, &transport);
+            track.delay.process(left, right);
+            for (m, s) in self.mix.left.iter_mut().zip(left.iter()) {
+                *m += *s;
+            }
+            for (m, s) in self.mix.right.iter_mut().zip(right.iter()) {
+                *m += *s;
+            }
+        }
+
+        let left = &mut self.mix.left[..frames];
+        let right = &mut self.mix.right[..frames];
+        run_strip(&mut self.graph.master, left, right, coefficient, &transport);
+
+        // The click comes after the master bus so effects do not colour it. It
+        // is held back as much as plugins hold back the mix.
+        if rolling && self.graph.metronome {
+            let heard = self.position - self.graph.latency as i64;
+            add_click(&self.graph, self.sample_rate, heard, left, right, &self.envelope[..frames]);
+        }
+        // The practice click ignores the transport and plugin delay: it is
+        // what the player follows, so it goes out as soon as possible.
+        self.practice.render(left, right);
+    }
+
+    /// What effects are told about the block that starts here.
+    fn transport(&self) -> Transport {
+        let (numerator, denominator) = self.graph.time_signature;
+        let quarters = self.position as f64 * self.graph.tempo_bpm / (60.0 * f64::from(self.sample_rate));
+        let bar = f64::from(numerator) * 4.0 / f64::from(denominator);
+        Transport {
+            playing: self.playing && !self.stopping,
+            recording: self.shared.capturing.load(Relaxed),
+            tempo_bpm: self.graph.tempo_bpm,
+            numerator,
+            denominator,
+            sample: self.position,
+            quarters,
+            bar_start_quarters: (quarters / bar).floor() * bar,
+        }
+    }
+}
+
+fn add_clip(clip: &ClipNode, position: i64, limit: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
+    let frames = left.len() as i64;
+    let source_left = clip.media.audio.left();
+    let source_right = clip.media.audio.right();
+    // The part of this block the clip covers and the source can supply.
+    let first = position.max(clip.start).max(-clip.source_delta);
+    let last = (position + frames)
+        .min(clip.end)
+        .min(limit)
+        .min(source_left.len() as i64 - clip.source_delta);
+    for t in first..last {
+        let out = (t - position) as usize;
+        let source = (t + clip.source_delta) as usize;
+        let mut gain = clip.gain * envelope[out];
+        let from_start = t - clip.start;
+        if from_start < clip.fade_in {
+            gain *= from_start as f32 / clip.fade_in as f32;
+        }
+        let to_end = clip.end - 1 - t;
+        if to_end < clip.fade_out {
+            gain *= to_end as f32 / clip.fade_out as f32;
+        }
+        left[out] += source_left[source] * gain;
+        right[out] += source_right[source] * gain;
+    }
+}
+
+fn add_input(
+    routing: InputRouting,
+    input: &[f32],
+    channels: usize,
+    available: usize,
+    left: &mut [f32],
+    right: &mut [f32],
+) {
+    let (a, b) = match routing {
+        InputRouting::Mono { channel } => (usize::from(channel), usize::from(channel)),
+        InputRouting::Stereo { first_channel } => {
+            (usize::from(first_channel), usize::from(first_channel) + 1)
+        }
+    };
+    if a >= channels || b >= channels {
+        return;
+    }
+    for (frame, (l, r)) in left.iter_mut().zip(right).take(available).enumerate() {
+        *l += input[frame * channels + a];
+        *r += input[frame * channels + b];
+    }
+}
+
+fn run_strip(strip: &mut Strip, left: &mut [f32], right: &mut [f32], coefficient: f32, transport: &Transport) {
+    for node in &mut strip.fx {
+        if let Some(effect) = &mut node.effect {
+            if node.bypass {
+                effect.idle_bypassed();
+            } else {
+                effect.set_transport(transport);
+                effect.process(left, right);
+            }
+        }
+    }
+    let mut peak = [0.0_f32; 2];
+    for (channel, samples) in [left, right].into_iter().enumerate() {
+        let target = strip.target[channel];
+        let mut gain = strip.gain[channel];
+        for s in samples {
+            if gain != target {
+                gain = target + coefficient * (gain - target);
+                if (gain - target).abs() < 1.0e-5 {
+                    gain = target;
+                }
+            }
+            let value = *s * gain;
+            // One bad value must not poison the whole mix.
+            *s = if value.is_finite() { value } else { 0.0 };
+            peak[channel] = peak[channel].max(s.abs());
+        }
+        strip.gain[channel] = gain;
+    }
+    strip.meter.push(peak[0], peak[1]);
+}
+
+/// A short decaying tone on every beat, higher on the first beat of a bar. It is
+/// a pure function of position, so it stays exact across seeks and loops.
+fn add_click(graph: &Graph, sample_rate: u32, position: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
+    let rate = sample_rate as f32;
+    let length = (rate * 0.03) as i64;
+    for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+        let t = position + i as i64;
+        if t < 0 {
+            continue;
+        }
+        // The beat whose rounded first sample is at or before `t`.
+        let beat = ((t as f64 + 0.5) / graph.samples_per_beat).floor();
+        let since = t - (beat * graph.samples_per_beat).round() as i64;
+        if (0..length).contains(&since) {
+            let accent = (beat as i64).rem_euclid(i64::from(graph.beats_per_bar)) == 0;
+            let frequency = if accent { 1760.0 } else { 1175.0 };
+            let x = since as f32 / rate;
+            let click = (x * frequency * std::f32::consts::TAU).cos() * (-x / 0.006).exp() * 0.35 * envelope[i];
+            *l += click;
+            *r += click;
+        }
+    }
+}

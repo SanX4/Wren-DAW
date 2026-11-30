@@ -1,0 +1,662 @@
+//! What the user is editing: the project plus selection, cursor, clipboard and
+//! undo state. No UI code, so editing behaviour is testable.
+
+use ld_core::{Blob, Clip, ClipId, ClipSource, FxId, History, Media, Project, Region, TrackId};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+struct ClipboardItem {
+    /// Tracks below the topmost copied clip.
+    track_offset: usize,
+    /// Seconds after the earliest copied clip.
+    time_offset: f64,
+    clip: Clip,
+    /// Carried along so clips can be pasted into another project.
+    media: Media,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub project: Project,
+    pub path: Option<PathBuf>,
+    history: History,
+    /// The project as of the last undo step.
+    baseline: Project,
+    /// The project as last saved or loaded.
+    saved: Project,
+    /// Name for the next undo step.
+    label: Option<&'static str>,
+    pub selection: BTreeSet<ClipId>,
+    pub selected_track: Option<TrackId>,
+    /// The edit cursor, in seconds. Playback starts here.
+    pub cursor: f64,
+    clipboard: Vec<ClipboardItem>,
+}
+
+/// What undo leaves alone. Arming and monitoring describe the studio, not the
+/// song. A plugin's settings are changed in its own window, where Wren
+/// cannot tell one change from the next, so they stay as they are: undoing an
+/// unrelated edit must not turn the plugin's knobs back.
+fn without_live_state(project: &Project) -> Project {
+    let mut copy = project.clone();
+    for track in &mut copy.tracks {
+        track.armed = false;
+        track.monitor = false;
+    }
+    for slot in copy.fx_slots_mut() {
+        slot.state = None;
+    }
+    copy
+}
+
+impl Session {
+    pub fn new() -> Self {
+        let mut project = Project::default();
+        let first = project.add_track("");
+        let mut session = Session::open(project, None);
+        session.selected_track = Some(first);
+        session
+    }
+
+    pub fn open(mut project: Project, path: Option<PathBuf>) -> Self {
+        // Opening a file must never switch on the microphone.
+        let saved = project.clone();
+        for track in &mut project.tracks {
+            track.armed = false;
+        }
+        Session {
+            baseline: project.clone(),
+            saved: without_arming(saved),
+            selected_track: project.tracks.first().map(|t| t.id),
+            project,
+            path,
+            ..Session::default()
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        !without_arming(self.project.clone()).same_content(&self.saved)
+    }
+
+    pub fn mark_saved(&mut self, path: PathBuf) {
+        self.saved = without_arming(self.project.clone());
+        self.path = Some(path);
+    }
+
+    pub fn title(&self) -> String {
+        let name = self
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or_else(|| "Untitled".to_string(), |n| n.to_string_lossy().into_owned());
+        format!("{}{name} - Wren", if self.is_dirty() { "* " } else { "" })
+    }
+
+    // ---- undo -----------------------------------------------------------
+
+    /// Names the change about to be made. Call `checkpoint` first if an
+    /// earlier change should stay a separate step.
+    pub fn begin(&mut self, label: &'static str) {
+        self.checkpoint();
+        self.label = Some(label);
+    }
+
+    /// Turns everything changed since the last call into one undo step. The UI
+    /// calls this whenever no gesture is in progress, so a whole drag becomes a
+    /// single step without widgets having to say when it starts.
+    pub fn checkpoint(&mut self) {
+        if self.project.same_content(&self.baseline) {
+            return;
+        }
+        let label = self.label.take().unwrap_or("Edit");
+        if !without_live_state(&self.project).same_content(&without_live_state(&self.baseline)) {
+            self.history.begin(label, &self.baseline);
+            self.history.commit(&self.project);
+        }
+        self.baseline = self.project.clone();
+    }
+
+    fn time_travel(&mut self, step: fn(&mut History, &mut Project) -> Option<String>) -> Option<String> {
+        self.checkpoint();
+        let live: Vec<_> = self.project.tracks.iter().map(|t| (t.id, t.armed, t.monitor)).collect();
+        let settings: Vec<(FxId, Option<Blob>)> =
+            self.project.fx_slots().map(|f| (f.id, f.state.clone())).collect();
+        let label = step(&mut self.history, &mut self.project)?;
+        // A slot that the step brings back keeps what it had when it went.
+        for slot in self.project.fx_slots_mut() {
+            if let Some((_, current)) = settings.iter().find(|(id, _)| *id == slot.id) {
+                slot.state = current.clone();
+            }
+        }
+        for track in &mut self.project.tracks {
+            let (armed, monitor) = live
+                .iter()
+                .find(|(id, ..)| *id == track.id)
+                .map_or((false, false), |&(_, a, m)| (a, m));
+            track.armed = armed;
+            track.monitor = monitor;
+        }
+        self.baseline = self.project.clone();
+        self.prune_selection();
+        Some(label)
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        self.time_travel(History::undo)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        self.time_travel(History::redo)
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.history.undo_label()
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.history.redo_label()
+    }
+
+    pub fn prune_selection(&mut self) {
+        let project = &self.project;
+        self.selection.retain(|id| project.clip(*id).is_some());
+        if self.selected_track.is_some_and(|t| project.track(t).is_none()) {
+            self.selected_track = project.tracks.first().map(|t| t.id);
+        }
+    }
+
+    // ---- selection ------------------------------------------------------
+
+    /// Click selects one clip; with `toggle` (Ctrl) it adds or removes.
+    pub fn select_clip(&mut self, id: ClipId, toggle: bool) {
+        if toggle {
+            if !self.selection.remove(&id) {
+                self.selection.insert(id);
+            }
+        } else if !self.selection.contains(&id) {
+            self.selection.clear();
+            self.selection.insert(id);
+        }
+        if let Some((track, _)) = self.project.locate_clip(id) {
+            self.selected_track = Some(self.project.tracks[track].id);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection = self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+    }
+
+    // ---- editing --------------------------------------------------------
+
+    /// Splits the selected clips at the cursor. With none selected under the
+    /// cursor, splits whatever the cursor crosses on the selected track.
+    pub fn split_at_cursor(&mut self) -> usize {
+        let at = self.cursor;
+        let crosses = |c: &Clip| at > c.start && at < c.end();
+        let mut targets: Vec<ClipId> = self
+            .selection
+            .iter()
+            .filter(|id| self.project.clip(**id).is_some_and(crosses))
+            .copied()
+            .collect();
+        if targets.is_empty() {
+            if let Some(track) = self.selected_track.and_then(|t| self.project.track(t)) {
+                targets = track.clips.iter().filter(|c| crosses(c)).map(|c| c.id).collect();
+            }
+        }
+        if targets.is_empty() {
+            return 0;
+        }
+        self.begin("Split");
+        let right: Vec<ClipId> = targets.iter().filter_map(|&id| self.project.split_clip(id, at)).collect();
+        let count = right.len();
+        if count > 0 {
+            self.selection = right.into_iter().collect();
+        }
+        self.checkpoint();
+        count
+    }
+
+    pub fn delete_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        self.begin("Delete clips");
+        for id in std::mem::take(&mut self.selection) {
+            self.project.remove_clip(id);
+        }
+        self.checkpoint();
+    }
+
+    pub fn duplicate_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        self.begin("Duplicate clips");
+        // Copies are placed after the selection as a block, keeping spacing.
+        let clips: Vec<Clip> = self.selection.iter().filter_map(|id| self.project.clip(*id).cloned()).collect();
+        let first = clips.iter().map(|c| c.start).fold(f64::MAX, f64::min);
+        let last = clips.iter().map(Clip::end).fold(0.0, f64::max);
+        let mut copies = BTreeSet::new();
+        for clip in clips {
+            let Some((t, _)) = self.project.locate_clip(clip.id) else { continue };
+            let track = self.project.tracks[t].id;
+            copies.extend(self.project.insert_clip_copy(track, &clip, clip.start + (last - first)));
+        }
+        self.selection = copies;
+        self.checkpoint();
+    }
+
+    /// Returns how many clips were copied.
+    pub fn copy_selection(&mut self) -> usize {
+        let mut found: Vec<(usize, Clip, Media)> = self
+            .selection
+            .iter()
+            .filter_map(|&id| {
+                let (t, c) = self.project.locate_clip(id)?;
+                let clip = self.project.tracks[t].clips[c].clone();
+                let media = self.project.media(clip.source.media()?)?.clone();
+                Some((t, clip, media))
+            })
+            .collect();
+        if found.is_empty() {
+            return 0;
+        }
+        found.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
+        let top = found.iter().map(|f| f.0).min().unwrap_or(0);
+        let first = found[0].1.start;
+        self.clipboard = found
+            .into_iter()
+            .map(|(t, clip, media)| ClipboardItem {
+                track_offset: t - top,
+                time_offset: clip.start - first,
+                clip,
+                media,
+            })
+            .collect();
+        self.clipboard.len()
+    }
+
+    /// Pastes at the cursor, starting on the selected track.
+    pub fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        self.begin("Paste");
+        let top = self
+            .selected_track
+            .and_then(|t| self.project.track_index(t))
+            .unwrap_or(0);
+        let mut pasted = BTreeSet::new();
+        let mut end = self.cursor;
+        for item in self.clipboard.clone() {
+            while self.project.tracks.len() <= top + item.track_offset {
+                self.project.add_track("");
+            }
+            let track = self.project.tracks[top + item.track_offset].id;
+            let m = &item.media;
+            let media = self.project.add_media(m.path.clone(), m.duration, m.channels, m.sample_rate);
+            let mut clip = item.clip.clone();
+            clip.source = ClipSource::Audio { media };
+            let start = self.cursor + item.time_offset;
+            pasted.extend(self.project.insert_clip_copy(track, &clip, start));
+            end = end.max(start + clip.length);
+        }
+        self.selection = pasted;
+        // Ready for the next paste, back to back.
+        self.cursor = end;
+        self.checkpoint();
+    }
+
+    pub fn add_track(&mut self) -> TrackId {
+        self.begin("Add track");
+        let index = self
+            .selected_track
+            .and_then(|t| self.project.track_index(t))
+            .map_or(self.project.tracks.len(), |i| i + 1);
+        let id = self.project.insert_track(index, "");
+        self.selected_track = Some(id);
+        self.checkpoint();
+        id
+    }
+
+    pub fn delete_track(&mut self, id: TrackId) {
+        self.begin("Delete track");
+        let index = self.project.track_index(id);
+        self.project.remove_track(id);
+        if self.selected_track == Some(id) {
+            let next = index.unwrap_or(0).min(self.project.tracks.len().saturating_sub(1));
+            self.selected_track = self.project.tracks.get(next).map(|t| t.id);
+        }
+        self.prune_selection();
+        self.checkpoint();
+    }
+
+    pub fn add_effect(&mut self, track: Option<TrackId>, kind: &str) -> Option<ld_core::FxId> {
+        let spec = ld_dsp::find(kind)?;
+        self.begin("Add effect");
+        let id = self.project.add_fx(track, spec.kind, spec.default_params());
+        self.checkpoint();
+        id
+    }
+
+    /// `kind` and `name` come from the plugin catalog.
+    pub fn add_plugin(&mut self, track: Option<TrackId>, kind: &str, name: &str) -> Option<FxId> {
+        self.begin("Add plugin");
+        let id = self.project.add_fx(track, kind, Default::default());
+        if let Some(slot) = id.and_then(|id| self.project.fx_slot_mut(id)) {
+            slot.name = Some(name.to_string());
+        }
+        self.checkpoint();
+        id
+    }
+
+    pub fn add_marker(&mut self) {
+        self.begin("Add marker");
+        let name = (self.project.markers.len() + 1).to_string();
+        self.project.add_marker(self.cursor, name);
+        self.checkpoint();
+    }
+
+    pub fn set_loop(&mut self, a: f64, b: f64) {
+        let region = Region::new(a, b);
+        if region.length() > 0.0 {
+            self.project.loop_region = Some(region);
+        }
+    }
+
+    /// Places a loaded file on a track, creating one if `track` is gone or not
+    /// given. Returns the new clip.
+    pub fn place_audio(
+        &mut self,
+        path: PathBuf,
+        duration: f64,
+        channels: u16,
+        sample_rate: u32,
+        track: Option<TrackId>,
+        start: f64,
+        label: &'static str,
+    ) -> Option<ClipId> {
+        self.begin(label);
+        let media = self.project.add_media(path, duration, channels, sample_rate);
+        let track = match track.filter(|t| self.project.track(*t).is_some()) {
+            Some(track) => track,
+            None => {
+                // An empty unused track is filled before a new one is added.
+                let spare = self
+                    .selected_track
+                    .and_then(|t| self.project.track(t))
+                    .filter(|t| t.clips.is_empty() && !t.armed)
+                    .map(|t| t.id);
+                spare.unwrap_or_else(|| self.project.add_track(""))
+            }
+        };
+        let id = self.project.add_audio_clip(track, media, start);
+        if let Some(id) = id {
+            self.selection = [id].into();
+            self.selected_track = Some(track);
+        }
+        self.checkpoint();
+        id
+    }
+
+    /// Places a finished recording. A start before zero is trimmed off.
+    pub fn place_take(
+        &mut self,
+        path: PathBuf,
+        duration: f64,
+        channels: u16,
+        sample_rate: u32,
+        track: TrackId,
+        start: f64,
+    ) -> Option<ClipId> {
+        let id = self.place_audio(path, duration, channels, sample_rate, Some(track), start.max(0.0), "Record")?;
+        if start < 0.0 {
+            if let Some(clip) = self.project.clip_mut(id) {
+                let skip = (-start).min(clip.length - ld_core::MIN_CLIP_LENGTH).max(0.0);
+                clip.offset = skip;
+                clip.length -= skip;
+            }
+            // Folded into the "Record" step rather than becoming its own.
+            self.baseline = self.project.clone();
+        }
+        Some(id)
+    }
+}
+
+fn without_arming(mut project: Project) -> Project {
+    for track in &mut project.tracks {
+        track.armed = false;
+    }
+    project
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session_with_clip() -> (Session, TrackId, ClipId) {
+        let mut s = Session::new();
+        let track = s.project.tracks[0].id;
+        let clip = s.place_audio("a.wav".into(), 4.0, 1, 48_000, Some(track), 1.0, "Import").unwrap();
+        (s, track, clip)
+    }
+
+    fn starts(s: &Session, track: usize) -> Vec<f64> {
+        s.project.tracks[track].clips.iter().map(|c| c.start).collect()
+    }
+
+    #[test]
+    fn a_new_session_is_clean_and_has_a_track() {
+        let s = Session::new();
+        assert!(!s.is_dirty());
+        assert_eq!(s.project.tracks.len(), 1);
+        assert_eq!(s.title(), "Untitled - Wren");
+    }
+
+    #[test]
+    fn dirtiness_follows_undo() {
+        let (mut s, ..) = session_with_clip();
+        assert!(s.is_dirty());
+        s.undo();
+        assert!(!s.is_dirty(), "back to the saved state");
+        s.redo();
+        assert!(s.is_dirty());
+        s.mark_saved("song.wren".into());
+        assert!(!s.is_dirty());
+        assert_eq!(s.title(), "song - Wren");
+    }
+
+    #[test]
+    fn a_many_frame_drag_is_one_step() {
+        let (mut s, track, clip) = session_with_clip();
+        s.begin("Move clip");
+        for i in 1..30 {
+            // No checkpoint while the pointer is down.
+            s.project.move_clip(clip, track, 1.0 + f64::from(i) * 0.1);
+        }
+        s.checkpoint();
+        assert_eq!(s.undo_label(), Some("Move clip"));
+        s.undo();
+        assert_eq!(starts(&s, 0), vec![1.0]);
+    }
+
+    #[test]
+    fn arming_is_not_an_undo_step_and_survives_undo() {
+        let (mut s, track, _) = session_with_clip();
+        s.project.track_mut(track).unwrap().armed = true;
+        s.checkpoint();
+        assert_eq!(s.undo_label(), Some("Import"));
+        s.undo();
+        assert!(s.project.tracks[0].armed);
+        assert!(s.project.tracks[0].clips.is_empty());
+        assert!(!s.is_dirty(), "arming alone is not an unsaved change");
+    }
+
+    fn settings(s: &Session, id: FxId) -> Option<&[u8]> {
+        s.project.fx_slot(id)?.state.as_ref().map(Blob::bytes)
+    }
+
+    /// What the plugin host does when a plugin's settings change.
+    fn change_settings(s: &mut Session, id: FxId, to: &[u8]) {
+        s.project.fx_slot_mut(id).unwrap().state = Some(Blob::new(to));
+        s.checkpoint();
+    }
+
+    #[test]
+    fn plugin_settings_are_unsaved_changes_but_not_undo_steps() {
+        let (mut s, track, clip) = session_with_clip();
+        let amp = s.add_plugin(Some(track), "vst3:amp", "Amp").unwrap();
+        change_settings(&mut s, amp, b"clean");
+        s.mark_saved("song.wren".into());
+        assert_eq!(s.undo_label(), Some("Add plugin"));
+
+        change_settings(&mut s, amp, b"crunch");
+        assert!(s.is_dirty());
+        assert_eq!(s.undo_label(), Some("Add plugin"));
+
+        // Undoing an unrelated edit leaves the plugin's settings alone.
+        s.begin("Move clip");
+        s.project.move_clip(clip, track, 3.0);
+        s.checkpoint();
+        change_settings(&mut s, amp, b"lead");
+        assert_eq!(s.undo().as_deref(), Some("Move clip"));
+        assert_eq!(settings(&s, amp), Some(&b"lead"[..]));
+        assert_eq!(s.redo().as_deref(), Some("Move clip"));
+        assert_eq!(settings(&s, amp), Some(&b"lead"[..]));
+    }
+
+    #[test]
+    fn a_removed_plugin_comes_back_as_it_was() {
+        let (mut s, track, _) = session_with_clip();
+        let amp = s.add_plugin(Some(track), "vst3:amp", "Amp").unwrap();
+        change_settings(&mut s, amp, b"first");
+        // Read from the plugin just before it is removed.
+        change_settings(&mut s, amp, b"last");
+        s.begin("Remove effect");
+        s.project.remove_fx(Some(track), amp);
+        s.checkpoint();
+        s.undo();
+        assert_eq!(settings(&s, amp), Some(&b"last"[..]));
+
+        // The same through "add": undone, then redone.
+        change_settings(&mut s, amp, b"newer");
+        s.undo();
+        assert!(s.project.fx_slot(amp).is_none());
+        s.redo();
+        assert_eq!(settings(&s, amp), Some(&b"newer"[..]));
+        assert_eq!(s.project.fx_slot(amp).unwrap().name.as_deref(), Some("Amp"));
+
+        // And through deleting its whole track.
+        change_settings(&mut s, amp, b"final");
+        s.delete_track(track);
+        s.undo();
+        assert_eq!(settings(&s, amp), Some(&b"final"[..]));
+    }
+
+    #[test]
+    fn opening_a_project_disarms_every_track() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        p.track_mut(t).unwrap().armed = true;
+        let s = Session::open(p, Some("x.wren".into()));
+        assert!(!s.project.tracks[0].armed);
+        assert!(!s.is_dirty());
+    }
+
+    #[test]
+    fn split_uses_the_selection_then_falls_back_to_the_track() {
+        let (mut s, _, clip) = session_with_clip();
+        s.cursor = 3.0;
+        s.selection.clear();
+        assert_eq!(s.split_at_cursor(), 1);
+        assert_eq!(starts(&s, 0), vec![1.0, 3.0]);
+        assert!(!s.selection.contains(&clip), "the right half is selected");
+
+        s.cursor = 2.0;
+        s.selection = [clip].into();
+        assert_eq!(s.split_at_cursor(), 1);
+        assert_eq!(starts(&s, 0), vec![1.0, 2.0, 3.0]);
+
+        s.cursor = 50.0;
+        assert_eq!(s.split_at_cursor(), 0);
+        s.undo();
+        assert_eq!(starts(&s, 0), vec![1.0, 3.0]);
+    }
+
+    #[test]
+    fn duplicate_keeps_the_spacing_of_a_block() {
+        let (mut s, track, a) = session_with_clip();
+        let b = s.place_audio("b.wav".into(), 1.0, 1, 48_000, Some(track), 7.0, "Import").unwrap();
+        s.selection = [a, b].into();
+        s.duplicate_selection();
+        assert_eq!(starts(&s, 0), vec![1.0, 7.0, 8.0, 14.0]);
+        assert_eq!(s.selection.len(), 2);
+        assert!(!s.selection.contains(&a));
+    }
+
+    #[test]
+    fn paste_keeps_layout_and_creates_missing_tracks() {
+        let (mut s, _, a) = session_with_clip();
+        let lower = s.add_track();
+        let b = s.place_audio("b.wav".into(), 1.0, 2, 48_000, Some(lower), 2.5, "Import").unwrap();
+        s.selection = [a, b].into();
+        assert_eq!(s.copy_selection(), 2);
+        s.selected_track = Some(lower);
+        s.cursor = 10.0;
+        s.paste();
+        assert_eq!(s.project.tracks.len(), 3);
+        assert_eq!(starts(&s, 1), vec![2.5, 10.0]);
+        assert_eq!(starts(&s, 2), vec![11.5]);
+        assert_eq!(s.cursor, 14.0, "ready for the next paste");
+    }
+
+    #[test]
+    fn clips_paste_into_another_project_with_their_media() {
+        let (mut s, _, a) = session_with_clip();
+        s.selection = [a].into();
+        s.copy_selection();
+        s.project = Project::default();
+        s.selected_track = None;
+        s.cursor = 0.0;
+        s.paste();
+        assert_eq!(s.project.media.len(), 1);
+        assert_eq!(s.project.tracks[0].clips[0].source.media(), Some(s.project.media[0].id));
+    }
+
+    #[test]
+    fn import_fills_an_empty_track_before_adding_one() {
+        let mut s = Session::new();
+        s.place_audio("a.wav".into(), 1.0, 1, 48_000, None, 0.0, "Import");
+        assert_eq!(s.project.tracks.len(), 1);
+        s.place_audio("b.wav".into(), 1.0, 1, 48_000, None, 0.0, "Import");
+        assert_eq!(s.project.tracks.len(), 2);
+    }
+
+    #[test]
+    fn a_take_that_starts_before_zero_is_trimmed() {
+        let mut s = Session::new();
+        let track = s.project.tracks[0].id;
+        let id = s.place_take("take.wav".into(), 2.0, 1, 48_000, track, -0.03).unwrap();
+        let clip = s.project.clip(id).unwrap();
+        assert_eq!(clip.start, 0.0);
+        assert!((clip.offset - 0.03).abs() < 1e-9 && (clip.length - 1.97).abs() < 1e-9);
+        assert_eq!(s.undo_label(), Some("Record"));
+        s.undo();
+        assert!(s.project.tracks[0].clips.is_empty(), "one step removes the take");
+    }
+
+    #[test]
+    fn deleting_the_selected_track_selects_a_neighbour() {
+        let (mut s, first, clip) = session_with_clip();
+        let second = s.add_track();
+        s.selected_track = Some(first);
+        s.selection = [clip].into();
+        s.delete_track(first);
+        assert_eq!(s.selected_track, Some(second));
+        assert!(s.selection.is_empty());
+        s.undo();
+        assert_eq!(s.project.tracks.len(), 2);
+    }
+}

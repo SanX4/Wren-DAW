@@ -1,0 +1,273 @@
+//! Built-in audio effects.
+//!
+//! **Adding an effect:** implement [`Effect`] and add one [`EffectSpec`] to
+//! [`EFFECTS`]. The project file, the engine and the UI (menus and sliders) all
+//! work from that table, so nothing else needs to change. Hosting third-party
+//! plugins later means providing the same trait from a plugin wrapper.
+
+mod biquad;
+mod dynamics;
+mod space;
+mod tone;
+pub mod util;
+
+use std::collections::BTreeMap;
+
+/// Where the song is, for effects that follow it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Transport {
+    pub playing: bool,
+    pub recording: bool,
+    /// Quarter notes per minute.
+    pub tempo_bpm: f64,
+    /// Time signature.
+    pub numerator: u32,
+    pub denominator: u32,
+    /// The position of the block's first sample.
+    pub sample: i64,
+    /// The same position in quarter notes.
+    pub quarters: f64,
+    /// Where the current bar began, in quarter notes.
+    pub bar_start_quarters: f64,
+}
+
+/// A stereo, in-place audio processor.
+///
+/// `set_params`, `set_transport` and `process` run on the audio thread. They
+/// must not allocate, lock or do I/O; anything an effect needs is allocated
+/// when it is created.
+pub trait Effect: Send {
+    /// `values` follows the order of [`EffectSpec::params`] and is in range.
+    /// The first call takes effect immediately; later changes may be smoothed.
+    fn set_params(&mut self, values: &[f32], tempo_bpm: f64);
+
+    /// Called before each `process`.
+    fn set_transport(&mut self, _transport: &Transport) {}
+
+    /// `left` and `right` have the same length.
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]);
+
+    /// Called on the audio thread instead of `process` while the effect is
+    /// bypassed, with the same rules. For an effect that has settings changes
+    /// waiting to be taken in.
+    fn idle_bypassed(&mut self) {}
+
+    /// How long output stays audible after the input stops, in seconds.
+    fn tail_seconds(&self) -> f64 {
+        0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scale {
+    Linear,
+    /// For frequencies and times. `min` must be above zero.
+    Logarithmic,
+    /// 0.0 is off and 1.0 is on.
+    Toggle,
+    /// The value is an index into the list.
+    Choice(&'static [&'static str]),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ParamSpec {
+    /// Stable key used in project files. Never rename one.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub unit: &'static str,
+    pub scale: Scale,
+}
+
+impl ParamSpec {
+    pub(crate) const fn linear(id: &'static str, name: &'static str, min: f32, max: f32, default: f32, unit: &'static str) -> Self {
+        Self { id, name, min, max, default, unit, scale: Scale::Linear }
+    }
+
+    pub(crate) const fn log(id: &'static str, name: &'static str, min: f32, max: f32, default: f32, unit: &'static str) -> Self {
+        Self { id, name, min, max, default, unit, scale: Scale::Logarithmic }
+    }
+
+    pub(crate) const fn toggle(id: &'static str, name: &'static str, default: f32) -> Self {
+        Self { id, name, min: 0.0, max: 1.0, default, unit: "", scale: Scale::Toggle }
+    }
+
+    pub(crate) const fn choice(id: &'static str, name: &'static str, options: &'static [&'static str]) -> Self {
+        Self {
+            id,
+            name,
+            min: 0.0,
+            max: (options.len() - 1) as f32,
+            default: 0.0,
+            unit: "",
+            scale: Scale::Choice(options),
+        }
+    }
+
+    pub fn clamp(&self, value: f32) -> f32 {
+        if value.is_finite() { value.clamp(self.min, self.max) } else { self.default }
+    }
+}
+
+pub struct EffectSpec {
+    /// Stable key used in project files. Never rename one.
+    pub kind: &'static str,
+    pub name: &'static str,
+    pub params: &'static [ParamSpec],
+    create: fn(f32) -> Box<dyn Effect>,
+}
+
+impl EffectSpec {
+    /// Allocates a processor. Never call this on the audio thread.
+    pub fn instantiate(&self, sample_rate: u32) -> Box<dyn Effect> {
+        (self.create)(sample_rate.max(1) as f32)
+    }
+
+    pub fn default_params(&self) -> BTreeMap<String, f32> {
+        self.params.iter().map(|p| (p.id.to_string(), p.default)).collect()
+    }
+
+    /// Turns stored name/value pairs into the ordered array an effect expects.
+    /// Missing values take their default and out-of-range values are clamped.
+    pub fn resolve_params(&self, stored: &BTreeMap<String, f32>) -> Vec<f32> {
+        self.params
+            .iter()
+            .map(|p| stored.get(p.id).map_or(p.default, |v| p.clamp(*v)))
+            .collect()
+    }
+}
+
+pub static EFFECTS: &[EffectSpec] = &[
+    EffectSpec { kind: "gain", name: "Gain", params: tone::GAIN_PARAMS, create: tone::Gain::boxed },
+    EffectSpec { kind: "eq", name: "Parametric EQ", params: tone::EQ_PARAMS, create: tone::Equalizer::boxed },
+    EffectSpec { kind: "filter", name: "High/Low-pass Filter", params: tone::FILTER_PARAMS, create: tone::Filter::boxed },
+    EffectSpec { kind: "compressor", name: "Compressor", params: dynamics::COMPRESSOR_PARAMS, create: dynamics::Compressor::boxed },
+    EffectSpec { kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, create: dynamics::Limiter::boxed },
+    EffectSpec { kind: "delay", name: "Delay", params: space::DELAY_PARAMS, create: space::Delay::boxed },
+    EffectSpec { kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, create: space::Reverb::boxed },
+];
+
+pub fn find(kind: &str) -> Option<&'static EffectSpec> {
+    EFFECTS.iter().find(|e| e.kind == kind)
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub const SR: u32 = 48_000;
+
+    pub fn make(kind: &str, overrides: &[(&str, f32)]) -> Box<dyn Effect> {
+        let spec = find(kind).unwrap();
+        let mut stored = spec.default_params();
+        for (id, value) in overrides {
+            assert!(stored.insert(id.to_string(), *value).is_some(), "unknown param {id}");
+        }
+        let mut effect = spec.instantiate(SR);
+        effect.set_params(&spec.resolve_params(&stored), 120.0);
+        effect
+    }
+
+    pub fn noise(len: usize, amplitude: f32, mut seed: u32) -> Vec<f32> {
+        (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * amplitude
+            })
+            .collect()
+    }
+
+    pub fn sine(len: usize, hz: f32, amplitude: f32) -> Vec<f32> {
+        (0..len)
+            .map(|i| (i as f32 * hz * std::f32::consts::TAU / SR as f32).sin() * amplitude)
+            .collect()
+    }
+
+    pub fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    /// Runs in device-sized blocks and returns both channels.
+    pub fn run(effect: &mut dyn Effect, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let (mut l, mut r) = (input.to_vec(), input.to_vec());
+        for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+            effect.process(a, b);
+        }
+        (l, r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+
+    #[test]
+    fn registry_keys_are_unique_and_defaults_in_range() {
+        for (i, e) in EFFECTS.iter().enumerate() {
+            assert!(EFFECTS[i + 1..].iter().all(|o| o.kind != e.kind));
+            for (j, p) in e.params.iter().enumerate() {
+                assert!(p.min < p.max, "{} {}", e.kind, p.id);
+                assert!((p.min..=p.max).contains(&p.default), "{} {}", e.kind, p.id);
+                assert!(e.params[j + 1..].iter().all(|o| o.id != p.id));
+                if p.scale == Scale::Logarithmic {
+                    assert!(p.min > 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stored_params_are_clamped_and_defaulted() {
+        let spec = find("gain").unwrap();
+        let stored = [("gain_db".to_string(), 1000.0), ("nonsense".to_string(), 1.0)].into();
+        let values = spec.resolve_params(&stored);
+        assert_eq!(values.len(), spec.params.len());
+        assert_eq!(values[0], spec.params[0].max);
+        let nan = [("gain_db".to_string(), f32::NAN)].into();
+        assert_eq!(spec.resolve_params(&nan)[0], spec.params[0].default);
+    }
+
+    #[test]
+    fn every_effect_stays_finite_at_its_extremes() {
+        let input = noise(SR as usize / 2, 1.0, 7);
+        for spec in EFFECTS {
+            for pick_max in [false, true] {
+                let values: Vec<f32> = spec.params.iter().map(|p| if pick_max { p.max } else { p.min }).collect();
+                let mut effect = spec.instantiate(SR);
+                effect.set_params(&values, 120.0);
+                let (l, r) = run(effect.as_mut(), &input);
+                assert!(l.iter().chain(&r).all(|s| s.is_finite()), "{} max={pick_max}", spec.kind);
+                assert!(peak(&l).max(peak(&r)) < 100.0, "{} max={pick_max} ran away", spec.kind);
+                assert!(effect.tail_seconds().is_finite() && effect.tail_seconds() >= 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn every_effect_is_silent_for_silence() {
+        for spec in EFFECTS {
+            let mut effect = spec.instantiate(SR);
+            effect.set_params(&spec.resolve_params(&spec.default_params()), 120.0);
+            let (l, r) = run(effect.as_mut(), &vec![0.0; 4096]);
+            assert!(l.iter().chain(&r).all(|s| *s == 0.0), "{}", spec.kind);
+        }
+    }
+
+    #[test]
+    fn effects_work_at_unusual_sample_rates() {
+        for sample_rate in [8_000, 22_050, 192_000] {
+            for spec in EFFECTS {
+                let mut effect = spec.instantiate(sample_rate);
+                let values: Vec<f32> = spec.params.iter().map(|p| p.max).collect();
+                effect.set_params(&values, 20.0);
+                let (l, _) = run(effect.as_mut(), &noise(4096, 0.5, 3));
+                assert!(l.iter().all(|s| s.is_finite()), "{} at {sample_rate}", spec.kind);
+            }
+        }
+    }
+}
