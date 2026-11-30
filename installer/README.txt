@@ -17,7 +17,7 @@ PRACTISE
 
 KNOW BEFORE YOU START
   There is no autosave, so save often. A plugin that crashes while in use closes
-  Wren. Recording has not been tried with a real input yet.
+  Wren.
 
 wren-cli.exe is the command-line tool (render, plugins, demo, devices,
 check-audio).

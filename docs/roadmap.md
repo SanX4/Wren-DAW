@@ -5,23 +5,19 @@ Ordered by what a person using Wren would miss first. See
 
 ## 1. Trust it with real work
 
-- **Try recording on real hardware**, then measure latency with a loopback cable
-  and add a calibration step.
+- **Calibrate recording:** measure latency with a loopback cable and add a
+  calibration step.
 - **Autosave and crash recovery.**
 - **Copy imported audio into the project folder** (optional on import, plus a
   "collect files" command), and a way to relink missing files.
 - **Test MP3, FLAC, OGG, AAC and ALAC import** with real files.
-- **Prove ASIO with a real interface and a guitar.** Only silent output through
-  ASIO4ALL has run: try arming, monitoring and recording, find the smallest
-  buffer that does not crackle with amp plugins, and measure the round trip with
-  a loopback cable. Then, as needed:
+- **Round out ASIO.** Find the smallest buffer that does not crackle with amp
+  plugins and measure the round trip with a loopback cable. Then, as needed:
   - say so when a driver stops sending requests for audio (FL Studio ASIO did);
   - restart by itself when a driver asks to be restarted;
   - a button for the driver's control panel;
   - open one driver without loading the ones listed before it (`cpal` offers no
     way to).
-- **Play an instrument through a plugin** and turn its knobs by hand; neither
-  has been tried.
 - Remember window layout, snap, grid and mixer settings between runs.
 
 ## 2. Everyday editing

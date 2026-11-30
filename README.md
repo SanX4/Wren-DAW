@@ -57,7 +57,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export. Delay added by a plugin is compensated, so tracks stay in time. |
 | **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings. |
-| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. *Not yet tried with a real input: test it before you rely on it.* |
+| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
 | **Export** | WAV at 16-bit, 24-bit or 32-bit float, at the sample rate you choose, for the whole song or the loop, with effect tails. |
 | **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. When you open Wren, it offers to reopen your last project. |
@@ -169,9 +169,6 @@ panel; if sound stops after a change there, press **Apply** again.
 - **A plugin that crashes while in use closes Wren.** Only the search for plugins
   runs in separate processes.
 - **No MIDI or virtual instruments.** VST3 *effects* only; no VST2 or CLAP.
-- **Recording has not been tried with a real input.** It has been tested with
-  generated audio. Timing uses the delay the driver reports and has not been
-  measured; if takes land late, set **Recording offset** in Audio settings.
 - No sends, buses or folder tracks, automation, takes and comping, or
   time-stretching.
 - Undo does not change settings made inside a plugin's window. Plugins get no
@@ -179,24 +176,22 @@ panel; if sound stops after a change there, press **Apply** again.
 - Audio is held in memory: about 23 MB per minute of stereo at 48 kHz, and one
   file can be at most about 46 minutes. Files with more than two channels keep only
   the first two.
-- ASIO uses one driver for both input and output, Wren cannot open a driver's
-  control panel, and not every ASIO driver will start. A driver that stops asking
-  for audio is not detected.
+- ASIO uses one driver for both input and output, and Wren cannot open a driver's
+  control panel. A driver that stops asking for audio is not detected.
 - Windows audio is shared mode only. Export is WAV only. Shortcuts cannot be
   changed. Windows only.
 
-## How well is it tested
+## Testing
 
 192 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and a test VST3 plugin that is loaded, changed, saved,
 reopened and exported.
 
-On real equipment it has had light testing on one Windows 11 PC. Live guitar
-through an amp-sim plugin over ASIO has worked with one interface (a Focusrite
-Scarlett Solo) and one plugin (Neural DSP Archetype Nolly X). Eight installed VST3
-effects processed audio in command-line export. Your plugins and interface may
-behave differently; [issues](https://github.com/SanX4/Wren-DAW/issues) are welcome.
+On Windows 11, live guitar over ASIO works with a Focusrite Scarlett Solo and
+Neural DSP Archetype Nolly X, and eight installed VST3 effects processed audio in
+command-line export. Found a problem?
+[Open an issue](https://github.com/SanX4/Wren-DAW/issues).
 
 ## Build it yourself
 
