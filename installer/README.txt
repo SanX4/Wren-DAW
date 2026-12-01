@@ -16,8 +16,9 @@ PRACTISE
   Ctrl+P opens the metronome and the Speed Trainer.
 
 KNOW BEFORE YOU START
-  There is no autosave, so save often. A plugin that crashes while in use closes
-  Wren.
+  A plugin that crashes while in use closes Wren. Wren keeps a recovery copy of
+  unsaved work every 30 seconds and offers it back the next time it starts, so a
+  crash can lose the latest changes. Save your project often all the same.
 
 wren-cli.exe is the command-line tool (render, plugins, demo, devices,
 check-audio).

@@ -8,3 +8,7 @@ publish.workspace = true
 [dependencies]
 symphonia.workspace = true
 hound.workspace = true
+
+# Windows' own FLAC and MP3 encoders.
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

@@ -1,9 +1,10 @@
 //! The menu bar and the transport bar.
 
-use super::{App, dialogs, theme};
+use super::{Action, App, dialogs, theme};
 use eframe::egui::{self, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use ld_core::time::format_clock;
 use ld_core::time::Grid;
+use super::shortcuts::ACTIONS;
 use ld_core::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
 
 fn item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
@@ -19,28 +20,31 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
     egui::Panel::top("menu").show(ui, |ui| {
         let ctx = ui.ctx().clone();
         egui::MenuBar::new().ui(ui, |ui| {
+            // What each menu line shows beside it.
+            let keys: Vec<String> = ACTIONS.iter().map(|a| app.keys.text(a.action)).collect();
+            let key = |action: Action| keys[action as usize].as_str();
             ui.menu_button("File", |ui| {
-                if item(ui, "New project", "Ctrl+N", true) {
+                if item(ui, "New project", key(Action::NewProject), true) {
                     app.ask_then(dialogs::Pending::New, &ctx);
                 }
-                if item(ui, "Open project...", "Ctrl+O", true) {
+                if item(ui, "Open project...", key(Action::Open), true) {
                     app.ask_then(dialogs::Pending::Open(None), &ctx);
                 }
                 if item(ui, "Open demo project", "", true) {
                     app.ask_then(dialogs::Pending::Demo, &ctx);
                 }
                 ui.separator();
-                if item(ui, "Save", "Ctrl+S", true) {
+                if item(ui, "Save", key(Action::Save), true) {
                     app.save();
                 }
-                if item(ui, "Save as...", "Ctrl+Shift+S", true) {
+                if item(ui, "Save as...", key(Action::SaveAs), true) {
                     app.save_as();
                 }
                 ui.separator();
-                if item(ui, "Insert audio files...", "Insert", true) {
+                if item(ui, "Insert audio files...", key(Action::Import), true) {
                     app.pick_and_import();
                 }
-                if item(ui, "Render to file...", "Ctrl+Alt+R", true) {
+                if item(ui, "Render to file...", key(Action::Render), true) {
                     app.open_render_dialog();
                 }
                 ui.separator();
@@ -54,10 +58,10 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 let redo = app.session.redo_label().map_or("Redo".to_string(), |l| format!("Redo {l}"));
                 let can_undo = idle && app.session.undo_label().is_some();
                 let can_redo = idle && app.session.redo_label().is_some();
-                if item(ui, &undo, "Ctrl+Z", can_undo) {
+                if item(ui, &undo, key(Action::Undo), can_undo) {
                     app.undo();
                 }
-                if item(ui, &redo, "Ctrl+Y", can_redo) {
+                if item(ui, &redo, key(Action::Redo), can_redo) {
                     app.redo();
                 }
                 ui.separator();
@@ -72,24 +76,24 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Paste", "Ctrl+V", true) {
                     app.session.paste();
                 }
-                if item(ui, "Duplicate", "Ctrl+D", selected) {
+                if item(ui, "Duplicate", key(Action::Duplicate), selected) {
                     app.session.duplicate_selection();
                 }
-                if item(ui, "Split at cursor", "S", idle) {
+                if item(ui, "Split at cursor", key(Action::Split), idle) {
                     app.session.split_at_cursor();
                 }
-                if item(ui, "Delete items", "Del", selected) {
+                if item(ui, "Delete items", key(Action::Delete), selected) {
                     app.session.delete_selection();
                 }
-                if item(ui, "Select all items", "Ctrl+A", true) {
+                if item(ui, "Select all items", key(Action::SelectAll), true) {
                     app.session.select_all();
                 }
-                if item(ui, "Item properties...", "F2", selected) {
+                if item(ui, "Item properties...", key(Action::Properties), selected) {
                     app.properties = app.session.selection.iter().next().copied();
                 }
             });
             ui.menu_button("Track", |ui| {
-                if item(ui, "New track", "Ctrl+T", true) {
+                if item(ui, "New track", key(Action::NewTrack), true) {
                     app.session.add_track();
                 }
                 let selected = app.session.selected_track;
@@ -104,26 +108,31 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 }
             });
             ui.menu_button("View", |ui| {
-                if ui.checkbox(&mut app.show_mixer, "Mixer  (Ctrl+M)").clicked() {
+                let mixer = app.keys.hint("Mixer ", Action::Mixer);
+                if ui.checkbox(&mut app.show_mixer, mixer).clicked() {
                     ui.close();
                 }
                 ui.checkbox(&mut app.follow, "Follow playhead");
                 let practising = app.screen == super::practice::Screen::Practice;
-                if item(ui, if practising { "Back to Arrange" } else { "Practice" }, "Ctrl+P", true) {
+                let label = if practising { "Back to Arrange" } else { "Practice" };
+                if item(ui, label, key(Action::SwitchScreen), true) {
                     let next = if practising { super::practice::Screen::Arrange } else { super::practice::Screen::Practice };
                     app.switch_screen(next, &ctx, true);
                 }
                 ui.separator();
-                if item(ui, "Zoom in", "+", true) {
+                if item(ui, "Zoom in", key(Action::ZoomIn), true) {
                     app.view.zoom_about_center(1.5);
                 }
-                if item(ui, "Zoom out", "-", true) {
+                if item(ui, "Zoom out", key(Action::ZoomOut), true) {
                     app.view.zoom_about_center(1.0 / 1.5);
                 }
             });
             ui.menu_button("Options", |ui| {
                 if item(ui, "Audio settings...", "", true) {
                     app.open_audio_settings();
+                }
+                if item(ui, "Keyboard shortcuts...", "", true) {
+                    app.dialog = Some(dialogs::Dialog::Shortcuts(Default::default()));
                 }
                 ui.checkbox(&mut app.metronome, "Metronome");
                 ui.checkbox(&mut app.snap, "Snap to grid");
@@ -226,27 +235,37 @@ fn transport_button(ui: &mut Ui, icon: Icon, lit: Option<Color32>, hint: &str) -
 pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
     egui::Panel::bottom("transport").exact_size(42.0).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
-            if transport_button(ui, Icon::ToStart, None, "Go to start (Home)") {
+            let keys: Vec<String> = [
+                ("Go to start", Action::GoToStart),
+                ("Play or stop", Action::PlayStop),
+                ("Pause", Action::Pause),
+                ("Stop", Action::PlayStop),
+                ("Record armed tracks", Action::Record),
+                ("Loop playback", Action::Loop),
+            ]
+            .map(|(words, action)| app.keys.hint(words, action))
+            .into();
+            if transport_button(ui, Icon::ToStart, None, &keys[0]) {
                 app.seek(0.0);
                 app.view.scroll = 0.0;
             }
             let playing = app.playing && app.recording_from.is_none();
-            if transport_button(ui, Icon::Play, playing.then_some(theme::ACCENT), "Play or stop (Space)") {
+            if transport_button(ui, Icon::Play, playing.then_some(theme::ACCENT), &keys[1]) {
                 app.toggle_play();
             }
-            if transport_button(ui, Icon::Pause, None, "Pause (Enter)") {
+            if transport_button(ui, Icon::Pause, None, &keys[2]) {
                 app.pause();
             }
-            if transport_button(ui, Icon::Stop, None, "Stop (Space)") {
+            if transport_button(ui, Icon::Stop, None, &keys[3]) {
                 app.stop();
             }
             let recording = app.recording_from.is_some();
             let lit = recording.then_some(theme::RECORD);
-            if transport_button(ui, Icon::Record, lit, "Record armed tracks (Ctrl+R)") {
+            if transport_button(ui, Icon::Record, lit, &keys[4]) {
                 app.toggle_record();
             }
             let looping = app.session.project.loop_enabled;
-            if transport_button(ui, Icon::Loop, looping.then_some(theme::LOOP), "Loop playback (R)") {
+            if transport_button(ui, Icon::Loop, looping.then_some(theme::LOOP), &keys[5]) {
                 app.toggle_loop();
             }
 

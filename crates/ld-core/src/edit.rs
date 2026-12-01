@@ -81,7 +81,7 @@ impl Project {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "audio".to_string());
-        self.media.push(Media { id, path, name, duration, channels, sample_rate });
+        self.media.push(Media { id, mix_down: false, path, name, duration, channels, sample_rate });
         id
     }
 

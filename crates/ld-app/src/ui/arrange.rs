@@ -1,6 +1,6 @@
 //! The timeline: ruler, track lanes, clips and the gestures that edit them.
 
-use super::{App, theme, tracks};
+use super::{Action, App, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -550,7 +550,7 @@ fn ruler_input(app: &mut App, ui: &mut Ui, rect: Rect) {
                 ui.close();
             }
         }
-        if ui.button("Toggle loop playback (R)").clicked() {
+        if ui.button(app.keys.hint("Toggle loop playback", Action::Loop)).clicked() {
             app.toggle_loop();
             ui.close();
         }
@@ -650,17 +650,18 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         }
         clicked
     };
+    let hint = |app: &App, words, action| app.keys.hint(words, action);
     if let Some(clip) = app.menu_clip.filter(|&c| app.session.project.clip(c).is_some()) {
-        if item(ui, "Split at cursor (S)") {
+        if item(ui, &hint(app, "Split at cursor", Action::Split)) {
             app.session.split_at_cursor();
         }
-        if item(ui, "Duplicate (Ctrl+D)") {
+        if item(ui, &hint(app, "Duplicate", Action::Duplicate)) {
             app.session.duplicate_selection();
         }
         if item(ui, "Copy (Ctrl+C)") {
             app.copy(&ui.ctx().clone());
         }
-        if item(ui, "Delete (Del)") {
+        if item(ui, &hint(app, "Delete", Action::Delete)) {
             app.session.delete_selection();
         }
         ui.separator();
@@ -674,14 +675,14 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
             app.session.begin("Remove fades");
             app.session.project.set_clip_fades(clip, Some(0.0), Some(0.0));
         }
-        if item(ui, "Item properties (F2)") {
+        if item(ui, &hint(app, "Item properties", Action::Properties)) {
             app.properties = Some(clip);
         }
     } else {
         if item(ui, "Insert audio file...") {
             app.pick_and_import();
         }
-        if item(ui, "Add track (Ctrl+T)") {
+        if item(ui, &hint(app, "Add track", Action::NewTrack)) {
             app.session.add_track();
         }
         if item(ui, "Paste at cursor (Ctrl+V)") {
@@ -1000,10 +1001,13 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
     }
 
     if project.content_end() == 0.0 && app.recording_from.is_none() {
+        let (import, record) = (app.keys.text(Action::Import), app.keys.text(Action::Record));
+        let import = if import.is_empty() { "use File > Insert".into() } else { format!("press {import} to import") };
+        let record = if record.is_empty() { "the record button".into() } else { format!("press {record}") };
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "Drop audio files here, press Insert to import, or arm a track and press Ctrl+R to record.",
+            format!("Drop audio files here, {import}, or arm a track and {record} to record."),
             FontId::proportional(14.0),
             theme::TEXT_DIM,
         );

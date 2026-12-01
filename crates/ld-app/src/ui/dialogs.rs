@@ -1,6 +1,7 @@
 //! Dialogs and the file operations behind them.
 
-use super::{App, theme};
+use super::shortcuts::{self, ACTIONS, Keymap, Scope};
+use super::{App, autosave, theme};
 use crate::demo;
 use crate::session::Session;
 use crate::settings::{Settings, documents_dir};
@@ -10,8 +11,8 @@ use ld_core::time::format_clock;
 use ld_core::ClipId;
 use ld_engine::device::{asio_driver_names, asio_supported, input_device_names, output_device_names};
 use ld_engine::render::{RenderOptions, prepare};
-use ld_media::{WavFormat, write_wav};
-use std::path::PathBuf;
+use ld_media::{ExportFormat, FileType, MP3_BIT_RATES, MP3_RATES, WavFormat, write_audio};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -35,9 +36,38 @@ pub(super) enum Range {
 #[derive(Clone)]
 pub(super) struct RenderForm {
     range: Range,
-    format: WavFormat,
+    file_type: FileType,
+    /// The quality chosen for each type, kept while switching between them.
+    wav: WavFormat,
+    flac_bits: u16,
+    mp3_kbps: u32,
+    /// The rate asked for. A format may not allow it.
     sample_rate: u32,
     tail: bool,
+}
+
+impl RenderForm {
+    fn format(&self) -> ExportFormat {
+        match self.file_type {
+            FileType::Wav => ExportFormat::Wav(self.wav),
+            FileType::Flac => ExportFormat::Flac { bits: self.flac_bits },
+            FileType::Mp3 => ExportFormat::Mp3 { kbps: self.mp3_kbps },
+        }
+    }
+}
+
+/// The file to write for the name picked: with the type's extension added if it
+/// has some other one, or none. `None` if that would silently replace a file the
+/// file picker never asked about.
+fn export_path(picked: PathBuf, file_type: FileType) -> Option<PathBuf> {
+    if FileType::from_path(&picked) == Some(file_type) {
+        return Some(picked);
+    }
+    let mut name = picked.into_os_string();
+    name.push(".");
+    name.push(file_type.extension());
+    let path = PathBuf::from(name);
+    (!Path::exists(&path)).then_some(path)
 }
 
 pub(super) struct RenderJob {
@@ -68,6 +98,11 @@ pub(super) enum Dialog {
     About,
     /// At startup: whether to open the project from last time.
     Reopen(PathBuf),
+    /// At startup: whether to bring back work that was never saved.
+    Recover(autosave::Offer),
+    /// After importing files with more than two channels: which to play.
+    Channels(Vec<(PathBuf, u16)>),
+    Shortcuts(shortcuts::Form),
 }
 
 impl App {
@@ -136,6 +171,9 @@ impl App {
             Ok(()) => {
                 self.info(format!("Saved {}", path.display()));
                 self.session.mark_saved(path);
+                if let Some(autosave) = &mut self.autosave {
+                    autosave.discard();
+                }
                 self.remember_project();
                 true
             }
@@ -189,7 +227,10 @@ impl App {
         let looped = self.session.project.loop_enabled && self.session.project.loop_region.is_some();
         self.dialog = Some(Dialog::Render(RenderForm {
             range: if looped { Range::Loop } else { Range::Project },
-            format: WavFormat::Pcm24,
+            file_type: FileType::Wav,
+            wav: WavFormat::Pcm24,
+            flac_bits: 24,
+            mp3_kbps: 320,
             sample_rate: self.audio.rate(),
             tail: true,
         }));
@@ -223,21 +264,25 @@ impl App {
             .as_deref()
             .and_then(|p| p.file_stem())
             .map_or_else(|| "mix".to_string(), |n| n.to_string_lossy().into_owned());
-        let mut path = rfd::FileDialog::new()
-            .add_filter("WAV audio", &["wav"])
-            .set_file_name(format!("{name}.wav"))
+        let format = form.format();
+        let file_type = format.file_type();
+        let extension = file_type.extension();
+        let picked = rfd::FileDialog::new()
+            .add_filter(format!("{} audio", extension.to_uppercase()), &[extension])
+            .set_file_name(format!("{name}.{extension}"))
             .save_file()?;
-        if path.extension().is_none() {
-            path.set_extension("wav");
-        }
+        let Some(path) = export_path(picked, file_type) else {
+            self.report_error(format!("A .{extension} file with that name already exists. Pick it to replace it."));
+            return None;
+        };
         // Overwriting a file the project plays would destroy the source audio.
         if persist::uses_file(&self.session.project, &path) {
             self.report_error("That file is part of this project. Choose another name.");
             return None;
         }
         let (start, end) = self.render_range(form.range);
-        let options = RenderOptions { start, end, include_tail: form.tail, sample_rate: form.sample_rate };
-        let format = form.format;
+        let sample_rate = format.sample_rate_for(form.sample_rate);
+        let options = RenderOptions { start, end, include_tail: form.tail, sample_rate };
         // The export gets its own plugin instances, with the settings of the
         // ones being heard. They are created here, on the main thread.
         self.capture_plugins();
@@ -262,9 +307,9 @@ impl App {
             })
             .map_err(|e| e.to_string())
             .and_then(|rendered| {
-                write_wav(&path, &rendered.audio, format).map_err(|e| e.to_string())?;
+                write_audio(&path, &rendered.audio, format).map_err(|e| e.to_string())?;
                 let mut message = format!("Rendered {}", path.display());
-                if rendered.peak > 1.0 && format != WavFormat::Float32 {
+                if rendered.peak > 1.0 && format.clips() {
                     let over = ld_dsp::util::gain_to_db(rendered.peak);
                     message = format!("{message} - warning: clipped, the mix peaks {over:+.1} dB over full scale");
                 }
@@ -285,9 +330,12 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Render(form) => render_form(app, ctx, form),
         Dialog::Rendering(job) => rendering(app, ctx, job),
         Dialog::Audio(form) => audio_form(app, ctx, form),
-        Dialog::Help => help(ctx),
+        Dialog::Help => help(&app.keys, ctx),
         Dialog::About => about(ctx),
         Dialog::Reopen(path) => reopen(app, ctx, path),
+        Dialog::Recover(offer) => autosave::show(app, ctx, offer),
+        Dialog::Channels(files) => channels(app, ctx, files),
+        Dialog::Shortcuts(form) => shortcuts::show(app, ctx, form),
     };
 }
 
@@ -372,6 +420,61 @@ fn about(ctx: &egui::Context) -> Option<Dialog> {
         close = ui.button("Close").clicked();
     });
     (!close && !modal.should_close()).then_some(Dialog::About)
+}
+
+/// Files named in the channel question before the rest are only counted.
+const FILES_NAMED: usize = 5;
+
+impl App {
+    /// Asks once everything being imported is in, so that one answer covers it.
+    pub(super) fn ask_about_channels(&mut self) {
+        if self.dialog.is_none() && self.loader.pending() == 0 && !self.many_channels.is_empty() {
+            self.dialog = Some(Dialog::Channels(std::mem::take(&mut self.many_channels)));
+        }
+    }
+}
+
+fn channels(app: &mut App, ctx: &egui::Context, files: Vec<(PathBuf, u16)>) -> Option<Dialog> {
+    let modal = egui::Modal::new(Id::unique("channels")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.heading("More than two channels");
+        ui.add_space(6.0);
+        for (path, count) in files.iter().take(FILES_NAMED) {
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            ui.add(egui::Label::new(format!("{name}: {count} channels")).truncate());
+        }
+        if files.len() > FILES_NAMED {
+            ui.label(format!("and {} more", files.len() - FILES_NAMED));
+        }
+        ui.add_space(6.0);
+        ui.label(
+            "Wren plays in stereo. It can mix all the channels together, turned down just enough that \
+             they cannot clip, or play only the first two. The file is not changed, and you can switch \
+             later in an item's properties (F2).",
+        );
+        ui.add_space(10.0);
+        let mut mix = None;
+        ui.horizontal(|ui| {
+            if ui.button("Mix all channels to stereo").clicked() {
+                mix = Some(true);
+            }
+            if ui.button("Keep the first two").clicked() {
+                mix = Some(false);
+            }
+        });
+        mix
+    });
+    // Escape or a click outside leaves things as they are.
+    let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    match modal.inner.or_else(|| modal.should_close().then_some(false)).or(enter.then_some(true)) {
+        None => Some(Dialog::Channels(files)),
+        Some(false) => None,
+        Some(true) => {
+            let paths: Vec<PathBuf> = files.into_iter().map(|(path, _)| path).collect();
+            app.session.set_mix_down(&paths, true);
+            None
+        }
+    }
 }
 
 fn reopen(app: &mut App, ctx: &egui::Context, path: PathBuf) -> Option<Dialog> {
@@ -472,24 +575,54 @@ fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Opti
             ui.label("Length");
             ui.label(format!("{}  to  {}", format_clock(start), format_clock(end)));
             ui.end_row();
-            ui.label("Format");
-            egui::ComboBox::from_id_salt("render-format")
-                .selected_text(form.format.label())
+            ui.label("File type");
+            egui::ComboBox::from_id_salt("render-type")
+                .width(220.0)
+                .selected_text(form.file_type.label())
                 .show_ui(ui, |ui| {
-                    for format in WavFormat::ALL {
-                        ui.selectable_value(&mut form.format, format, format.label());
+                    for file_type in FileType::ALL.into_iter().filter(|t| t.available()) {
+                        ui.selectable_value(&mut form.file_type, file_type, file_type.label());
                     }
                 });
             ui.end_row();
+            ui.label("Quality");
+            let quality = egui::ComboBox::from_id_salt("render-quality").width(220.0);
+            match form.file_type {
+                FileType::Wav => quality.selected_text(form.wav.label()).show_ui(ui, |ui| {
+                    for wav in WavFormat::ALL {
+                        ui.selectable_value(&mut form.wav, wav, wav.label());
+                    }
+                }),
+                FileType::Flac => quality.selected_text(format!("{}-bit", form.flac_bits)).show_ui(ui, |ui| {
+                    for bits in [16, 24] {
+                        ui.selectable_value(&mut form.flac_bits, bits, format!("{bits}-bit"));
+                    }
+                }),
+                FileType::Mp3 => quality.selected_text(format!("{} kbps", form.mp3_kbps)).show_ui(ui, |ui| {
+                    for kbps in MP3_BIT_RATES {
+                        ui.selectable_value(&mut form.mp3_kbps, kbps, format!("{kbps} kbps"));
+                    }
+                }),
+            };
+            ui.end_row();
             ui.label("Sample rate");
+            let format = form.format();
+            let used = format.sample_rate_for(form.sample_rate);
             egui::ComboBox::from_id_salt("render-rate")
-                .selected_text(format!("{} Hz", form.sample_rate))
+                .width(220.0)
+                .selected_text(format!("{used} Hz"))
                 .show_ui(ui, |ui| {
                     let mut rates = vec![44_100, 48_000, 88_200, 96_000, engine_rate];
+                    if form.file_type == FileType::Mp3 {
+                        rates = MP3_RATES.to_vec();
+                    }
+                    rates.retain(|&rate| format.sample_rate_for(rate) == rate);
                     rates.sort_unstable();
                     rates.dedup();
                     for rate in rates {
-                        ui.selectable_value(&mut form.sample_rate, rate, format!("{rate} Hz"));
+                        if ui.selectable_label(used == rate, format!("{rate} Hz")).clicked() {
+                            form.sample_rate = rate;
+                        }
                     }
                 });
             ui.end_row();
@@ -627,6 +760,9 @@ fn running_device(app: &App, ui: &mut Ui) {
         let ms = plugin_samples as f64 / f64::from(io.sample_rate()) * 1000.0;
         ui.label(format!("Plugins add {ms:.1} ms."));
     }
+    if app.audio.stalled() {
+        ui.label(RichText::new("The driver has stopped asking for audio. Apply restarts it.").color(theme::SOLO));
+    }
     if let Some(note) = io.note() {
         ui.label(RichText::new(note).color(theme::SOLO));
     }
@@ -693,7 +829,9 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
     if !apply {
         return Some(Dialog::Audio(form));
     }
-    let reopen = form.settings.output_choice() != app.settings.output_choice() || app.audio.io.is_none();
+    let reopen = form.settings.output_choice() != app.settings.output_choice()
+        || app.audio.io.is_none()
+        || app.audio.stalled();
     let new_input = !form.settings.use_asio && form.settings.input_device != app.settings.input_device;
     app.settings = form.settings;
     if let Err(e) = app.settings.save() {
@@ -711,23 +849,9 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
     None
 }
 
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("Space", "Play / stop"),
-    ("Enter", "Pause"),
-    ("Ctrl+R", "Record armed tracks"),
-    ("R", "Loop playback on or off"),
-    ("Home or W, End", "Go to start, go to end"),
-    ("S", "Split items at the edit cursor"),
-    ("Delete", "Delete selected items"),
-    ("Ctrl+D", "Duplicate selected items"),
+/// What the mouse does, and the keys that cannot be changed.
+const FIXED_HELP: &[(&str, &str)] = &[
     ("Ctrl+C, X, V", "Copy, cut, paste at cursor"),
-    ("Ctrl+Z, Ctrl+Y", "Undo, redo"),
-    ("Ctrl+T", "New track"),
-    ("Ctrl+M", "Show or hide the mixer"),
-    ("M", "Add marker"),
-    ("Insert or Ctrl+I", "Insert audio files"),
-    ("Ctrl+Alt+R", "Render to file"),
-    ("F2", "Item properties"),
     ("Esc", "Clear loop selection"),
     ("Wheel", "Zoom"),
     ("Alt or Shift + wheel", "Scroll sideways"),
@@ -739,30 +863,46 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Drag item top edge", "Item volume"),
     ("Drag ruler or empty lane", "Loop selection"),
     ("Shift while dragging", "Ignore snap"),
-    ("Ctrl+P", "Switch between Arrange and Practice"),
-    ("Practice: Space", "Start or stop the click"),
-    ("Practice: + / − or ↑ / ↓", "Tempo up or down by 1 BPM"),
-    ("Practice: T", "Tap the tempo"),
     ("Practice: drag the tempo", "Change it quickly"),
 ];
 
-fn help(ctx: &egui::Context) -> Option<Dialog> {
+fn help(keys: &Keymap, ctx: &egui::Context) -> Option<Dialog> {
     let mut close = false;
+    let mut change = false;
     let modal = egui::Modal::new(Id::unique("help")).show(ctx, |ui| {
-        ui.set_width(470.0);
+        ui.set_width(520.0);
         ui.heading("Shortcuts and mouse");
         egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
             egui::Grid::new("help-grid").num_columns(2).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                for (keys, action) in SHORTCUTS {
-                    ui.label(RichText::new(*keys).monospace());
-                    ui.label(*action);
+                let mut row = |keys: &str, action: &str| {
+                    ui.label(RichText::new(keys).monospace());
+                    ui.label(action);
                     ui.end_row();
+                };
+                for info in ACTIONS {
+                    let mut bound = keys.all_text(info.action);
+                    if bound.is_empty() {
+                        continue;
+                    }
+                    if info.scope == Scope::Practice {
+                        bound = format!("Practice: {bound}");
+                    }
+                    row(&bound, info.label);
+                }
+                for (keys, action) in FIXED_HELP {
+                    row(keys, action);
                 }
             });
         });
         ui.add_space(8.0);
-        close = ui.button("Close").clicked();
+        ui.horizontal(|ui| {
+            change = ui.button("Change shortcuts...").clicked();
+            close = ui.button("Close").clicked();
+        });
     });
+    if change {
+        return Some(Dialog::Shortcuts(Default::default()));
+    }
     (!close && !modal.should_close()).then_some(Dialog::Help)
 }
 
@@ -788,12 +928,13 @@ pub(super) fn properties(app: &mut App, ctx: &egui::Context) {
 
 fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
     let Some(mut clip) = app.session.project.clip(id).cloned() else { return };
-    let file = clip
-        .source
-        .media()
-        .and_then(|m| app.session.project.media(m))
-        .map(|m| m.path.display().to_string())
-        .unwrap_or_default();
+    let media = clip.source.media().and_then(|m| app.session.project.media(m));
+    let file = media.map(|m| m.path.display().to_string()).unwrap_or_default();
+    // The file, its channel count and how they are mixed, if it has a choice.
+    let channels = media.and_then(|m| {
+        let count = app.audio.library.get(&m.path)?.file_channels;
+        (count > 2).then(|| (m.path.clone(), count, m.mix_down))
+    });
     let (mut end, mut fade_in, mut fade_out) = (clip.end(), clip.fade_in, clip.fade_out);
     let start = clip.start;
     fn seconds(v: &mut f64) -> egui::DragValue<'_> {
@@ -836,6 +977,16 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
             app.session.project.set_clip_fades(id, None, Some(fade_out));
         }
         ui.end_row();
+        if let Some((path, count, mut mix_down)) = channels {
+            ui.label("Channels");
+            let choice = ui
+                .checkbox(&mut mix_down, format!("Mix all {count} to stereo"))
+                .on_hover_text("Off plays the first two. This applies to every item using this file.");
+            if choice.changed() {
+                app.session.set_mix_down(&[path], mix_down);
+            }
+            ui.end_row();
+        }
         ui.label("Source offset");
         ui.label(format!("{:.3} s", clip.offset));
         ui.end_row();

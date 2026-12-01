@@ -9,7 +9,7 @@ use ld_engine::device::{
 };
 use ld_engine::render::{RenderOptions, prepare};
 use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary};
-use ld_media::{WavFormat, write_wav};
+use ld_media::{ExportFormat, FileType, MP3_BIT_RATES, WavFormat, write_audio};
 use ld_vst::PluginHost;
 use ld_vst::scan;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,9 @@ use std::time::Duration;
 const USAGE: &str = "\
 Wren command line
 
-  wren-cli render <project.wren> <out.wav> [--bits 16|24|32] [--rate HZ] [--no-tail]
+  wren-cli render <project.wren> <out.wav|out.flac|out.mp3> [--rate HZ] [--no-tail]
+                                [--bits 16|24|32]  WAV; FLAC takes 16 or 24
+                                [--kbps 128|192|256|320]  MP3
   wren-cli demo <new-folder>
   wren-cli plugins [--rescan]   lists the installed VST3 plugins
   wren-cli devices
@@ -78,20 +80,53 @@ fn uses_plugins(project: &Project) -> bool {
     project.fx_slots().any(|f| !f.bypass && Project::is_plugin_kind(&f.kind))
 }
 
+/// The format the output's name and the options ask for. A name that is not
+/// .flac or .mp3 gets WAV.
+fn export_format(output: &Path, args: &[String]) -> Result<ExportFormat> {
+    let (bits, kbps) = (option(args, "--bits")?, option(args, "--kbps")?);
+    let file_type = FileType::from_path(output).unwrap_or(FileType::Wav);
+    if file_type != FileType::Mp3 && kbps.is_some() {
+        bail!("--kbps is only for MP3");
+    }
+    Ok(match file_type {
+        FileType::Wav => ExportFormat::Wav(match bits {
+            None | Some("24") => WavFormat::Pcm24,
+            Some("16") => WavFormat::Pcm16,
+            Some("32") => WavFormat::Float32,
+            Some(other) => bail!("unsupported bit depth {other}"),
+        }),
+        FileType::Flac => ExportFormat::Flac {
+            bits: match bits {
+                None | Some("24") => 24,
+                Some("16") => 16,
+                Some(other) => bail!("FLAC takes 16 or 24 bits, not {other}"),
+            },
+        },
+        FileType::Mp3 => {
+            if bits.is_some() {
+                bail!("--bits is not for MP3; use --kbps");
+            }
+            let kbps = kbps.map_or(Ok(320), str::parse).context("--kbps takes a number")?;
+            if !MP3_BIT_RATES.contains(&kbps) {
+                bail!("--kbps must be 128, 192, 256 or 320");
+            }
+            ExportFormat::Mp3 { kbps }
+        }
+    })
+}
+
 fn render_command(args: &[String]) -> Result<()> {
     let [project_path, output, ..] = args else { bail!("{USAGE}") };
-    let format = match option(args, "--bits")? {
-        None | Some("24") => WavFormat::Pcm24,
-        Some("16") => WavFormat::Pcm16,
-        Some("32") => WavFormat::Float32,
-        Some(other) => bail!("unsupported bit depth {other}"),
-    };
+    let format = export_format(Path::new(output), args)?;
     let rate: u32 = match option(args, "--rate")? {
         Some(text) => text.parse().context("--rate takes a number in Hz")?,
         None => 48_000,
     };
     if !(8_000..=384_000).contains(&rate) {
         bail!("--rate must be between 8000 and 384000");
+    }
+    if format.sample_rate_for(rate) != rate {
+        bail!("{} cannot be {rate} Hz", format.label());
     }
     let project = persist::load(Path::new(project_path))?;
     let output = std::path::absolute(output)?;
@@ -103,7 +138,7 @@ fn render_command(args: &[String]) -> Result<()> {
     }
     let mut library = MediaLibrary::new(rate);
     for media in &project.media {
-        match LoadedMedia::load(&media.path, rate) {
+        match LoadedMedia::load(&media.path, rate, media.mix_down) {
             Ok(loaded) => library.insert(media.path.clone(), loaded),
             // Reported by the renderer if the range needs the file.
             Err(e) => eprintln!("warning: {}: {e}", media.path.display()),
@@ -130,7 +165,7 @@ fn render_command(args: &[String]) -> Result<()> {
     };
     host.shutdown();
     let result = result?;
-    write_wav(&output, &result.audio, format)?;
+    write_audio(&output, &result.audio, format)?;
     println!(
         "{}: {:.2} s, {} Hz, {}, peak {:+.2} dBFS, rendered in {:.2} s",
         output.display(),

@@ -27,6 +27,8 @@ pub enum Purpose {
 pub struct Request {
     pub path: PathBuf,
     pub sample_rate: u32,
+    /// Mix all of more than two channels, instead of keeping the first two.
+    pub mix_down: bool,
     /// Results from before the project was replaced are discarded.
     pub generation: u64,
     pub purpose: Purpose,
@@ -63,7 +65,8 @@ impl Loader {
                     // The queue is only locked while taking from it.
                     let next = requests.lock().unwrap_or_else(PoisonError::into_inner).recv();
                     let Ok((place, request)) = next else { break };
-                    let result = std::panic::catch_unwind(|| LoadedMedia::load(&request.path, request.sample_rate))
+                    let load = || LoadedMedia::load(&request.path, request.sample_rate, request.mix_down);
+                    let result = std::panic::catch_unwind(load)
                         .map_err(|_| "the decoder crashed on this file".to_string())
                         .and_then(|r| r.map_err(|e| e.to_string()));
                     if results.send((place, Loaded { request, result })).is_err() {
@@ -118,7 +121,8 @@ mod tests {
         }
         paths.insert(3, folder.join("missing.wav"));
         for path in &paths {
-            loader.request(Request { path: path.clone(), sample_rate: 48_000, generation: 0, purpose: Purpose::Project });
+            let (sample_rate, mix_down, generation) = (48_000, false, 0);
+            loader.request(Request { path: path.clone(), sample_rate, mix_down, generation, purpose: Purpose::Project });
         }
         assert_eq!(loader.pending(), paths.len());
 

@@ -17,6 +17,10 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# For tests that need files Wren does not write, such as 4-channel WAV.
+hound.workspace = true
+
 [features]
 # Developer tool: `wren --screenshot <file.png>` saves the window and exits.
 ui-test = []
@@ -31,8 +35,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "wren"
 path = "src/main.rs"
+# The tests are all in the library.
+test = false
 
 # Command-line rendering and diagnostics.
 [[bin]]
 name = "wren-cli"
 path = "src/bin/wren-cli.rs"
+test = false

@@ -5,6 +5,7 @@
 
 use crate::edit::clamp_fades;
 use crate::model::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
@@ -64,13 +65,16 @@ pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
         }
     }
     let json = serde_json::to_string_pretty(&stored)?;
+    write_atomically(path, &json)
+}
 
+fn write_atomically(path: &Path, text: &str) -> Result<(), PersistError> {
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
     let written = (|| -> io::Result<()> {
         let mut file = fs::File::create(&temp)?;
-        file.write_all(json.as_bytes())?;
+        file.write_all(text.as_bytes())?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, path)
@@ -84,12 +88,7 @@ pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
 pub fn load(path: &Path) -> Result<Project, PersistError> {
     let text = fs::read_to_string(path)?;
     let value: serde_json::Value = serde_json::from_str(&text)?;
-    // The version is checked before decoding so a newer file gets a clear message.
-    if let Some(found) = value.get("format_version").and_then(|v| v.as_u64()) {
-        if found > u64::from(FORMAT_VERSION) {
-            return Err(PersistError::NewerFormat { found: u32::try_from(found).unwrap_or(u32::MAX) });
-        }
-    }
+    check_version(&value)?;
     let mut project: Project = serde_json::from_value(value)?;
     let base = parent_dir(path);
     for media in &mut project.media {
@@ -99,6 +98,42 @@ pub fn load(path: &Path) -> Result<Project, PersistError> {
     }
     sanitize(&mut project);
     Ok(project)
+}
+
+/// The version is checked before decoding so a newer file gets a clear message.
+fn check_version(project: &serde_json::Value) -> Result<(), PersistError> {
+    match project.get("format_version").and_then(|v| v.as_u64()) {
+        Some(found) if found > u64::from(FORMAT_VERSION) => {
+            Err(PersistError::NewerFormat { found: u32::try_from(found).unwrap_or(u32::MAX) })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Unsaved work, kept apart from the project file in case the program closes
+/// without warning. Unlike a project file it holds paths as they are in memory.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recovery {
+    /// When it was written, in seconds since 1970.
+    pub saved_at: u64,
+    /// The file the project was opened from or last saved to.
+    pub original: Option<PathBuf>,
+    pub project: Project,
+}
+
+/// Writes a recovery copy, atomically like [`save`].
+pub fn save_recovery(recovery: &Recovery, path: &Path) -> Result<(), PersistError> {
+    write_atomically(path, &serde_json::to_string(recovery)?)
+}
+
+pub fn load_recovery(path: &Path) -> Result<Recovery, PersistError> {
+    let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    if let Some(project) = value.get("project") {
+        check_version(project)?;
+    }
+    let mut recovery: Recovery = serde_json::from_value(value)?;
+    sanitize(&mut recovery.project);
+    Ok(recovery)
 }
 
 /// Whether two paths name the same file. Files that exist are compared by what

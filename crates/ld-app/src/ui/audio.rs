@@ -5,9 +5,53 @@ use ld_engine::device::{AudioIo, OutputChoice};
 use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary};
 use ld_vst::PluginHost;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// Rate used when no output device can be opened, so editing and export work.
 const FALLBACK_RATE: u32 = 48_000;
+
+/// A device that asks for no audio for this long has stopped. Even a large
+/// buffer is asked for many times a second.
+const QUIET_LIMIT: Duration = Duration::from_secs(2);
+/// Looks further apart than this prove nothing: the window may have been held
+/// up, by a file picker or by the device itself being reopened.
+const LONG_GAP: Duration = Duration::from_secs(1);
+
+#[derive(Debug, PartialEq)]
+pub enum Pulse {
+    Stopped,
+    Resumed,
+}
+
+/// Notices a device that stops asking for audio without reporting an error, as
+/// some ASIO drivers do.
+#[derive(Default)]
+struct Watchdog {
+    callbacks: u64,
+    quiet_since: Option<Instant>,
+    looked: Option<Instant>,
+    stalled: bool,
+}
+
+impl Watchdog {
+    /// `callbacks` counts the requests for audio so far.
+    fn look(&mut self, callbacks: u64, now: Instant) -> Option<Pulse> {
+        let held_up = self.looked.replace(now).is_none_or(|before| now.duration_since(before) > LONG_GAP);
+        let moved = callbacks != self.callbacks;
+        self.callbacks = callbacks;
+        if moved || held_up {
+            self.quiet_since = Some(now);
+        }
+        if moved {
+            return std::mem::take(&mut self.stalled).then_some(Pulse::Resumed);
+        }
+        if !self.stalled && self.quiet_since.is_some_and(|since| now.duration_since(since) >= QUIET_LIMIT) {
+            self.stalled = true;
+            return Some(Pulse::Stopped);
+        }
+        None
+    }
+}
 
 pub struct Audio {
     pub io: Option<AudioIo>,
@@ -23,6 +67,8 @@ pub struct Audio {
     /// Armed tracks for which opening the input failed, so it is not retried
     /// every frame.
     input_failed_for: Option<Vec<TrackId>>,
+    /// A new device starts with a new one.
+    watchdog: Watchdog,
 }
 
 impl Audio {
@@ -41,6 +87,7 @@ impl Audio {
             sent: None,
             error,
             input_failed_for: None,
+            watchdog: Watchdog::default(),
         }
     }
 
@@ -55,7 +102,21 @@ impl Audio {
             sent: None,
             error: None,
             input_failed_for: None,
+            watchdog: Watchdog::default(),
         }
+    }
+
+    /// Call every frame. Says when the open device stops asking for audio, and
+    /// when it starts again.
+    pub fn watch(&mut self, now: Instant) -> Option<Pulse> {
+        let (Some(_), Some(controller)) = (&self.io, &self.controller) else { return None };
+        let callbacks = controller.shared().callbacks();
+        self.watchdog.look(callbacks, now)
+    }
+
+    /// Whether the open device has stopped asking for audio.
+    pub fn stalled(&self) -> bool {
+        self.watchdog.stalled
     }
 
     pub fn rate(&self) -> u32 {
@@ -101,5 +162,51 @@ impl Audio {
                 Some(format!("Could not open the audio input: {e}"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looks every half second, as the editor does when idle, and returns
+    /// what changed and when.
+    fn run(watchdog: &mut Watchdog, start: Instant, looks: std::ops::Range<u32>, callbacks: fn(u32) -> u64) -> Vec<(u32, Pulse)> {
+        looks
+            .filter_map(|i| watchdog.look(callbacks(i), start + Duration::from_millis(500) * i).map(|p| (i, p)))
+            .collect()
+    }
+
+    #[test]
+    fn a_device_that_keeps_asking_for_audio_is_left_alone() {
+        let mut watchdog = Watchdog::default();
+        assert!(run(&mut watchdog, Instant::now(), 0..40, |i| u64::from(i) * 50).is_empty());
+    }
+
+    #[test]
+    fn silence_from_the_driver_is_reported_once_and_so_is_its_return() {
+        let (mut watchdog, start) = (Watchdog::default(), Instant::now());
+        let stops = run(&mut watchdog, start, 0..40, |i| u64::from(i.min(10)));
+        assert_eq!(stops, [(14, Pulse::Stopped)], "two seconds after the last request");
+        assert!(watchdog.stalled);
+        let back = run(&mut watchdog, start, 40..50, u64::from);
+        assert_eq!(back, [(40, Pulse::Resumed)]);
+        assert!(!watchdog.stalled);
+    }
+
+    #[test]
+    fn a_driver_that_never_starts_is_reported() {
+        let stops = run(&mut Watchdog::default(), Instant::now(), 0..20, |_| 0);
+        assert_eq!(stops, [(4, Pulse::Stopped)]);
+    }
+
+    #[test]
+    fn time_the_window_was_held_up_does_not_count() {
+        let (mut watchdog, start) = (Watchdog::default(), Instant::now());
+        assert_eq!(watchdog.look(5, start), None);
+        // Ten seconds in a file picker, then a device that has not run yet.
+        let after = start + Duration::from_secs(10);
+        assert_eq!(watchdog.look(5, after), None);
+        assert_eq!(watchdog.look(6, after + Duration::from_millis(500)), None);
     }
 }

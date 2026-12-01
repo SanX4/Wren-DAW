@@ -2,6 +2,7 @@
 
 pub mod demo;
 pub mod loader;
+pub mod recovery;
 pub mod session;
 pub mod settings;
 pub mod ui;

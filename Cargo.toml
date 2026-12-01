@@ -5,7 +5,7 @@ members = ["crates/ld-core", "crates/ld-media", "crates/ld-dsp", "crates/ld-engi
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -26,6 +26,8 @@ rtrb = "0.4"
 cpal = "0.18"
 # The part of cpal that talks to the ASIO SDK. Only used for the list of drivers.
 asio-sys = "0.4"
+# Windows' media system, for writing FLAC and MP3. cpal already uses this crate.
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader"] }
 symphonia = { version = "0.6", default-features = false, features = ["wav", "aiff", "pcm", "adpcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "alac"] }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
 rfd = "0.18"

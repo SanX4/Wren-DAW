@@ -7,13 +7,11 @@ Ordered by what a person using Wren would miss first. See
 
 - **Calibrate recording:** measure latency with a loopback cable and add a
   calibration step.
-- **Autosave and crash recovery.**
 - **Copy imported audio into the project folder** (optional on import, plus a
   "collect files" command), and a way to relink missing files.
 - **Test MP3, FLAC, OGG, AAC and ALAC import** with real files.
 - **Round out ASIO.** Find the smallest buffer that does not crackle with amp
   plugins and measure the round trip with a loopback cable. Then, as needed:
-  - say so when a driver stops sending requests for audio (FL Studio ASIO did);
   - restart by itself when a driver asks to be restarted;
   - a button for the driver's control panel;
   - open one driver without loading the ones listed before it (`cpal` offers no
@@ -26,14 +24,12 @@ Ordered by what a person using Wren would miss first. See
 - Select several items by dragging a box.
 - Normalise and reverse items.
 - Time selection separate from the loop.
-- Editable keyboard shortcuts.
 
 ## 3. Mixing
 
 - Sends, buses and folder tracks.
 - Volume, pan and effect automation.
 - Render stems (one file per track).
-- MP3 or FLAC export.
 
 ## 4. MIDI
 
@@ -46,7 +42,7 @@ VST3 effects work today. Next:
 
 - Check each commonly used plugin's window.
 - Run plugins in a separate process, so that one crashing cannot take the song
-  with it. Until then, autosave (above) is the protection that matters.
+  with it. Until then, autosave limits what a crash can lose.
 - Sidechain input, and automation of plugin settings.
 - Undo for settings changed in a plugin's window.
 - VST3 instruments, once MIDI exists.

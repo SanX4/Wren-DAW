@@ -52,15 +52,17 @@ It is young (still before version 1.0) and does less than a big studio program. 
 
 | Area | What you get |
 |---|---|
-| **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. |
+| **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. |
 | **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. |
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export. Delay added by a plugin is compensated, so tracks stay in time. |
-| **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings. |
+| **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings. Wren says so if the driver stops asking for audio. |
 | **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
-| **Export** | WAV at 16-bit, 24-bit or 32-bit float, at the sample rate you choose, for the whole song or the loop, with effect tails. |
+| **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
 | **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. When you open Wren, it offers to reopen your last project. |
+| **Autosave** | Every 30 seconds Wren keeps a recovery copy of unsaved work, apart from your project file. If Wren closes without warning, it offers the work back the next time it starts. |
+| **Shortcuts** | Give actions your own keys in **Options > Keyboard shortcuts**. Menus and hints show the keys you chose. |
 
 If you know REAPER, the way of working and many shortcuts will feel familiar. Wren
 is separate software with its own code. It is not affiliated with or endorsed by
@@ -108,7 +110,7 @@ If the result matches and you choose to run it, click **More info**, then
 2. Drag an audio file onto it, or press **Insert**.
 3. Drag items to move them and drag their edges to trim them. Drag a top corner for
    a fade. Press **S** to split at the edit cursor.
-4. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV.
+4. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
 
 Wren points at your audio files where they are and does not copy them. To keep a
 song in one folder, put the audio there before you import it.
@@ -148,7 +150,9 @@ panel; if sound stops after a change there, press **Apply** again.
 
 ### Shortcuts
 
-**Help > Shortcuts and mouse** shows them all.
+**Help > Shortcuts and mouse** shows them all, and **Options > Keyboard
+shortcuts** changes them. Copy, cut, paste, Esc and the mouse gestures stay as they
+are. These are the keys Wren starts with:
 
 | Keys | Action |
 |---|---|
@@ -165,25 +169,27 @@ panel; if sound stops after a change there, press **Apply** again.
 
 ## What it cannot do yet
 
-- **No autosave.** Save often.
 - **A plugin that crashes while in use closes Wren.** Only the search for plugins
   runs in separate processes.
+- Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
+  still being recorded is not part of the recovery copy.
 - **No MIDI or virtual instruments.** VST3 *effects* only; no VST2 or CLAP.
 - No sends, buses or folder tracks, automation, takes and comping, or
   time-stretching.
 - Undo does not change settings made inside a plugin's window. Plugins get no
   sidechain input.
 - Audio is held in memory: about 23 MB per minute of stereo at 48 kHz, and one
-  file can be at most about 46 minutes. Files with more than two channels keep only
-  the first two.
+  file can be at most about 46 minutes. Wren plays in mono or stereo.
 - ASIO uses one driver for both input and output, and Wren cannot open a driver's
-  control panel. A driver that stops asking for audio is not detected.
-- Windows audio is shared mode only. Export is WAV only. Shortcuts cannot be
-  changed. Windows only.
+  control panel. When a driver stops asking for audio, Wren says so but does not
+  restart it by itself.
+- FLAC and MP3 export use the encoders that come with Windows. Windows N editions
+  need Microsoft's Media Feature Pack for them; WAV export works without it.
+- Windows audio is shared mode only. Windows only.
 
 ## Testing
 
-192 automated tests run without a sound card: sample-exact checks of editing and
+223 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and a test VST3 plugin that is loaded, changed, saved,
 reopened and exported.
@@ -235,6 +241,9 @@ come from `installer/make_images.py` (Python with Pillow).
 cargo run --release --bin wren-cli -- render song.wren mix.wav --bits 24
 ```
 
+The name decides the format: `mix.flac` takes `--bits 16` or `24`, and `mix.mp3`
+takes `--kbps`.
+
 Also `plugins [--rescan]`, `demo <folder>`, `devices` and
 `check-audio [--asio DRIVER] [--buffer SAMPLES] [--input]`.
 
@@ -243,7 +252,7 @@ Also `plugins [--rescan]`, `demo <folder>`, `devices` and
 | Folder | Contents |
 |---|---|
 | `crates/ld-core` | Project model, editing, undo, project files. No audio or UI code. |
-| `crates/ld-media` | Decoding, resampling, waveform peaks, WAV writing. |
+| `crates/ld-media` | Decoding, mixing down, resampling, waveform peaks, writing WAV, FLAC and MP3. |
 | `crates/ld-dsp` | Effects and their parameter table. |
 | `crates/ld-engine` | Real-time mixing, export, recording, devices. |
 | `crates/ld-vst` | VST3 plugins: finding them, running them, their settings and windows. |

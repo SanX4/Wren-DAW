@@ -1,13 +1,17 @@
 //! Developer tool (feature `ui-test`): saves the window to a PNG and exits.
 //! It captures only this window's own pixels, never the rest of the screen.
 //!
-//! `wren project.wren --screenshot out.png [--show fx|plugin|render|audio|help|practice|practice-running|practice-quote]
-//! [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
+//! `wren project.wren --screenshot out.png
+//! [--show fx|plugin|render|audio|help|shortcuts|practice|practice-running|practice-quote]
+//! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
+//! `--import` adds an audio file to the first track, as importing it would.
 //! `--set` changes settings of the first plugin, once it runs, the way its
 //! window does.
 //! The clicks are made inside this window, half a second apart, as if by the
-//! mouse; the real mouse is ignored meanwhile. `--wait` keeps the window running
+//! mouse; the real mouse is ignored meanwhile. The first can land before a
+//! dialog is ready for it: put a click on an empty spot of the dialog ahead of
+//! the one that matters. `--wait` keeps the window running
 //! before the picture is taken, and `--save` then saves the project.
 
 use super::{App, dialogs};
@@ -26,6 +30,7 @@ pub(super) struct Shot {
     show: Option<String>,
     clicks: Vec<Pos2>,
     changes: Vec<(String, f32)>,
+    import: Option<PathBuf>,
     play: bool,
     save: bool,
     wait: Duration,
@@ -51,6 +56,7 @@ impl Shot {
             path: value("--screenshot")?.into(),
             changes: value("--set").map_or_else(Vec::new, |c| c.split_whitespace().filter_map(change).collect()),
             show: value("--show"),
+            import: value("--import").map(PathBuf::from),
             clicks: value("--click").map_or_else(Vec::new, |c| c.split_whitespace().filter_map(point).collect()),
             play: args.iter().any(|a| a == "--play"),
             save: args.iter().any(|a| a == "--save"),
@@ -102,6 +108,14 @@ impl App {
             self.play();
         }
         let Some(shot) = &mut self.screenshot else { return };
+        if shot.frames == 2 {
+            if let Some(file) = shot.import.take() {
+                let track = self.session.project.tracks.first().map(|t| t.id);
+                self.import_files(vec![file], track, self.session.project.content_end());
+                return;
+            }
+        }
+        let Some(shot) = &mut self.screenshot else { return };
         if shot.frames == 3 {
             let show = shot.show.clone();
             match show.as_deref() {
@@ -124,6 +138,7 @@ impl App {
                 Some("audio") => self.open_audio_settings(),
                 Some("help") => self.dialog = Some(dialogs::Dialog::Help),
                 Some("about") => self.dialog = Some(dialogs::Dialog::About),
+                Some("shortcuts") => self.dialog = Some(dialogs::Dialog::Shortcuts(Default::default())),
                 Some("practice") => self.screen = super::practice::Screen::Practice,
                 Some("practice-quote") => {
                     self.screen = super::practice::Screen::Practice;

@@ -1,6 +1,6 @@
 //! The track control panel to the left of the lanes.
 
-use super::{App, theme};
+use super::{Action, App, theme};
 use eframe::egui::{
     self, Align2, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
@@ -16,10 +16,15 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, rect: Rect) {
         .layout(Layout::left_to_right(egui::Align::Center))
         .id_salt("track-header");
     let mut child = ui.new_child(builder);
-    if child.button("+ Track").on_hover_text("Add track (Ctrl+T)").clicked() {
+    let add = app.keys.hint("Add track", Action::NewTrack);
+    if child.button("+ Track").on_hover_text(add).clicked() {
         app.session.add_track();
     }
-    if child.button("Import...").on_hover_text("Insert audio files (Insert or Ctrl+I)").clicked() {
+    let import = match app.keys.all_text(Action::Import) {
+        keys if keys.is_empty() => "Insert audio files".to_string(),
+        keys => format!("Insert audio files ({keys})"),
+    };
+    if child.button("Import...").on_hover_text(import).clicked() {
         app.pick_and_import();
     }
 }

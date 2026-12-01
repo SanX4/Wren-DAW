@@ -1,3 +1,4 @@
+use crate::downmix::Downmix;
 use crate::{AudioData, MediaError};
 use std::fs::File;
 use std::path::Path;
@@ -12,8 +13,21 @@ use symphonia::core::meta::MetadataOptions;
 /// in memory; streaming from disk is on the roadmap.
 const MAX_SAMPLES: usize = 1 << 28;
 
+pub struct Decoded {
+    pub audio: AudioData,
+    /// How many channels the file has, which can be more than `audio` kept.
+    pub file_channels: u16,
+}
+
 /// Decodes a whole file. Files with more than two channels keep the first two.
 pub fn decode_file(path: &Path) -> Result<AudioData, MediaError> {
+    Ok(decode_channels(path, false)?.audio)
+}
+
+/// Decodes a whole file to mono or stereo. With `mix_down`, a file with more
+/// than two channels has all of them mixed to stereo; otherwise the first two
+/// are kept.
+pub fn decode_channels(path: &Path, mix_down: bool) -> Result<Decoded, MediaError> {
     let file = File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -38,6 +52,8 @@ pub fn decode_file(path: &Path) -> Result<AudioData, MediaError> {
 
     let mut channels: Vec<Vec<f32>> = Vec::new();
     let mut sample_rate = 0;
+    let mut file_channels = 0;
+    let mut mix: Option<Downmix> = None;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut last_error = None;
     loop {
@@ -70,28 +86,46 @@ pub fn decode_file(path: &Path) -> Result<AudioData, MediaError> {
         }
         if channels.is_empty() {
             sample_rate = decoded.spec().rate();
+            file_channels = count;
             channels = vec![Vec::new(); count.min(2)];
-        } else if decoded.spec().rate() != sample_rate || count.min(2) != channels.len() {
+            mix = (mix_down && count > 2).then(|| Downmix::new(decoded.spec().channels()));
+        } else if decoded.spec().rate() != sample_rate || count != file_channels {
             return Err(MediaError::Unsupported("the audio format changes part-way through".into()));
         }
         if channels[0].len().saturating_add(decoded.frames()).saturating_mul(channels.len()) > MAX_SAMPLES {
             return Err(MediaError::TooLarge);
         }
         decoded.copy_to_vec_interleaved(&mut interleaved);
-        for (index, channel) in channels.iter_mut().enumerate() {
-            channel.extend(
-                interleaved
-                    .chunks_exact(count)
-                    // A float file can contain NaN or infinity, which would poison the mix.
-                    .map(|frame| if frame[index].is_finite() { frame[index] } else { 0.0 }),
-            );
+        // A float file can contain NaN or infinity, which would poison the mix.
+        for sample in &mut interleaved {
+            if !sample.is_finite() {
+                *sample = 0.0;
+            }
+        }
+        let frames = interleaved.chunks_exact(count);
+        match (&mix, channels.as_mut_slice()) {
+            (Some(mix), [left, right]) => {
+                for frame in frames {
+                    let (l, r) = mix.frame(frame);
+                    left.push(l);
+                    right.push(r);
+                }
+            }
+            _ => {
+                for (index, channel) in channels.iter_mut().enumerate() {
+                    channel.extend(frames.clone().map(|frame| frame[index]));
+                }
+            }
         }
     }
 
     if channels.is_empty() || sample_rate == 0 {
         return Err(MediaError::Decode(last_error.unwrap_or_else(|| "the file contains no audio".into())));
     }
-    Ok(AudioData::new(channels, sample_rate))
+    Ok(Decoded {
+        audio: AudioData::new(channels, sample_rate),
+        file_channels: u16::try_from(file_channels).unwrap_or(u16::MAX),
+    })
 }
 
 #[cfg(test)]
@@ -138,6 +172,61 @@ mod tests {
         let audio = decode_file(&path).unwrap();
         assert_eq!(audio.left(), &[0.1, 0.5]);
         assert_eq!(audio.right(), &[0.2, 0.6]);
+    }
+
+    /// One frame in which only channel `loud` of `count` sounds.
+    fn only(dir: &TempDir, count: u16, loud: u16) -> Decoded {
+        let path = dir.0.join(format!("{count}-{loud}.wav"));
+        let frame: Vec<f32> = (0..count).map(|c| if c == loud { 1.0 } else { 0.0 }).collect();
+        write_hound(&path, count, 32, hound::SampleFormat::Float, &frame);
+        decode_channels(&path, true).unwrap()
+    }
+
+    #[test]
+    fn mixing_down_loses_no_channel_and_cannot_clip() {
+        let dir = TempDir::new();
+        for count in [3, 4, 5, 6, 8, 12, 18] {
+            let (mut left, mut right) = (0.0, 0.0);
+            for loud in 0..count {
+                let decoded = only(&dir, count, loud);
+                assert_eq!((decoded.file_channels, decoded.audio.channel_count()), (count, 2));
+                let (l, r) = (decoded.audio.left()[0], decoded.audio.right()[0]);
+                assert!(l > 0.0 || r > 0.0, "channel {loud} of {count} is not heard");
+                left += l;
+                right += r;
+            }
+            // Every channel at full scale together.
+            assert!(left <= 1.000_01 && right <= 1.000_01, "{count} channels reach {left} and {right}");
+            assert!(left > 0.99 || right > 0.99, "{count} channels are quieter than needed");
+        }
+    }
+
+    #[test]
+    fn mixing_down_follows_the_speaker_positions() {
+        // 5.1: front left, front right, centre, bass, back left, back right.
+        let dir = TempDir::new();
+        let sides = |loud| {
+            let audio = only(&dir, 6, loud).audio;
+            (audio.left()[0], audio.right()[0])
+        };
+        let (front, _) = sides(0);
+        assert_eq!(sides(0), (front, 0.0));
+        assert_eq!(sides(1), (0.0, front));
+        let (centre_left, centre_right) = sides(2);
+        assert_eq!(centre_left, centre_right);
+        let (back, none) = sides(4);
+        assert!(back < front && none == 0.0, "the back left stays on the left, a little lower");
+        assert_eq!(sides(5), (0.0, back));
+    }
+
+    #[test]
+    fn mixing_down_leaves_mono_and_stereo_alone() {
+        let dir = TempDir::new();
+        let path = dir.0.join("a.wav");
+        write_hound(&path, 2, 32, hound::SampleFormat::Float, &[0.9_f32, -0.9, 0.5, 0.25]);
+        let decoded = decode_channels(&path, true).unwrap();
+        assert_eq!(decoded.file_channels, 2);
+        assert_eq!((decoded.audio.left(), decoded.audio.right()), (&[0.9, 0.5][..], &[-0.9, 0.25][..]));
     }
 
     #[test]

@@ -5,6 +5,10 @@
 //! (`rc.exe`) and links the result into the binaries. If `rc.exe` cannot be
 //! found, the build goes on without them and says so. The window's own icon is
 //! set in code and does not depend on this.
+//!
+//! It also has Windows' media libraries loaded only when first used, which is
+//! for FLAC and MP3 export. Some editions of Windows come without them, and the
+//! programs must still start there.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +21,10 @@ fn main() {
     if !target.contains("windows-msvc") {
         return;
     }
+    for library in ["mfplat.dll", "mfreadwrite.dll"] {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     let Some(rc) = find_rc(&target) else {
         println!("cargo:warning=rc.exe not found: the programs are built without the Wren icon. Set RC to its path.");
         return;

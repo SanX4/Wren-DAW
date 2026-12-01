@@ -3,9 +3,9 @@
 //! to play through.
 
 use super::goal::{Beat, Goal};
-use super::{App, metronome, theme, tracks};
+use super::{Action, App, metronome, theme, tracks};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Modifiers, Pos2, Rect, RichText, Sense,
+    self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, Vec2,
 };
 use ld_core::TrackId;
@@ -99,6 +99,9 @@ impl App {
             }
             return;
         }
+        if self.refuse_while_stalled() {
+            return;
+        }
         // One click at a time: the song stops first.
         if self.playing {
             self.stop();
@@ -178,20 +181,14 @@ impl App {
     }
 }
 
-/// Keys on the Practice screen. Returns true if one was used.
-pub(super) fn shortcuts(app: &mut App, ctx: &egui::Context) {
-    let pressed = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-    if pressed(Key::Space) {
-        app.toggle_practice();
-    }
-    if pressed(Key::Plus) || pressed(Key::Equals) || pressed(Key::ArrowUp) {
-        app.nudge_bpm(1.0);
-    }
-    if pressed(Key::Minus) || pressed(Key::ArrowDown) {
-        app.nudge_bpm(-1.0);
-    }
-    if pressed(Key::T) {
-        app.tap(ctx.input(|i| i.time));
+/// A shortcut that only works on the Practice screen.
+pub(super) fn shortcut(app: &mut App, action: Action, ctx: &egui::Context) {
+    match action {
+        Action::Click => app.toggle_practice(),
+        Action::TempoUp => app.nudge_bpm(1.0),
+        Action::TempoDown => app.nudge_bpm(-1.0),
+        Action::Tap => app.tap(ctx.input(|i| i.time)),
+        _ => {}
     }
 }
 
@@ -202,8 +199,10 @@ pub(super) fn tabs(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 2.0;
         let mut rects = [Rect::NOTHING; 2];
         // Right to left: Practice first.
+        let hint = |words| app.keys.hint(words, Action::SwitchScreen);
+        let (practice_hint, arrange_hint) = (hint("Metronome and Speed Trainer"), hint("Tracks and items"));
         for (i, (screen, label, hint)) in
-            [(Screen::Practice, "Practice", "Metronome and Speed Trainer (Ctrl+P)"), (Screen::Arrange, "Arrange", "Tracks and items (Ctrl+P)")]
+            [(Screen::Practice, "Practice", practice_hint), (Screen::Arrange, "Arrange", arrange_hint)]
                 .into_iter()
                 .enumerate()
         {
@@ -544,7 +543,8 @@ fn hero(app: &mut App, ui: &mut Ui, state: &PracticeState, now: f64) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(((width - START_WIDTH) / 2.0).max(0.0));
-        let (clicked, _start_rect) = start_button(ui, state.running);
+        let hint = app.keys.hint("Start or stop the click", Action::Click);
+        let (clicked, _start_rect) = start_button(ui, state.running, &hint);
         if clicked {
             app.toggle_practice();
         }
@@ -562,7 +562,11 @@ fn hero(app: &mut App, ui: &mut Ui, state: &PracticeState, now: f64) {
         // Equal-width digits keep the line still while the count runs.
         theme::paint_tabular(ui.painter(), line.center(), Align2::CENTER_CENTER, &status, font, P.text_dim, 1.0);
     } else {
-        ui.painter().text(line.center(), Align2::CENTER_CENTER, "Space starts and stops the click", font, P.text_dim);
+        let how = match app.keys.text(Action::Click) {
+            key if key.is_empty() => "Start runs the click".to_string(),
+            key => format!("{key} starts and stops the click"),
+        };
+        ui.painter().text(line.center(), Align2::CENTER_CENTER, how, font, P.text_dim);
     }
     sound_notice(app, ui);
 }
@@ -588,7 +592,7 @@ fn tap_button(app: &App, ui: &mut Ui, now: f64) -> bool {
     let fill = theme::mix(theme::mix(P.control, P.control_hover, hover), P.accent, flash * 0.8);
     painter.rect(rect, CornerRadius::same(20), fill, Stroke::new(1.0, theme::mix(P.edge, P.accent, hover.max(flash))), StrokeKind::Inside);
     painter.text(rect.center(), Align2::CENTER_CENTER, "Tap", FontId::proportional(15.0), theme::mix(P.text, P.on_accent, flash));
-    response.on_hover_text("Tap the beat to set the tempo (T)").clicked()
+    response.on_hover_text(app.keys.hint("Tap the beat to set the tempo", Action::Tap)).clicked()
 }
 
 /// The Arrange status bar is hidden here, so a missing sound card or any other
@@ -657,7 +661,7 @@ fn round_button(ui: &mut Ui, label: &str, hint: &str) -> bool {
 }
 
 /// Returns whether it was clicked, and where it is.
-fn start_button(ui: &mut Ui, running: bool) -> (bool, Rect) {
+fn start_button(ui: &mut Ui, running: bool, hint: &str) -> (bool, Rect) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(START_WIDTH, 46.0), Sense::click());
     let place = rect;
     let ctx = ui.ctx().clone();
@@ -682,7 +686,7 @@ fn start_button(ui: &mut Ui, running: bool) -> (bool, Rect) {
         painter.add(egui::Shape::convex_polygon(vec![at(-4.0, -7.0), at(7.0, 0.0), at(-4.0, 7.0)], text_color, Stroke::NONE));
     }
     painter.text(rect.center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, label, FontId::proportional(17.0), text_color);
-    (response.on_hover_text("Start or stop the click (Space)").clicked(), place)
+    (response.on_hover_text(hint).clicked(), place)
 }
 
 /// An on/off switch whose knob slides across.

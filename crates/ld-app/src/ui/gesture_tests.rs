@@ -3,7 +3,8 @@
 //! sound card.
 
 use super::audio::Audio;
-use super::{App, dialogs};
+use super::shortcuts;
+use super::{Action, App, autosave, dialogs};
 use crate::session::Session;
 use crate::settings::Settings;
 use eframe::egui::{
@@ -779,4 +780,217 @@ fn an_imported_file_is_decoded_and_placed() {
     close(clips[0].length, 0.5, 1.0e-3);
     assert!(h.app.session.is_dirty());
     let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn unsaved_work_comes_back_after_a_crash_and_only_then() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let with_autosave = |h: &mut Harness| h.app.autosave = Some(autosave::Autosave::new(folder.0.clone(), None));
+    let copies = || {
+        std::fs::read_dir(&folder.0)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "recovery"))
+            .count()
+    };
+    // Lets the autosave interval pass.
+    let wait = |h: &mut Harness| {
+        h.app.autosave.as_mut().unwrap().make_due();
+        h.frame(Vec::new());
+    };
+
+    let (mut h, _, _, clip) = Harness::new();
+    with_autosave(&mut h);
+    wait(&mut h);
+    assert_eq!(copies(), 0, "nothing is unsaved yet");
+
+    h.drag(h.at(3.0, 0, BODY), h.at(5.07, 0, BODY));
+    assert_eq!(copies(), 0, "not before the interval has passed");
+    wait(&mut h);
+    assert_eq!(copies(), 1);
+
+    // Undoing everything leaves nothing to keep.
+    h.ctrl(Key::Z);
+    wait(&mut h);
+    assert_eq!(copies(), 0);
+    h.ctrl(Key::Y);
+    wait(&mut h);
+    assert_eq!(copies(), 1);
+
+    // Wren disappears without leaving the usual way.
+    drop(h);
+    let (mut next, ..) = Harness::new();
+    with_autosave(&mut next);
+    next.app.session = Session::new();
+    next.app.offer_recovery(false);
+    assert!(matches!(next.app.dialog, Some(dialogs::Dialog::Recover(_))));
+    next.settle();
+    next.key(Key::Enter);
+    assert!(next.app.dialog.is_none());
+    close(next.clip(clip).start, 4.0, 1.0e-9);
+    assert!(next.app.session.is_dirty(), "restored work still needs saving");
+    assert_eq!(copies(), 1, "now held under the new run");
+
+    // Closing properly, after choosing to drop the work, leaves nothing behind.
+    next.app.allow_close = true;
+    eframe::App::on_exit(&mut next.app, None);
+    assert_eq!(copies(), 0);
+}
+
+#[test]
+fn escape_keeps_a_recovery_copy_for_later() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let mut slot = crate::recovery::Slot::new(&folder.0, None);
+    let mut work = Project::default();
+    work.add_track("Left behind");
+    slot.write(&work, None).unwrap();
+    drop(slot);
+
+    let (mut h, ..) = Harness::new();
+    h.app.autosave = Some(autosave::Autosave::new(folder.0.clone(), None));
+    h.app.offer_recovery(false);
+    h.settle();
+    h.key(Key::Escape);
+    assert!(h.app.dialog.is_none());
+    assert_eq!(h.app.session.project.tracks.len(), 2, "the open project was left alone");
+    assert_eq!(crate::recovery::find_orphans(&folder.0, None).len(), 1);
+}
+
+#[test]
+fn importing_extra_channels_asks_and_the_answer_can_be_undone() {
+    let (mut h, _, second, _) = Harness::new();
+    let folder = crate::recovery::tests::TempDir::new();
+    let file = folder.0.join("four.wav");
+    // Silence on the first two channels, sound only on the other two.
+    let spec = hound::WavSpec { channels: 4, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut writer = hound::WavWriter::create(&file, spec).unwrap();
+    for i in 0..RATE * 4 {
+        writer.write_sample(if i % 4 < 2 { 0_i16 } else { 8_000 }).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    // Waits for the engine to have the file as the project wants it.
+    let loaded = |h: &mut Harness, mixed: bool| {
+        let began = Instant::now();
+        while h.app.audio.library.get(&file).is_none_or(|l| l.mix_down != mixed) {
+            assert!(began.elapsed() < Duration::from_secs(10), "the file did not load");
+            std::thread::sleep(Duration::from_millis(5));
+            h.frame(Vec::new());
+        }
+        h.settle();
+        let audio = &h.app.audio.library.get(&file).unwrap().audio;
+        audio.left().iter().fold(0.0_f32, |m, s| m.max(s.abs()))
+    };
+
+    h.app.import_files(vec![file.clone()], Some(second), 0.0);
+    assert_eq!(loaded(&mut h, false), 0.0, "the first two channels are silent");
+    assert!(matches!(&h.app.dialog, Some(dialogs::Dialog::Channels(files)) if files.len() == 1 && files[0].1 == 4));
+
+    h.key(Key::Enter);
+    assert!(h.app.dialog.is_none());
+    assert!(loaded(&mut h, true) > 0.05, "all four are in the mix");
+
+    h.ctrl(Key::Z);
+    assert_eq!(loaded(&mut h, false), 0.0);
+    h.ctrl(Key::Y);
+    assert!(loaded(&mut h, true) > 0.05);
+
+    // The same file again is not asked about, and stays mixed.
+    h.app.import_files(vec![file.clone()], Some(second), 8.0);
+    let began = Instant::now();
+    while h.app.session.project.tracks[1].clips.len() < 2 {
+        assert!(began.elapsed() < Duration::from_secs(10), "import did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+    h.settle();
+    assert!(h.app.dialog.is_none());
+    assert!(loaded(&mut h, true) > 0.05);
+}
+
+#[test]
+fn the_channel_choice_is_saved_with_the_project() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let path = folder.0.join("song.wren");
+    let mut project = Project::default();
+    let track = project.add_track("A");
+    let media = project.add_media(folder.0.join("six.wav"), 1.0, 2, RATE);
+    project.add_audio_clip(track, media, 0.0);
+    ld_core::persist::save(&project, &path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("mix_down"), "left out while off");
+
+    let mut session = Session::open(project, Some(path.clone()));
+    session.set_mix_down(&[folder.0.join("six.wav")], true);
+    assert!(session.is_dirty());
+    ld_core::persist::save(&session.project, &path).unwrap();
+    assert!(ld_core::persist::load(&path).unwrap().media[0].mix_down);
+}
+
+/// Opens the shortcut window waiting for a key for `action`.
+fn change_shortcut(h: &mut Harness, action: Action) {
+    h.app.dialog = Some(dialogs::Dialog::Shortcuts(shortcuts::Form::waiting_for(action)));
+    h.settle();
+}
+
+#[test]
+fn a_changed_shortcut_replaces_the_old_key() {
+    let (mut h, _, _, clip) = Harness::new();
+    change_shortcut(&mut h, Action::Split);
+    h.key(Key::K);
+    assert_eq!(h.app.keys.text(Action::Split), "K");
+    assert_eq!(h.app.settings.shortcuts["split"], ["K"], "kept with the settings");
+
+    // Nothing is done to the song while the window is open.
+    h.app.session.cursor = 4.0;
+    h.app.session.select_clip(clip, false);
+    h.key(Key::K);
+    assert_eq!(h.clips_on(0).len(), 1);
+
+    h.app.dialog = None;
+    h.settle();
+    h.key(Key::S);
+    assert_eq!(h.clips_on(0).len(), 1, "the old key does nothing now");
+    h.key(Key::K);
+    assert_eq!(h.clips_on(0).len(), 2);
+}
+
+#[test]
+fn keys_pressed_for_the_shortcut_window_stay_in_it() {
+    let (mut h, ..) = Harness::new();
+    let open = |h: &Harness| matches!(h.app.dialog, Some(dialogs::Dialog::Shortcuts(_)));
+
+    // Escape gives up on the new key and leaves the window open.
+    change_shortcut(&mut h, Action::Mixer);
+    h.key(Key::Escape);
+    assert!(open(&h));
+    assert_eq!(h.app.keys.text(Action::Mixer), "Ctrl+M");
+
+    // A modifier held down is not yet the key.
+    change_shortcut(&mut h, Action::Mixer);
+    h.key_with(Key::ControlLeft, Modifiers::COMMAND);
+    assert_eq!(h.app.keys.text(Action::Mixer), "Ctrl+M");
+    h.key_with(Key::K, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(h.app.keys.text(Action::Mixer), "Ctrl+Shift+K");
+
+    // Copy stays copy.
+    change_shortcut(&mut h, Action::Mixer);
+    h.frame(vec![Event::Copy]);
+    h.settle();
+    assert!(open(&h));
+    assert_eq!(h.app.keys.text(Action::Mixer), "Ctrl+Shift+K");
+}
+
+#[test]
+fn saved_shortcuts_are_used_from_the_start() {
+    let mut settings = Settings::default();
+    settings.shortcuts.insert("new-track".into(), vec!["Q".into()]);
+    let ctx = egui::Context::default();
+    let (controller, processor) = engine(RATE);
+    let app = App::with_audio(&ctx, settings, Audio::detached(controller));
+    let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0 };
+    h.settle();
+    let tracks = h.app.session.project.tracks.len();
+    h.ctrl(Key::T);
+    assert_eq!(h.app.session.project.tracks.len(), tracks);
+    h.key(Key::Q);
+    assert_eq!(h.app.session.project.tracks.len(), tracks + 1);
 }

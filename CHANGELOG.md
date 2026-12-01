@@ -5,6 +5,26 @@ All notable changes to Wren are listed here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, any
 release may change how things work.
 
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- Autosave and crash recovery. Every 30 seconds, and before a plugin is added or
+  its window opened, Wren keeps a recovery copy of unsaved work apart from the
+  project file. If Wren closes without warning, it offers the work back.
+- A warning when the audio driver stops asking for audio. **Apply** in Audio
+  settings then restarts it.
+- FLAC and MP3 export, using the encoders that come with Windows. `wren-cli
+  render` writes them too, with `--kbps` for MP3.
+- Files with more than two channels can have all of them mixed to stereo. Wren
+  asks when you import one, and an item's properties change the choice later.
+- A window for changing keyboard shortcuts, under **Options**.
+
+### Changed
+
+- `wren-cli render` takes the format from the output's name. A name ending in
+  `.flac` or `.mp3` used to get WAV data.
+
 ## [0.1.1] - 2026-11-30
 
 ### Added
@@ -31,5 +51,6 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
+[0.2.0]: https://github.com/SanX4/Wren-DAW/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/SanX4/Wren-DAW/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/SanX4/Wren-DAW/releases/tag/v0.1.0

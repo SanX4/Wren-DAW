@@ -77,6 +77,11 @@ impl Default for TimeSignature {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Media {
     pub id: MediaId,
+    /// For a file with more than two channels: mix them all to stereo instead
+    /// of playing the first two. Left out of files while it is off, and ignored
+    /// by versions of Wren that do not know it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mix_down: bool,
     pub path: PathBuf,
     pub name: String,
     /// Length of the file in seconds.

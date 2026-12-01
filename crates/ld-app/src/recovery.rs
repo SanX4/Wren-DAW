@@ -1,0 +1,215 @@
+//! Recovery copies: unsaved work, written to the settings folder while Wren
+//! runs and offered back if it closed without warning.
+//!
+//! Each running Wren has its own copy, and holds a lock on a file beside it for
+//! as long as the copy exists. The system drops that lock when the program ends,
+//! however it ends, so a copy whose lock is free belongs to nobody.
+
+use ld_core::Project;
+use ld_core::persist::{self, PersistError, Recovery};
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const COPY: &str = "recovery";
+const LOCK: &str = "lock";
+
+/// Takes the lock beside a copy, or `None` if a running Wren holds it.
+fn lock(copy: &Path) -> io::Result<Option<File>> {
+    let file = File::options().create(true).truncate(false).write(true).open(copy.with_extension(LOCK))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Removes a copy and its lock file. The lock is let go first.
+fn remove(copy: &Path, held: File) {
+    let _ = fs::remove_file(copy);
+    drop(held);
+    let _ = fs::remove_file(copy.with_extension(LOCK));
+}
+
+/// Applies `change` to every path a recovery copy holds.
+fn map_paths(copy: &mut Recovery, change: impl Fn(&Path) -> PathBuf) {
+    for media in &mut copy.project.media {
+        media.path = change(&media.path);
+    }
+    copy.original = copy.original.take().map(|p| change(&p));
+}
+
+/// This run's own recovery copy.
+pub struct Slot {
+    path: PathBuf,
+    /// Held while the copy exists.
+    held: Option<File>,
+    /// A portable copy of Wren keeps its own paths relative to this folder.
+    root: Option<PathBuf>,
+}
+
+impl Slot {
+    pub fn new(folder: &Path, root: Option<PathBuf>) -> Self {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let path = folder.join(format!("{}-{stamp}.{COPY}", std::process::id()));
+        Slot { path, held: None, root }
+    }
+
+    /// Writes the copy, replacing the earlier one.
+    pub fn write(&mut self, project: &Project, original: Option<&Path>) -> Result<(), PersistError> {
+        if self.held.is_none() {
+            if let Some(folder) = self.path.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            let held = lock(&self.path)?;
+            self.held = Some(held.ok_or_else(|| io::Error::other("the recovery file is in use"))?);
+        }
+        let saved_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut copy = Recovery { saved_at, original: original.map(Path::to_path_buf), project: project.clone() };
+        if let Some(root) = &self.root {
+            map_paths(&mut copy, |p| crate::settings::path_to_keep(root, p));
+        }
+        persist::save_recovery(&copy, &self.path)
+    }
+
+    /// Removes the copy: the work is saved, or the user chose to lose it.
+    pub fn discard(&mut self) {
+        if let Some(held) = self.held.take() {
+            remove(&self.path, held);
+        }
+    }
+}
+
+/// A copy left by a run that did not end properly. While this value lives, no
+/// other Wren offers the same copy.
+pub struct Orphan {
+    pub copy: Recovery,
+    path: PathBuf,
+    held: File,
+}
+
+impl Orphan {
+    pub fn delete(self) {
+        remove(&self.path, self.held);
+    }
+}
+
+/// The copies in `folder` that belong to no running Wren, newest first. A file
+/// that cannot be read is left where it is.
+pub fn find_orphans(folder: &Path, root: Option<&Path>) -> Vec<Orphan> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let mut orphans: Vec<Orphan> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension()? != COPY {
+                return None;
+            }
+            let held = lock(&path).ok()??;
+            let mut copy = persist::load_recovery(&path).ok()?;
+            if let Some(root) = root {
+                map_paths(&mut copy, |p| crate::settings::path_to_use(root, p));
+            }
+            Some(Orphan { copy, path, held })
+        })
+        .collect();
+    orphans.sort_by(|a, b| b.copy.saved_at.cmp(&a.copy.saved_at));
+    orphans
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    pub(crate) struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new() -> Self {
+            static COUNTER: AtomicU32 = AtomicU32::new(0);
+            let name = format!("wren-recovery-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+            let dir = std::env::temp_dir().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(tempo: f64) -> Project {
+        let mut project = Project::default();
+        project.add_track("Guitar");
+        project.set_tempo(tempo);
+        project
+    }
+
+    fn files(folder: &Path) -> usize {
+        fs::read_dir(folder).map_or(0, |entries| entries.count())
+    }
+
+    #[test]
+    fn a_copy_is_offered_only_after_its_owner_is_gone() {
+        let dir = TempDir::new();
+        let mut slot = Slot::new(&dir.0, None);
+        slot.write(&project(90.0), Some(Path::new("C:\\songs\\a.wren"))).unwrap();
+        assert!(find_orphans(&dir.0, None).is_empty(), "its owner is still running");
+
+        // A program that ends without warning leaves the file and drops the lock.
+        drop(slot);
+        let mut found = find_orphans(&dir.0, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].copy.project.tempo_bpm, 90.0);
+        assert_eq!(found[0].copy.original.as_deref(), Some(Path::new("C:\\songs\\a.wren")));
+        assert!(find_orphans(&dir.0, None).is_empty(), "already being offered");
+
+        found.pop().unwrap().delete();
+        assert_eq!(files(&dir.0), 0);
+    }
+
+    #[test]
+    fn discarding_removes_the_copy_and_it_can_be_written_again() {
+        let dir = TempDir::new();
+        let mut slot = Slot::new(&dir.0, None);
+        slot.discard();
+        slot.write(&project(90.0), None).unwrap();
+        slot.write(&project(95.0), None).unwrap();
+        assert_eq!(files(&dir.0), 2, "the copy and its lock");
+        slot.discard();
+        assert_eq!(files(&dir.0), 0);
+        slot.write(&project(100.0), None).unwrap();
+        drop(slot);
+        assert_eq!(find_orphans(&dir.0, None)[0].copy.project.tempo_bpm, 100.0);
+    }
+
+    #[test]
+    fn a_damaged_copy_is_ignored_and_kept() {
+        let dir = TempDir::new();
+        let path = dir.0.join("1-2.recovery");
+        fs::write(&path, "half a fi").unwrap();
+        assert!(find_orphans(&dir.0, None).is_empty());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_portable_copy_is_found_after_the_folder_moves() {
+        let (before, after) = (TempDir::new(), TempDir::new());
+        let mut work = project(90.0);
+        work.add_media(before.0.join("Projects").join("take.wav"), 1.0, 1, 48_000);
+        let mut slot = Slot::new(&before.0.join("Data"), Some(before.0.clone()));
+        slot.write(&work, Some(&before.0.join("Projects").join("a.wren"))).unwrap();
+        drop(slot);
+
+        fs::create_dir_all(after.0.join("Data")).unwrap();
+        for entry in fs::read_dir(before.0.join("Data")).unwrap() {
+            let from = entry.unwrap().path();
+            fs::copy(&from, after.0.join("Data").join(from.file_name().unwrap())).unwrap();
+        }
+        let found = find_orphans(&after.0.join("Data"), Some(&after.0));
+        assert_eq!(found[0].copy.project.media[0].path, after.0.join("Projects").join("take.wav"));
+        assert_eq!(found[0].copy.original, Some(after.0.join("Projects").join("a.wren")));
+    }
+}

@@ -8,6 +8,7 @@
 use ld_engine::PracticeSettings;
 use ld_engine::device::OutputChoice;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -27,6 +28,8 @@ pub struct Settings {
     pub practice: PracticeSettings,
     /// The project file last opened or saved, offered again at the next start.
     pub last_project: Option<PathBuf>,
+    /// Keyboard shortcuts that differ from the defaults, by action.
+    pub shortcuts: BTreeMap<String, Vec<String>>,
 }
 
 /// The files kept in the settings folder.
@@ -37,7 +40,7 @@ const FILES: [&str; 2] = ["settings.json", "vst3-plugins.json"];
 const PORTABLE_MARKER: &str = "portable.txt";
 
 /// The program's folder, if this is a portable copy.
-fn portable_root() -> Option<PathBuf> {
+pub(crate) fn portable_root() -> Option<PathBuf> {
     portable_folder(std::env::current_exe().ok()?.parent()?)
 }
 
@@ -47,12 +50,12 @@ fn portable_folder(program_dir: &Path) -> Option<PathBuf> {
 
 /// A portable copy writes down paths inside its own folder relative to it, so
 /// they still work when the folder moves or the drive gets another letter.
-fn path_to_keep(root: &Path, path: &Path) -> PathBuf {
+pub(crate) fn path_to_keep(root: &Path, path: &Path) -> PathBuf {
     path.strip_prefix(root).map_or_else(|_| path.to_path_buf(), Path::to_path_buf)
 }
 
 /// The other way round. Joining leaves a full path as it is.
-fn path_to_use(root: &Path, kept: &Path) -> PathBuf {
+pub(crate) fn path_to_use(root: &Path, kept: &Path) -> PathBuf {
     root.join(kept)
 }
 
@@ -84,6 +87,11 @@ fn adopt_old_settings(old: &Path, new: &Path) {
             let _ = std::fs::copy(&from, new.join(name));
         }
     }
+}
+
+/// Where recovery copies of unsaved work are kept.
+pub(crate) fn recovery_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("recovery"))
 }
 
 fn settings_file() -> Option<PathBuf> {

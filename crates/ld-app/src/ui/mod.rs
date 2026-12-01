@@ -2,6 +2,7 @@
 
 mod arrange;
 mod audio;
+mod autosave;
 mod dialogs;
 mod fx;
 #[cfg(test)]
@@ -12,14 +13,16 @@ mod metronome;
 mod practice;
 #[cfg(feature = "ui-test")]
 mod screenshot;
+mod shortcuts;
 pub mod theme;
 mod toolbar;
 mod tracks;
 
 use crate::loader::{Loader, Purpose, Request};
 use crate::session::Session;
-use crate::settings::{Settings, documents_dir};
-use audio::Audio;
+use crate::settings::{Settings, documents_dir, portable_root, recovery_dir};
+use audio::{Audio, Pulse};
+use shortcuts::{Action, Keymap};
 use eframe::egui::{self, Key, Modifiers};
 use ld_core::time::Grid;
 use ld_core::{ClipId, FxId, TrackId, persist};
@@ -33,6 +36,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Displayed meters fall at this rate.
 const METER_FALL_DB_PER_SECOND: f32 = 30.0;
 const STATUS_SECONDS: u64 = 8;
+const STALLED: &str =
+    "The audio driver stopped asking for audio, so nothing can play. To restart it, press Apply in Audio settings.";
 
 /// The peak-hold tick stays this long before it drifts down.
 const PEAK_HOLD_SECONDS: f32 = 1.2;
@@ -56,6 +61,8 @@ pub struct App {
     /// Plugins already reported as failing to load.
     plugin_failures_told: HashSet<FxId>,
     settings: Settings,
+    /// The shortcuts, as the settings have changed them.
+    keys: Keymap,
     loader: Loader,
     /// Bumped when the project is replaced, to drop stale loads.
     generation: u64,
@@ -63,6 +70,9 @@ pub struct App {
     /// Where the next file of a multi-file import goes.
     batch_ends: HashMap<u64, f64>,
     loading: HashSet<PathBuf>,
+    /// Newly imported files with more than two channels, and how many, still to
+    /// be asked about.
+    many_channels: Vec<(PathBuf, u16)>,
     /// Files that could not be loaded, with the reason.
     failed: HashMap<PathBuf, String>,
 
@@ -90,6 +100,8 @@ pub struct App {
     recording_from: Option<f64>,
     levels: HashMap<Option<TrackId>, Level>,
     status: Option<(String, Instant, bool)>,
+    /// `None` in tests that do not ask for it.
+    autosave: Option<autosave::Autosave>,
     allow_close: bool,
     window_title: String,
     #[cfg(feature = "ui-test")]
@@ -115,10 +127,12 @@ impl App {
         } else if let Some(note) = app.audio_note() {
             app.report_error(note);
         }
-        match open {
-            Some(path) => app.load_project(&path),
-            None => app.offer_last_project(),
+        app.autosave = recovery_dir().map(|folder| autosave::Autosave::new(folder, portable_root()));
+        let nothing_asked_for = open.is_none();
+        if let Some(path) = open {
+            app.load_project(&path);
         }
+        app.offer_recovery(nothing_asked_for);
         app
     }
 
@@ -152,6 +166,7 @@ impl App {
     fn with_audio(ctx: &egui::Context, settings: Settings, audio: Audio) -> Self {
         theme::apply(ctx);
         let context = ctx.clone();
+        let keys = Keymap::new(&settings.shortcuts);
         App {
             session: Session::new(),
             audio,
@@ -159,11 +174,13 @@ impl App {
             window_wanted: None,
             plugin_failures_told: HashSet::new(),
             settings,
+            keys,
             loader: Loader::new(move || context.request_repaint()),
             generation: 0,
             next_batch: 0,
             batch_ends: HashMap::new(),
             loading: HashSet::new(),
+            many_channels: Vec::new(),
             failed: HashMap::new(),
             view: arrange::View::default(),
             drag: None,
@@ -185,6 +202,7 @@ impl App {
             recording_from: None,
             levels: HashMap::new(),
             status: None,
+            autosave: None,
             allow_close: false,
             window_title: String::new(),
             #[cfg(feature = "ui-test")]
@@ -204,6 +222,10 @@ impl App {
 
     fn replace_session(&mut self, session: Session) {
         self.stop();
+        // The outgoing project is saved, or the user chose to drop its changes.
+        if let Some(autosave) = &mut self.autosave {
+            autosave.discard();
+        }
         // The new project numbers its effects from the start again.
         self.plugins.forget_all();
         self.window_wanted = None;
@@ -212,6 +234,7 @@ impl App {
         self.generation += 1;
         self.loading.clear();
         self.failed.clear();
+        self.many_channels.clear();
         self.batch_ends.clear();
         self.levels.clear();
         self.fx_window = None;
@@ -238,26 +261,28 @@ impl App {
 
     // ---- audio files ----------------------------------------------------
 
-    /// Requests every file the project uses that is not in memory yet. This
-    /// covers opening, undo, paste and a change of device sample rate.
+    /// Requests every file the project uses that is not in memory yet, or is
+    /// there with its channels mixed the other way. This covers opening, undo,
+    /// paste, a change of channel mix and a change of device sample rate.
     fn load_missing_media(&mut self) {
         let rate = self.audio.rate();
-        let wanted: Vec<PathBuf> = self
+        let wanted: Vec<(PathBuf, bool)> = self
             .session
             .project
             .media
             .iter()
-            .map(|m| &m.path)
-            .filter(|p| {
-                self.audio.library.get(p).is_none() && !self.loading.contains(*p) && !self.failed.contains_key(*p)
+            .filter(|m| {
+                let ready = self.audio.library.get(&m.path).is_some_and(|l| l.mix_down == m.mix_down);
+                !ready && !self.loading.contains(&m.path) && !self.failed.contains_key(&m.path)
             })
-            .cloned()
+            .map(|m| (m.path.clone(), m.mix_down))
             .collect();
-        for path in wanted {
+        for (path, mix_down) in wanted {
             self.loading.insert(path.clone());
             self.loader.request(Request {
                 path,
                 sample_rate: rate,
+                mix_down,
                 generation: self.generation,
                 purpose: Purpose::Project,
             });
@@ -272,9 +297,12 @@ impl App {
         for path in paths {
             let path = std::path::absolute(&path).unwrap_or(path);
             self.failed.remove(&path);
+            // A file the project already has is read the way it is set to be.
+            let mix_down = self.session.project.media.iter().any(|m| m.path == path && m.mix_down);
             self.loader.request(Request {
                 path,
                 sample_rate: self.audio.rate(),
+                mix_down,
                 generation: self.generation,
                 purpose: Purpose::Import { batch, track, position },
             });
@@ -303,6 +331,7 @@ impl App {
             }
             let (duration, channels, source_rate) = (media.source_duration, media.source_channels, media.source_rate);
             let path = request.path;
+            let file_channels = media.file_channels;
             self.audio.insert(path.clone(), media);
             match request.purpose {
                 Purpose::Project => {}
@@ -311,6 +340,10 @@ impl App {
                         Some(_) => self.batch_ends.get(&batch).copied().unwrap_or(position),
                         None => position,
                     };
+                    let new_file = !self.session.project.media.iter().any(|m| m.path == path);
+                    if new_file && file_channels > 2 {
+                        self.many_channels.push((path.clone(), file_channels));
+                    }
                     self.session
                         .place_audio(path, duration, channels, source_rate, track, position, "Import audio");
                     self.batch_ends.insert(batch, position + duration);
@@ -332,7 +365,34 @@ impl App {
         }
     }
 
+    /// Whether sound cannot start because the driver has gone quiet. Says so.
+    fn refuse_while_stalled(&mut self) -> bool {
+        let stalled = self.audio.stalled();
+        if stalled {
+            self.report_error(STALLED);
+        }
+        stalled
+    }
+
+    fn watch_audio(&mut self) {
+        match self.audio.watch(Instant::now()) {
+            Some(Pulse::Stopped) => {
+                // Keeps any take, and shows that nothing is playing.
+                self.stop();
+                if let Some(controller) = &mut self.audio.controller {
+                    controller.practice_stop();
+                }
+                self.report_error(STALLED);
+            }
+            Some(Pulse::Resumed) => self.info("The audio device is running again."),
+            None => {}
+        }
+    }
+
     fn play(&mut self) {
+        if self.refuse_while_stalled() {
+            return;
+        }
         let Some(controller) = &mut self.audio.controller else {
             self.report_error("No audio device. Choose one in Options > Audio settings.");
             return;
@@ -395,6 +455,9 @@ impl App {
     }
 
     fn start_recording(&mut self) {
+        if self.refuse_while_stalled() {
+            return;
+        }
         let armed: Vec<_> = self
             .session
             .project
@@ -457,6 +520,7 @@ impl App {
                     self.loader.request(Request {
                         path: take.path.clone(),
                         sample_rate: self.audio.rate(),
+                        mix_down: false,
                         generation: self.generation,
                         purpose: Purpose::Take { track: take.track, start: result.start },
                     });
@@ -517,6 +581,9 @@ impl App {
 
     /// Adds a plugin to a chain and asks for its window.
     fn add_plugin(&mut self, track: Option<TrackId>, kind: &str, name: &str) {
+        // Loading a plugin can crash. The copy is taken before it is added, so
+        // that restoring it cannot load the plugin that failed.
+        self.autosave_now();
         self.fx_selected = self.session.add_plugin(track, kind, name);
         self.window_wanted = self.fx_selected;
     }
@@ -543,6 +610,7 @@ impl App {
             PluginStatus::Waiting if self.audio.controller.is_some() => return,
             PluginStatus::Waiting => self.report_error("Plugins load when an audio device is open."),
             PluginStatus::Running { has_window: true, .. } => {
+                self.autosave_now();
                 if let Err(e) = self.plugins.open_window(id) {
                     self.report_error(format!("Could not open the plugin window: {e}"));
                 }
@@ -662,108 +730,20 @@ impl App {
         }
     }
 
-    /// Keyboard shortcuts follow REAPER's defaults where it has one.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
-        let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        let ctrl = Modifiers::COMMAND;
-        let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let none = Modifiers::NONE;
-
-        // Longer combinations come first: consuming ignores extra Shift and Alt.
-        if pressed(ctrl | Modifiers::ALT, Key::R) {
-            self.open_render_dialog();
-        }
-        if pressed(ctrl_shift, Key::Z) || pressed(ctrl, Key::Y) {
-            self.redo();
-        }
-        if pressed(ctrl, Key::Z) {
-            self.undo();
-        }
-        if pressed(ctrl_shift, Key::S) {
-            self.save_as();
-        }
-        if pressed(ctrl, Key::S) {
-            self.save();
-        }
-        if pressed(ctrl, Key::N) {
-            self.ask_then(dialogs::Pending::New, ctx);
-        }
-        if pressed(ctrl, Key::O) {
-            self.ask_then(dialogs::Pending::Open(None), ctx);
-        }
-        if pressed(ctrl, Key::R) {
-            self.toggle_record();
-        }
-        if pressed(ctrl, Key::T) {
-            self.session.add_track();
-        }
-        if pressed(ctrl, Key::M) {
-            self.show_mixer = !self.show_mixer;
-        }
-        if pressed(ctrl, Key::D) {
-            self.session.duplicate_selection();
-        }
-        if pressed(ctrl, Key::P) {
-            let next = match self.screen {
-                practice::Screen::Arrange => practice::Screen::Practice,
-                practice::Screen::Practice => practice::Screen::Arrange,
-            };
-            self.switch_screen(next, ctx, false);
+        let practising = self.screen == practice::Screen::Practice;
+        for action in self.keys.take_pressed(ctx, practising) {
+            self.do_shortcut(action, ctx);
         }
         if self.screen == practice::Screen::Practice {
-            // The arrange keys do nothing here; Space runs the click instead.
-            practice::shortcuts(self, ctx);
             return;
         }
-        if pressed(ctrl, Key::A) {
-            self.session.select_all();
-        }
-        if pressed(none, Key::Insert) || pressed(ctrl, Key::I) {
-            self.pick_and_import();
-        }
-        if pressed(none, Key::Space) {
-            self.toggle_play();
-        }
-        if pressed(none, Key::Enter) {
-            self.pause();
-        }
-        if pressed(none, Key::R) {
-            self.toggle_loop();
-        }
-        if pressed(none, Key::S) {
-            if self.recording_from.is_none() && self.session.split_at_cursor() == 0 {
-                self.info("Put the cursor inside a clip on the selected track to split it.");
-            }
-        }
-        if pressed(none, Key::M) {
-            let cursor = self.session.cursor;
-            self.session.cursor = self.position();
-            self.session.add_marker();
-            self.session.cursor = cursor;
-        }
-        if pressed(none, Key::Delete) || pressed(none, Key::Backspace) {
-            self.session.delete_selection();
-        }
-        if pressed(none, Key::Home) || pressed(none, Key::W) {
-            self.seek(0.0);
-            self.view.scroll = 0.0;
-        }
-        if pressed(none, Key::End) {
-            self.seek(self.session.project.content_end());
-        }
-        if pressed(none, Key::Plus) || pressed(none, Key::Equals) {
-            self.view.zoom_about_center(1.25);
-        }
-        if pressed(none, Key::Minus) {
-            self.view.zoom_about_center(0.8);
-        }
-        if pressed(none, Key::F2) {
-            self.properties = self.session.selection.iter().next().copied();
-        }
-        if pressed(none, Key::Escape) {
+
+        // The rest cannot be changed.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.session.project.loop_region.is_some() {
                 self.session.begin("Clear loop");
                 self.session.project.loop_region = None;
@@ -772,7 +752,6 @@ impl App {
                 self.session.selection.clear();
             }
         }
-
         // The platform layer turns Ctrl+C, X and V into these events.
         let events = ctx.input(|i| i.events.clone());
         for event in events {
@@ -784,6 +763,63 @@ impl App {
                 }
                 egui::Event::Paste(_) => self.session.paste(),
                 _ => {}
+            }
+        }
+    }
+
+    fn do_shortcut(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::NewProject => self.ask_then(dialogs::Pending::New, ctx),
+            Action::Open => self.ask_then(dialogs::Pending::Open(None), ctx),
+            Action::Save => {
+                self.save();
+            }
+            Action::SaveAs => {
+                self.save_as();
+            }
+            Action::Render => self.open_render_dialog(),
+            Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
+            Action::Record => self.toggle_record(),
+            Action::NewTrack => {
+                self.session.add_track();
+            }
+            Action::Duplicate => self.session.duplicate_selection(),
+            Action::Mixer => self.show_mixer = !self.show_mixer,
+            Action::SwitchScreen => {
+                let next = match self.screen {
+                    practice::Screen::Arrange => practice::Screen::Practice,
+                    practice::Screen::Practice => practice::Screen::Arrange,
+                };
+                self.switch_screen(next, ctx, false);
+            }
+            Action::PlayStop => self.toggle_play(),
+            Action::Pause => self.pause(),
+            Action::Loop => self.toggle_loop(),
+            Action::GoToStart => {
+                self.seek(0.0);
+                self.view.scroll = 0.0;
+            }
+            Action::GoToEnd => self.seek(self.session.project.content_end()),
+            Action::Split => {
+                if self.recording_from.is_none() && self.session.split_at_cursor() == 0 {
+                    self.info("Put the cursor inside a clip on the selected track to split it.");
+                }
+            }
+            Action::Delete => self.session.delete_selection(),
+            Action::SelectAll => self.session.select_all(),
+            Action::Marker => {
+                let cursor = self.session.cursor;
+                self.session.cursor = self.position();
+                self.session.add_marker();
+                self.session.cursor = cursor;
+            }
+            Action::Import => self.pick_and_import(),
+            Action::Properties => self.properties = self.session.selection.iter().next().copied(),
+            Action::ZoomIn => self.view.zoom_about_center(1.25),
+            Action::ZoomOut => self.view.zoom_about_center(0.8),
+            Action::Click | Action::TempoUp | Action::TempoDown | Action::Tap => {
+                practice::shortcut(self, action, ctx);
             }
         }
     }
@@ -841,6 +877,7 @@ impl App {
             ));
         }
 
+        self.watch_audio();
         self.receive_loaded();
         self.load_missing_media();
         self.handle_dropped_files(&ctx);
@@ -863,6 +900,7 @@ impl App {
             }
             practice::Screen::Practice => practice::show(self, ui),
         }
+        self.ask_about_channels();
         fx::show(self, &ctx);
         dialogs::properties(self, &ctx);
         dialogs::show(self, &ctx);
@@ -875,6 +913,7 @@ impl App {
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
         if !busy {
             self.session.checkpoint();
+            self.autosave_if_due();
             // Practice settings are written once a change is finished. Tests
             // leave the real settings file alone.
             if self.practice.unsaved() && cfg!(not(test)) {
@@ -901,6 +940,10 @@ impl App {
         }
         if self.status.as_ref().is_some_and(|s| s.1.elapsed() > Duration::from_secs(STATUS_SECONDS)) {
             self.status = None;
+        }
+        // This one stays for as long as it is true.
+        if self.status.is_none() && self.audio.stalled() {
+            self.report_error(STALLED);
         }
 
         let meters_moving = self.levels.values().any(|l| l.peak != [0.0; 2] || l.hold != [0.0; 2]);
@@ -936,6 +979,13 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Finishes any recording so its file is complete.
         self.stop();
+        // A window that closed without asking about unsaved work leaves the
+        // recovery copy behind.
+        if self.allow_close || !self.session.is_dirty() {
+            if let Some(autosave) = &mut self.autosave {
+                autosave.discard();
+            }
+        }
         // The engine lets go of the plugins first, so that they are destroyed
         // here on the main thread and their libraries closed down properly.
         self.audio.io = None;

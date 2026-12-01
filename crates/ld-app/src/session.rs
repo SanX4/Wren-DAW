@@ -25,6 +25,8 @@ pub struct Session {
     baseline: Project,
     /// The project as last saved or loaded.
     saved: Project,
+    /// Restored from a recovery copy, so no file is known to hold this work.
+    restored: bool,
     /// Name for the next undo step.
     label: Option<&'static str>,
     pub selection: BTreeSet<ClipId>,
@@ -75,11 +77,20 @@ impl Session {
         }
     }
 
+    /// Work brought back from a recovery copy. It counts as unsaved until it
+    /// is saved; `path` is where it was being kept.
+    pub fn restored(project: Project, path: Option<PathBuf>) -> Self {
+        let mut session = Session::open(project, path);
+        session.restored = true;
+        session
+    }
+
     pub fn is_dirty(&self) -> bool {
-        !without_arming(self.project.clone()).same_content(&self.saved)
+        self.restored || !without_arming(self.project.clone()).same_content(&self.saved)
     }
 
     pub fn mark_saved(&mut self, path: PathBuf) {
+        self.restored = false;
         self.saved = without_arming(self.project.clone());
         self.path = Some(path);
     }
@@ -163,6 +174,17 @@ impl Session {
         self.selection.retain(|id| project.clip(*id).is_some());
         if self.selected_track.is_some_and(|t| project.track(t).is_none()) {
             self.selected_track = project.tracks.first().map(|t| t.id);
+        }
+    }
+
+    /// Chooses, for files with more than two channels, between mixing them all
+    /// to stereo and playing the first two. One undo step.
+    pub fn set_mix_down(&mut self, files: &[PathBuf], mix_down: bool) {
+        self.begin("Change channel mix");
+        for media in &mut self.project.media {
+            if files.contains(&media.path) {
+                media.mix_down = mix_down;
+            }
         }
     }
 
@@ -296,7 +318,12 @@ impl Session {
             }
             let track = self.project.tracks[top + item.track_offset].id;
             let m = &item.media;
+            let new_file = !self.project.media.iter().any(|x| x.path == m.path);
             let media = self.project.add_media(m.path.clone(), m.duration, m.channels, m.sample_rate);
+            // A file the project already has keeps its own setting.
+            if let Some(added) = self.project.media.iter_mut().find(|x| new_file && x.id == media) {
+                added.mix_down = m.mix_down;
+            }
             let mut clip = item.clip.clone();
             clip.source = ClipSource::Audio { media };
             let start = self.cursor + item.time_offset;

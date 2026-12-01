@@ -2,13 +2,18 @@
 //! output.
 
 mod decode;
+mod downmix;
+mod export;
 mod peaks;
 mod resample;
 mod wav;
+#[cfg(windows)]
+mod windows_encoder;
 
-pub use decode::decode_file;
+pub use decode::{Decoded, decode_channels, decode_file};
 pub use peaks::Peaks;
 pub use resample::resample;
+pub use export::{ExportFormat, FLAC_MAX_RATE, FileType, MP3_BIT_RATES, MP3_RATES, write_audio};
 pub use wav::{WavFormat, write_wav};
 
 use std::fmt;

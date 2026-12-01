@@ -1,6 +1,6 @@
 //! Decoded audio held in memory at the engine's sample rate.
 
-use ld_media::{AudioData, MediaError, Peaks, decode_file, resample};
+use ld_media::{AudioData, MediaError, Peaks, decode_channels, resample};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,8 +11,13 @@ pub struct LoadedMedia {
     pub peaks: Peaks,
     /// Properties of the file itself.
     pub source_rate: u32,
+    /// Channels kept from the file: one or two.
     pub source_channels: u16,
     pub source_duration: f64,
+    /// Channels in the file itself.
+    pub file_channels: u16,
+    /// Whether all of more than two channels were mixed into these.
+    pub mix_down: bool,
 }
 
 impl LoadedMedia {
@@ -22,13 +27,17 @@ impl LoadedMedia {
         let source_duration = source.duration();
         let audio = if source_rate == engine_rate { source } else { resample(&source, engine_rate) };
         let peaks = Peaks::new(&audio);
-        Self { audio, peaks, source_rate, source_channels, source_duration }
+        let (file_channels, mix_down) = (source_channels, false);
+        Self { audio, peaks, source_rate, source_channels, source_duration, file_channels, mix_down }
     }
 
     /// Decodes, converts and analyses a file. Slow for long files, so call it
     /// off the UI thread.
-    pub fn load(path: &Path, engine_rate: u32) -> Result<Self, MediaError> {
-        Ok(Self::new(decode_file(path)?, engine_rate))
+    /// `mix_down` mixes all the channels of a file that has more than two,
+    /// instead of keeping the first two.
+    pub fn load(path: &Path, engine_rate: u32, mix_down: bool) -> Result<Self, MediaError> {
+        let decoded = decode_channels(path, mix_down)?;
+        Ok(Self { file_channels: decoded.file_channels, mix_down, ..Self::new(decoded.audio, engine_rate) })
     }
 }
 

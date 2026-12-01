@@ -30,15 +30,29 @@ impl WavFormat {
 }
 
 /// Small deterministic generator for dither noise.
-struct Dither(u32);
+pub(crate) struct Dither(u32);
 
 impl Dither {
+    pub(crate) fn new() -> Self {
+        Dither(0x2545_f491)
+    }
+
     fn uniform(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
         (self.0 as f64 / u32::MAX as f64) as f32 - 0.5
     }
+}
+
+/// A sample as a 16 or 24-bit integer, clipped at full scale. 16-bit is
+/// dithered.
+pub(crate) fn to_integer(sample: f32, bits: u16, dither: &mut Dither) -> i32 {
+    let full = (1_u32 << (bits - 1)) as f32;
+    // Triangular dither, one step peak to peak on each side. True silence is
+    // left silent.
+    let noise = if bits > 16 || sample == 0.0 { 0.0 } else { dither.uniform() + dither.uniform() };
+    (sample * full + noise).round().clamp(-full, full - 1.0) as i32
 }
 
 /// Writes a WAV file, replacing `path` only once the new file is complete.
@@ -59,23 +73,14 @@ fn write_to(path: &Path, audio: &AudioData, format: WavFormat) -> Result<(), Med
     let failed = |e: hound::Error| MediaError::Write(e.to_string());
     let spec = format.spec(audio.channel_count() as u16, audio.sample_rate());
     let mut writer = hound::WavWriter::create(path, spec).map_err(failed)?;
-    let mut dither = Dither(0x2545_f491);
+    let mut dither = Dither::new();
     for frame in 0..audio.frames() {
         for channel in 0..audio.channel_count() {
             let sample = audio.channel(channel)[frame];
             match format {
                 WavFormat::Float32 => writer.write_sample(sample),
-                WavFormat::Pcm24 => {
-                    let scaled = (sample * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0);
-                    writer.write_sample(scaled as i32)
-                }
-                WavFormat::Pcm16 => {
-                    // Triangular dither, one step peak to peak on each side.
-                    // True silence is left silent.
-                    let noise = if sample == 0.0 { 0.0 } else { dither.uniform() + dither.uniform() };
-                    let scaled = (sample * 32_768.0 + noise).round().clamp(-32_768.0, 32_767.0);
-                    writer.write_sample(scaled as i16)
-                }
+                WavFormat::Pcm24 => writer.write_sample(to_integer(sample, 24, &mut dither)),
+                WavFormat::Pcm16 => writer.write_sample(to_integer(sample, 16, &mut dither) as i16),
             }
             .map_err(failed)?;
         }
