@@ -6,6 +6,10 @@
 //! once and calls their callbacks in the order the streams were made, so here
 //! output is closed and made again after input: each buffer of input then
 //! reaches the mix in the same cycle, not one buffer later.
+//!
+//! An ASIO driver also has settings of its own, in a control panel it draws
+//! itself. Changing them there can make the driver ask to be started again,
+//! which [`AudioIo::restart_requested`] passes on.
 
 use crate::controller::{Controller, engine};
 use crate::processor::{MAX_BLOCK, MAX_INPUT_CHANNELS, MonitorFeed, Processor};
@@ -34,6 +38,8 @@ pub enum DeviceError {
     NoAsioSupport,
     NoAsioDriverChosen,
     AsioDriverNotOpened(String),
+    NoControlPanel,
+    ControlPanelFailed(i32),
     NoInput,
     AlreadyRecording,
     NotRecording,
@@ -55,6 +61,10 @@ impl fmt::Display for DeviceError {
                 "the ASIO driver \"{name}\" could not be opened. Check that its audio \
                  interface is connected and that no other program is using it"
             ),
+            DeviceError::NoControlPanel => write!(f, "this ASIO driver has no control panel"),
+            DeviceError::ControlPanelFailed(code) => {
+                write!(f, "the driver could not open its control panel (ASIO error {code})")
+            }
             DeviceError::NoInput => write!(f, "no audio input is open"),
             DeviceError::AlreadyRecording => write!(f, "already recording"),
             DeviceError::NotRecording => write!(f, "not recording"),
@@ -140,6 +150,37 @@ fn asio_rate(current: u32, supports: impl Fn(u32) -> bool) -> u32 {
     PREFERRED_ASIO_RATES.into_iter().find(|&rate| supports(rate)).unwrap_or(fallback)
 }
 
+/// What an ASIO driver's answer to being asked for its panel means.
+#[cfg(any(test, all(windows, feature = "asio")))]
+fn control_panel_result(code: i32) -> Result<(), DeviceError> {
+    // ASIO's `ASE_OK`, `ASE_SUCCESS` and `ASE_NotPresent`.
+    match code {
+        0 | 0x3f48_47a0 => Ok(()),
+        -1000 => Err(DeviceError::NoControlPanel),
+        other => Err(DeviceError::ControlPanelFailed(other)),
+    }
+}
+
+/// Asks the loaded ASIO driver to show its control panel.
+#[cfg(all(windows, feature = "asio"))]
+fn show_control_panel() -> Result<(), DeviceError> {
+    // `asio-sys` builds and links the SDK but has no binding for this one
+    // function, so it is declared here under the name the MSVC compiler gives
+    // it. A wrong name would stop the build at the link step.
+    unsafe extern "C" {
+        #[link_name = "\u{1}?ASIOControlPanel@@YAJXZ"]
+        fn asio_control_panel() -> std::ffi::c_long;
+    }
+    // SAFETY: the function takes nothing, and the SDK answers "not present" if
+    // no driver is loaded.
+    control_panel_result(unsafe { asio_control_panel() })
+}
+
+#[cfg(not(all(windows, feature = "asio")))]
+fn show_control_panel() -> Result<(), DeviceError> {
+    Err(DeviceError::NoAsioSupport)
+}
+
 /// The named Windows device, or the system default if it is absent or unnamed.
 fn pick_device(wanted: Option<&str>, output: bool) -> Result<cpal::Device, DeviceError> {
     let host = cpal::default_host();
@@ -171,6 +212,8 @@ pub enum OutputChoice<'a> {
 #[derive(Default)]
 struct Status {
     failed: AtomicBool,
+    /// The failure is one that starting the device again should clear.
+    restart: AtomicBool,
     message: Mutex<Option<String>>,
 }
 
@@ -182,6 +225,9 @@ impl Status {
             ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
         );
         if fatal {
+            if error.kind() == ErrorKind::StreamInvalidated {
+                self.restart.store(true, Ordering::Release);
+            }
             self.fail(error.to_string());
         }
     }
@@ -419,6 +465,25 @@ impl AudioIo {
         self.asio
     }
 
+    /// Shows the control panel of the running ASIO driver. The driver draws
+    /// the window; some return at once and some only when it is closed. Call
+    /// this on the thread that opened the device, as the driver was loaded
+    /// there.
+    pub fn open_control_panel(&self) -> Result<(), DeviceError> {
+        // Without a stream the driver is not loaded.
+        if !self.asio || (self.output.is_none() && self.input.is_none()) {
+            return Err(DeviceError::Unresponsive);
+        }
+        show_control_panel()
+    }
+
+    /// Whether the ASIO driver has asked to be started again, as it may after
+    /// its settings are changed. [`failure`](Self::failure) is set as well,
+    /// because the streams are no longer valid.
+    pub fn restart_requested(&self) -> bool {
+        self.asio && self.status.restart.load(Ordering::Acquire)
+    }
+
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }
@@ -613,7 +678,27 @@ impl AudioIo {
 
 #[cfg(test)]
 mod tests {
-    use super::asio_rate;
+    use super::*;
+
+    #[test]
+    fn only_a_driver_that_wants_a_restart_is_marked_for_one() {
+        let status = Status::default();
+        let marks = || (status.failed.load(Acquire), status.restart.load(Acquire));
+        status.report(cpal::Error::new(ErrorKind::Xrun));
+        assert_eq!(marks(), (false, false));
+        status.report(cpal::Error::new(ErrorKind::DeviceNotAvailable));
+        assert_eq!(marks(), (true, false));
+        status.report(cpal::Error::new(ErrorKind::StreamInvalidated));
+        assert_eq!(marks(), (true, true));
+    }
+
+    #[test]
+    fn control_panel_results_are_told_apart() {
+        assert!(control_panel_result(0).is_ok());
+        assert!(control_panel_result(0x3f48_47a0).is_ok());
+        assert!(matches!(control_panel_result(-1000), Err(DeviceError::NoControlPanel)));
+        assert!(matches!(control_panel_result(-999), Err(DeviceError::ControlPanelFailed(-999))));
+    }
 
     #[test]
     fn an_asio_driver_keeps_its_rate_unless_it_is_too_low() {

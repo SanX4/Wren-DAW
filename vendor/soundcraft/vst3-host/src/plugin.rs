@@ -456,18 +456,49 @@ impl Plugin for Vst3Plugin {
     }
 
     fn state_reader(&mut self) -> Option<Box<dyn soundcraft_dsp::PluginStateReader>> {
-        let (link, ids, unsynced) = (self.inst.state_link(), self.ids.clone(), Arc::clone(&self.unsynced));
-        Some(Box::new(move || {
-            // A parameter only the controller stores (no processor state) would otherwise be
-            // saved with the controller's stale value.
-            for (&id, u) in ids.iter().zip(unsynced.iter()) {
-                let bits = u.swap(SYNCED, Ordering::Relaxed);
-                if bits != SYNCED {
-                    link.sync_param(id, f64::from_bits(bits));
-                }
-            }
-            link.save_state()
+        Some(Box::new(StateHandle {
+            link: self.inst.state_link(),
+            host: self.inst.host_ref(),
+            ids: self.ids.clone(),
+            unsynced: Arc::clone(&self.unsynced),
         }))
+    }
+}
+
+/// Reads and restores a plugin's state on the main thread. (A closure in SoundCraft, which could
+/// only read.)
+struct StateHandle {
+    link: Arc<EditorLink>,
+    host: ComWrapper<HostContext>,
+    ids: Vec<u32>,
+    unsynced: Arc<[AtomicU64]>,
+}
+
+impl soundcraft_dsp::PluginStateReader for StateHandle {
+    fn save_state(&mut self) -> Option<Vec<u8>> {
+        // A parameter only the controller stores (no processor state) would otherwise be
+        // saved with the controller's stale value.
+        for (&id, u) in self.ids.iter().zip(self.unsynced.iter()) {
+            let bits = u.swap(SYNCED, Ordering::Relaxed);
+            if bits != SYNCED {
+                self.link.sync_param(id, f64::from_bits(bits));
+            }
+        }
+        self.link.save_state()
+    }
+
+    fn restore_state(&mut self, data: &[u8]) -> bool {
+        let ok = self.link.load_state(data);
+        if ok {
+            // Values set before this must not reach the controller afterwards, and what the
+            // plugin reports while taking the state in is not an edit by the user.
+            for u in self.unsynced.iter() {
+                u.store(SYNCED, Ordering::Relaxed);
+            }
+            let _ = self.host.take_edits();
+            self.host.restart_requested.store(false, Ordering::Relaxed);
+        }
+        ok
     }
 }
 
@@ -515,7 +546,16 @@ impl PluginEditor for Vst3Editor {
     fn open(&mut self) -> Result<(), String> {
         // Edits reported before the editor opened (e.g. during setup) are stale.
         let _ = self.host.take_edits();
-        self.link.open(self.info.name)
+        self.link.open(self.info.name)?;
+        // As are announcements made while it was being shown.
+        self.host.restart_requested.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The plugin announced (`restartComponent`) that something changed, as after loading a
+    /// preset. (Added by Wren.)
+    fn state_changed(&mut self) -> bool {
+        self.host.restart_requested.swap(false, Ordering::Relaxed)
     }
 
     fn close(&mut self) {

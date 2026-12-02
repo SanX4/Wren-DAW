@@ -1,4 +1,4 @@
-use super::instance::Instance;
+use super::instance::{Instance, load_into};
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::run_loop;
 use super::{
@@ -252,6 +252,15 @@ impl EditorLink {
         out.extend_from_slice(&u32::try_from(ctrl.len()).ok()?.to_le_bytes());
         out.extend_from_slice(&ctrl);
         Some(out)
+    }
+
+    /// Restores a [`EditorLink::save_state`] blob while the instance may be processing, as
+    /// VST3 allows from the UI thread. `false` as [`Instance::load_state`], and once the instance
+    /// is gone. (Added by Wren.)
+    pub fn load_state(&self, data: &[u8]) -> bool {
+        let g = self.lock();
+        let Some(component) = g.component.as_ref() else { return false };
+        load_into(component, g.controller.as_ref(), data)
     }
 
     /// Closes the editor. Main thread only (no-op elsewhere).

@@ -53,6 +53,27 @@ impl Watchdog {
     }
 }
 
+/// How many times a driver may be restarted at its own request within
+/// [`RESTART_WINDOW`]. Changing a few settings in its control panel asks once
+/// for each; a driver that keeps asking would otherwise restart without end.
+const RESTARTS_ALLOWED: usize = 5;
+const RESTART_WINDOW: Duration = Duration::from_secs(20);
+
+#[derive(Default)]
+pub struct Restarts(Vec<Instant>);
+
+impl Restarts {
+    /// Whether to restart now. Counts it if so.
+    pub fn allow(&mut self, now: Instant) -> bool {
+        self.0.retain(|&then| now.duration_since(then) < RESTART_WINDOW);
+        let allowed = self.0.len() < RESTARTS_ALLOWED;
+        if allowed {
+            self.0.push(now);
+        }
+        allowed
+    }
+}
+
 pub struct Audio {
     pub io: Option<AudioIo>,
     pub controller: Option<Controller>,
@@ -175,6 +196,17 @@ mod tests {
         looks
             .filter_map(|i| watchdog.look(callbacks(i), start + Duration::from_millis(500) * i).map(|p| (i, p)))
             .collect()
+    }
+
+    #[test]
+    fn a_driver_that_keeps_asking_to_restart_is_given_up_on_for_a_while() {
+        let (mut restarts, start) = (Restarts::default(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!((0..5).all(|i| restarts.allow(at(i))));
+        assert!(!restarts.allow(at(5)));
+        assert!(!restarts.allow(at(19)));
+        assert!(restarts.allow(at(20)), "the first one is now long enough ago");
+        assert!(!restarts.allow(at(20)));
     }
 
     #[test]

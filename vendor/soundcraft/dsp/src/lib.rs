@@ -298,6 +298,12 @@ pub trait PluginEditor: Send {
 pub trait PluginStateReader: Send {
     /// What [`Plugin::save_state`] would return; `None` once the instance is gone.
     fn save_state(&mut self) -> Option<Vec<u8>>;
+    /// What [`Plugin::load_state`] would do, from the same thread, while the
+    /// instance keeps processing. `false` if unsupported or refused.
+    /// (Added by Wren.)
+    fn restore_state(&mut self, _data: &[u8]) -> bool {
+        false
+    }
 }
 
 impl<F: FnMut() -> Option<Vec<u8>> + Send> PluginStateReader for F {

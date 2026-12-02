@@ -21,7 +21,7 @@ mod tracks;
 use crate::loader::{Loader, Purpose, Request};
 use crate::session::Session;
 use crate::settings::{Settings, documents_dir, portable_root, recovery_dir};
-use audio::{Audio, Pulse};
+use audio::{Audio, Pulse, Restarts};
 use shortcuts::{Action, Keymap};
 use eframe::egui::{self, Key, Modifiers};
 use ld_core::time::Grid;
@@ -55,6 +55,8 @@ struct Level {
 pub struct App {
     session: Session,
     audio: Audio,
+    /// Restarts an ASIO driver has asked for lately.
+    restarts: Restarts,
     plugins: PluginHost,
     /// A plugin whose window should open once the engine has loaded it.
     window_wanted: Option<FxId>,
@@ -170,6 +172,7 @@ impl App {
         App {
             session: Session::new(),
             audio,
+            restarts: Restarts::default(),
             plugins: PluginHost::new(Default::default()),
             window_wanted: None,
             plugin_failures_told: HashSet::new(),
@@ -544,6 +547,23 @@ impl App {
     /// before anything that saves, compares or discards them.
     fn capture_plugins(&mut self) {
         self.plugins.capture(&mut self.session.project);
+        self.note_plugin_changes();
+    }
+
+    /// What the user changed in plugins belongs to the next undo step.
+    fn note_plugin_changes(&mut self) {
+        for change in self.plugins.take_user_changes() {
+            self.session.plugin_settings_changed(change.slot, change.before);
+        }
+    }
+
+    /// Gives running plugins the settings that undo or redo chose for them.
+    fn restore_plugins(&mut self) {
+        for id in self.session.take_restored_settings() {
+            if let Err(e) = self.plugins.restore(&self.session.project, id) {
+                self.report_error(e);
+            }
+        }
     }
 
     fn delete_track(&mut self, id: TrackId) {
@@ -650,6 +670,15 @@ impl App {
         }
         if let Some(controller) = &mut self.audio.controller {
             controller.seek(self.session.cursor);
+        }
+    }
+
+    /// Starts a driver again that has asked for it, as one does after its
+    /// settings are changed in its control panel.
+    fn restart_for_driver(&mut self) {
+        self.reopen_audio();
+        if self.audio.error.is_none() && self.audio_note().is_none() {
+            self.info("The ASIO driver asked to be restarted. Audio is running again.");
         }
     }
 
@@ -838,6 +867,7 @@ impl App {
                 Some(label) => self.info(format!("Undo: {label}")),
                 None => self.info("Nothing to undo"),
             }
+            self.restore_plugins();
         }
     }
 
@@ -848,6 +878,7 @@ impl App {
                 Some(label) => self.info(format!("Redo: {label}")),
                 None => self.info("Nothing to redo"),
             }
+            self.restore_plugins();
         }
     }
 
@@ -866,15 +897,20 @@ impl App {
         let elapsed = ctx.input(|i| i.stable_dt).min(0.25);
 
         if let Some(failure) = self.audio.io.as_ref().and_then(|io| io.failure()) {
-            // Finish the take before giving up on the device.
-            self.stop();
-            self.capture_plugins();
-            self.audio.io = None;
-            self.audio.controller = None;
-            self.audio.error = Some(failure.clone());
-            self.report_error(format!(
-                "The audio device stopped: {failure}. To restart it, press Apply in Audio settings."
-            ));
+            let asked = self.audio.io.as_ref().is_some_and(|io| io.restart_requested());
+            if asked && self.restarts.allow(Instant::now()) {
+                self.restart_for_driver();
+            } else {
+                // Finish the take before giving up on the device.
+                self.stop();
+                self.capture_plugins();
+                self.audio.io = None;
+                self.audio.controller = None;
+                self.audio.error = Some(failure.clone());
+                self.report_error(format!(
+                    "The audio device stopped: {failure}. To restart it, press Apply in Audio settings."
+                ));
+            }
         }
 
         self.watch_audio();
@@ -908,6 +944,7 @@ impl App {
         // Destroys finished instances, looks after plugin windows and stores
         // settings changed in them.
         let plugins = self.plugins.poll(&mut self.session.project);
+        self.note_plugin_changes();
 
         // A gesture ends when the pointer is up and no text is being typed.
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();

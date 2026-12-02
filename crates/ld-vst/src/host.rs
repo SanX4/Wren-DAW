@@ -20,6 +20,24 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// runs.
 const CHANGE_QUEUE: usize = 4096;
 
+/// Whether a mouse button that can turn a knob is down, anywhere. The plugin's
+/// window gets the mouse itself, so the editor cannot be asked.
+#[cfg(windows)]
+fn mouse_held() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    // The left and right buttons: either may be the main one.
+    // SAFETY: takes any number and only reads the state of the mouse.
+    [1, 2].into_iter().any(|key| unsafe { GetAsyncKeyState(key) } < 0)
+}
+
+#[cfg(not(windows))]
+fn mouse_held() -> bool {
+    false
+}
+
 /// What the host keeps of an instance whose sound is processed by the engine.
 struct Live {
     instance: u64,
@@ -38,6 +56,13 @@ struct Live {
     /// overwritten.
     seen: Option<Blob>,
     edited_at: Option<Instant>,
+    /// Whether the user has changed something since the settings were last
+    /// read, going by what the plugin has announced. A difference it does not
+    /// announce, such as which of its pages is showing, is not one to undo.
+    by_user: bool,
+    /// Set while a plugin settles after being given settings, when loaded or
+    /// by undo. Some finish taking them in only a moment later.
+    settling: Option<Instant>,
     window_open: bool,
     warning: Option<&'static str>,
 }
@@ -48,30 +73,55 @@ impl Live {
     fn forward(&mut self, setting: &str, value: f32) -> bool {
         let Some(index) = self.info.params.iter().position(|p| p.id == setting) else { return false };
         self.edited_at = Some(Instant::now());
+        self.by_user = true;
+        self.settling = None;
         self.changes.push(Change { index: index as u32, value }).is_ok()
     }
 
     /// Runs the window's housekeeping and passes on what was changed in it.
     fn pump_window(&mut self) {
         let Some(editor) = &mut self.editor else { return };
-        for (setting, value) in editor.idle() {
+        let edits = editor.idle();
+        // Announced without saying what, as after loading a preset. While the
+        // plugin is settling, this is about what it was given.
+        if editor.state_changed() && self.settling.is_none() {
+            self.by_user = true;
+            self.edited_at = Some(Instant::now());
+        }
+        for (setting, value) in edits {
             self.forward(&setting, value);
         }
     }
 
-    /// Stores the plugin's current settings in its slot, if they changed.
-    fn capture(&mut self, slot: &mut FxSlot) {
+    /// Stores the plugin's current settings in its slot, if they changed. If
+    /// they did and it was the user's doing, says what they were before.
+    fn capture(&mut self, slot: &mut FxSlot) -> Option<UserChange> {
         // A change made a moment ago may not have reached the plugin yet, so
         // after one that recent the settings are read again later.
         if self.edited_at.is_some_and(|t| t.elapsed() >= SETTLE) {
             self.edited_at = None;
         }
-        let Some(settings) = self.reader.as_mut().and_then(|r| r.save_state()) else { return };
-        let settings = Blob::new(settings);
-        if self.seen.as_ref() != Some(&settings) {
-            slot.state = Some(settings.clone());
+        let settings = Blob::new(self.reader.as_mut()?.save_state()?);
+        // What a plugin does while taking settings in is not a change: the
+        // project keeps what it has.
+        if let Some(given) = self.settling {
             self.seen = Some(settings);
+            if given.elapsed() >= SETTLE {
+                self.settling = None;
+            }
+            return None;
         }
+        let by_user = self.by_user;
+        // A change still on its way stays the user's until it has been read.
+        self.by_user = self.edited_at.is_some();
+        if self.seen.as_ref() == Some(&settings) {
+            return None;
+        }
+        slot.state = Some(settings.clone());
+        let before = self.seen.replace(settings);
+        // Settings that could not be restored are still in the project; it is
+        // they, not what the plugin started with, that undo should bring back.
+        by_user.then(|| UserChange { slot: slot.id, before: before.filter(|_| self.warning.is_none()) })
     }
 
     fn close_window(&mut self) {
@@ -92,6 +142,15 @@ struct Scan {
 enum ScanMessage {
     Loading(usize, usize, String),
     Done(Catalog),
+}
+
+/// A change the user made to a plugin's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserChange {
+    pub slot: FxId,
+    /// What the plugin had before. `None` if the project's own record of it is
+    /// the one to keep.
+    pub before: Option<Blob>,
 }
 
 /// How a plugin slot is doing.
@@ -126,6 +185,8 @@ pub struct PluginHost {
     graveyard: Graveyard,
     dead: Receiver<Box<dyn Plugin>>,
     revision: u64,
+    /// What the user has changed, until the editor asks.
+    user_changes: Vec<UserChange>,
 }
 
 impl PluginHost {
@@ -141,6 +202,7 @@ impl PluginHost {
             graveyard,
             dead,
             revision: 0,
+            user_changes: Vec::new(),
         }
     }
 
@@ -252,6 +314,14 @@ impl PluginHost {
             .as_ref()
             .filter(|s| !plugin.load_state(s.bytes()))
             .map(|_| "Its saved settings could not be restored, so it started with its defaults.");
+        // A new plugin is given its own first settings, which puts it where one
+        // from a saved project is. Without this, Archetype Nolly X does not
+        // keep settings that undo gives back to it.
+        if slot.state.is_none() && !offline {
+            if let Some(own) = plugin.save_state() {
+                plugin.load_state(&own);
+            }
+        }
         Ok((Box::new(plugin), warning))
     }
 
@@ -273,9 +343,38 @@ impl PluginHost {
     pub fn capture(&mut self, project: &mut Project) {
         for slot in project.fx_slots_mut() {
             if let Some(live) = self.live.get_mut(&slot.id).filter(|l| l.kind == slot.kind) {
-                live.capture(slot);
+                self.user_changes.extend(live.capture(slot));
             }
         }
+    }
+
+    /// What the user has changed since the last call, as found by
+    /// [`PluginHost::capture`], [`PluginHost::poll`] and
+    /// [`PluginHost::close_window`].
+    pub fn take_user_changes(&mut self) -> Vec<UserChange> {
+        std::mem::take(&mut self.user_changes)
+    }
+
+    /// Gives a running plugin the settings its slot has, as after undo. A
+    /// plugin that is not running takes them in when it is loaded.
+    pub fn restore(&mut self, project: &Project, id: FxId) -> Result<(), String> {
+        let Some(slot) = project.fx_slot(id) else { return Ok(()) };
+        let Some(live) = self.live.get_mut(&id).filter(|l| l.kind == slot.kind) else { return Ok(()) };
+        let (Some(settings), Some(reader)) = (&slot.state, &mut live.reader) else { return Ok(()) };
+        if live.seen.as_ref() == Some(settings) {
+            return Ok(());
+        }
+        if !reader.restore_state(settings.bytes()) {
+            let name = slot.name.as_deref().unwrap_or(&slot.kind);
+            return Err(format!("{name} would not take its earlier settings."));
+        }
+        // As the plugin now gives them, which need not be byte for byte what it
+        // was given. The project keeps the latter.
+        live.seen = reader.save_state().map(Blob::new);
+        live.edited_at = None;
+        live.by_user = false;
+        live.settling = Some(Instant::now());
+        Ok(())
     }
 
     // ---- per-frame work -------------------------------------------------
@@ -299,10 +398,6 @@ impl PluginHost {
 
         for slot in project.fx_slots_mut() {
             let Some(live) = self.live.get_mut(&slot.id) else { continue };
-            // A plugin that has just been added has nothing stored yet.
-            if slot.state.is_none() {
-                slot.state = live.seen.clone();
-            }
             if live.latency.load(Relaxed) != live.reported {
                 self.revision += 1;
                 live.reported = live.latency.load(Relaxed);
@@ -313,14 +408,21 @@ impl PluginHost {
                     // Closed by the user: not every change is announced, so
                     // the settings are read now whatever happened.
                     live.window_open = false;
-                    live.capture(slot);
+                    self.user_changes.extend(live.capture(slot));
                 }
             }
-            if live.edited_at.is_some_and(|t| t.elapsed() >= SETTLE) {
-                live.capture(slot);
+            // A knob still held is not finished with: one turn, one undo step.
+            let settled = |at: Option<Instant>| at.is_some_and(|t| t.elapsed() >= SETTLE);
+            let turned = settled(live.edited_at) && !(live.window_open && mouse_held());
+            if turned || settled(live.settling) {
+                self.user_changes.extend(live.capture(slot));
+            }
+            // A plugin that has just been added has nothing stored yet.
+            if slot.state.is_none() && live.settling.is_none() {
+                slot.state = live.seen.clone();
             }
             polled.window_open |= live.window_open;
-            polled.busy |= live.edited_at.is_some();
+            polled.busy |= live.edited_at.is_some() || live.settling.is_some();
         }
         polled
     }
@@ -360,7 +462,7 @@ impl PluginHost {
         }
         live.close_window();
         if let Some(slot) = project.fx_slot_mut(id).filter(|s| s.kind == live.kind) {
-            live.capture(slot);
+            self.user_changes.extend(live.capture(slot));
         }
     }
 
@@ -389,6 +491,8 @@ impl PluginHost {
         }
         self.live.clear();
         self.failed.clear();
+        // The next project numbers its slots alike.
+        self.user_changes.clear();
     }
 
     /// Ends plugin hosting. Call on the main thread once the engine has let go
@@ -457,6 +561,8 @@ impl EffectProvider for PluginHost {
                 reported,
                 seen,
                 edited_at: None,
+                by_user: false,
+                settling: Some(Instant::now()),
                 window_open: false,
                 warning,
             },

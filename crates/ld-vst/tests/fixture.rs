@@ -10,7 +10,7 @@ use ld_engine::render::{RenderError, RenderOptions, prepare};
 use ld_engine::{LiveOptions, LoadedMedia, MediaLibrary, engine};
 use ld_media::AudioData;
 use ld_vst::scan::{Catalog, PluginEntry, ScannedFile};
-use ld_vst::{PluginHost, PluginStatus};
+use ld_vst::{PluginHost, PluginStatus, UserChange};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -179,6 +179,8 @@ fn a_new_plugin_puts_its_settings_into_the_project() {
         "{:?}",
         host.status(slot)
     );
+    // Once the plugin has had a moment to settle.
+    wait_for_settings();
     host.poll(&mut song.project);
     let stored = song.project.fx_slot(song.plugin).unwrap().state.clone().expect("settings were stored");
     assert!(stored.bytes().starts_with(b"SCV3"));
@@ -342,6 +344,97 @@ fn a_bypassed_plugin_still_takes_in_changes() {
     // As when saving: the settings are read without waiting.
     host.capture(&mut song.project);
     assert_eq!(stored_value(&song.project.fx_slot(song.plugin).unwrap().state), 0.75);
+}
+
+/// The gain the live engine applies now, with the transport already running.
+fn gain_now(processor: &mut ld_engine::Processor, controller: &mut ld_engine::Controller) -> f32 {
+    controller.seek(0.0);
+    controller.play();
+    let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+    processor.process(&mut left, &mut right);
+    let source = source();
+    let at = (500..1_000).find(|&i| source[i].abs() > 0.05).unwrap();
+    left[at] / source[at]
+}
+
+fn wait_for_settings() {
+    std::thread::sleep(std::time::Duration::from_millis(600));
+}
+
+#[test]
+fn only_what_the_user_changed_is_reported_as_theirs() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(None);
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    wait_for_settings();
+    host.poll(&mut song.project);
+    host.capture(&mut song.project);
+    assert!(host.take_user_changes().is_empty(), "loading changes nothing");
+    let before = song.project.fx_slot(song.plugin).unwrap().state.clone();
+    assert!(before.is_some());
+
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+    // Read before the plugin has taken the change in, as a save might.
+    host.capture(&mut song.project);
+    gain_now(&mut processor, &mut controller);
+    wait_for_settings();
+    host.poll(&mut song.project);
+    assert_eq!(host.take_user_changes(), [UserChange { slot: song.plugin, before }]);
+    assert!(host.take_user_changes().is_empty());
+}
+
+/// What undo does: the project gets earlier settings and the running plugin is
+/// given them.
+#[test]
+fn a_running_plugin_takes_earlier_settings() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(Some(settings(0.25)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    wait_for_settings();
+    host.poll(&mut song.project);
+    let before = song.project.fx_slot(song.plugin).unwrap().state.clone();
+
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+    assert!((gain_now(&mut processor, &mut controller) - 1.5).abs() < 1.0e-6);
+    wait_for_settings();
+    host.poll(&mut song.project);
+    let after = song.project.fx_slot(song.plugin).unwrap().state.clone();
+    assert_eq!(stored_value(&after), 0.75);
+    host.take_user_changes();
+
+    for (settings, gain) in [(&before, 0.5), (&after, 1.5), (&before, 0.5)] {
+        song.project.fx_slot_mut(song.plugin).unwrap().state = settings.clone();
+        host.restore(&song.project, song.plugin).unwrap();
+        assert!((gain_now(&mut processor, &mut controller) - gain).abs() < 1.0e-6);
+        // Neither at once nor later does this count as a change.
+        host.capture(&mut song.project);
+        wait_for_settings();
+        host.poll(&mut song.project);
+        host.capture(&mut song.project);
+        assert_eq!(&song.project.fx_slot(song.plugin).unwrap().state, settings);
+        assert!(host.take_user_changes().is_empty());
+    }
+    // The same instance throughout: nothing was loaded again.
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(matches!(host.status(slot), PluginStatus::Running { warning: None, .. }));
+}
+
+#[test]
+fn settings_a_running_plugin_refuses_are_reported() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(Some(settings(0.25)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    host.poll(&mut song.project);
+    // The test plugin refuses a stored value outside 0 to 1.
+    song.project.fx_slot_mut(song.plugin).unwrap().state = Some(settings(7.0));
+    let error = host.restore(&song.project, song.plugin).unwrap_err();
+    assert!(error.contains("settings"), "{error}");
+    assert!((gain_now(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6, "it plays on as it was");
+    host.capture(&mut song.project);
+    assert_eq!(stored_value(&song.project.fx_slot(song.plugin).unwrap().state), 7.0);
 }
 
 #[test]

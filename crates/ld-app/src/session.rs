@@ -29,6 +29,11 @@ pub struct Session {
     restored: bool,
     /// Name for the next undo step.
     label: Option<&'static str>,
+    /// Effects whose plugin settings the user has changed since the last step,
+    /// with what each had before if that may not be what the project says.
+    knobs: Vec<(FxId, Option<Blob>)>,
+    /// Effects whose settings undo or redo has just turned back or forth.
+    restored_knobs: Vec<FxId>,
     pub selection: BTreeSet<ClipId>,
     pub selected_track: Option<TrackId>,
     /// The edit cursor, in seconds. Playback starts here.
@@ -36,10 +41,9 @@ pub struct Session {
     clipboard: Vec<ClipboardItem>,
 }
 
-/// What undo leaves alone. Arming and monitoring describe the studio, not the
-/// song. A plugin's settings are changed in its own window, where Wren
-/// cannot tell one change from the next, so they stay as they are: undoing an
-/// unrelated edit must not turn the plugin's knobs back.
+/// The project without what does not make an undo step by itself. Arming and
+/// monitoring describe the studio, not the song. A plugin's settings count only
+/// when the user changed them; see [`Session::plugin_settings_changed`].
 fn without_live_state(project: &Project) -> Project {
     let mut copy = project.clone();
     for track in &mut copy.tracks {
@@ -113,33 +117,65 @@ impl Session {
         self.label = Some(label);
     }
 
+    /// Says that the user has changed a plugin's settings, so that the next
+    /// step includes them. `before` is what the plugin had, where it may have
+    /// settled differently from what the project holds. Other differences in
+    /// settings, such as those a plugin makes by itself, are saved with the
+    /// project but never undone.
+    pub fn plugin_settings_changed(&mut self, slot: FxId, before: Option<Blob>) {
+        // Of several changes in one step, the first one's counts.
+        if !self.knobs.iter().any(|(id, _)| *id == slot) {
+            self.knobs.push((slot, before));
+        }
+    }
+
+    /// The effects whose settings the last undo or redo changed. The running
+    /// plugins have to be given them.
+    pub fn take_restored_settings(&mut self) -> Vec<FxId> {
+        std::mem::take(&mut self.restored_knobs)
+    }
+
     /// Turns everything changed since the last call into one undo step. The UI
     /// calls this whenever no gesture is in progress, so a whole drag becomes a
     /// single step without widgets having to say when it starts.
     pub fn checkpoint(&mut self) {
+        let changed = std::mem::take(&mut self.knobs);
         if self.project.same_content(&self.baseline) {
             return;
         }
-        let label = self.label.take().unwrap_or("Edit");
-        if !without_live_state(&self.project).same_content(&without_live_state(&self.baseline)) {
-            self.history.begin(label, &self.baseline);
+        let mut knobs = Vec::new();
+        for (id, before) in changed {
+            // A plugin that had given no settings yet has none to go back to.
+            let Some(slot) = self.baseline.fx_slot_mut(id).filter(|s| s.state.is_some()) else { continue };
+            if before.is_some() {
+                slot.state = before;
+            }
+            // And one whose knob was turned back has not changed.
+            let was = slot.state.clone();
+            if self.project.fx_slot(id).is_some_and(|s| s.state != was) {
+                knobs.push(id);
+            }
+        }
+        let label = self.label.take();
+        let edited = !without_live_state(&self.project).same_content(&without_live_state(&self.baseline));
+        if edited || !knobs.is_empty() {
+            self.history.begin(label.unwrap_or(if edited { "Edit" } else { "Plugin settings" }), &self.baseline);
+            self.history.changes_settings(&knobs);
             self.history.commit(&self.project);
         }
         self.baseline = self.project.clone();
     }
 
-    fn time_travel(&mut self, step: fn(&mut History, &mut Project) -> Option<String>) -> Option<String> {
+    fn time_travel(
+        &mut self,
+        step: fn(&mut History, &mut Project) -> Option<String>,
+        settings: fn(&History) -> &[FxId],
+    ) -> Option<String> {
         self.checkpoint();
         let live: Vec<_> = self.project.tracks.iter().map(|t| (t.id, t.armed, t.monitor)).collect();
-        let settings: Vec<(FxId, Option<Blob>)> =
-            self.project.fx_slots().map(|f| (f.id, f.state.clone())).collect();
+        let knobs = settings(&self.history).to_vec();
         let label = step(&mut self.history, &mut self.project)?;
-        // A slot that the step brings back keeps what it had when it went.
-        for slot in self.project.fx_slots_mut() {
-            if let Some((_, current)) = settings.iter().find(|(id, _)| *id == slot.id) {
-                slot.state = current.clone();
-            }
-        }
+        self.restored_knobs = knobs;
         for track in &mut self.project.tracks {
             let (armed, monitor) = live
                 .iter()
@@ -154,11 +190,11 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> Option<String> {
-        self.time_travel(History::undo)
+        self.time_travel(History::undo, History::undo_settings)
     }
 
     pub fn redo(&mut self) -> Option<String> {
-        self.time_travel(History::redo)
+        self.time_travel(History::redo, History::redo_settings)
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -532,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_settings_are_unsaved_changes_but_not_undo_steps() {
+    fn settings_a_plugin_changes_by_itself_are_unsaved_but_never_undone() {
         let (mut s, track, clip) = session_with_clip();
         let amp = s.add_plugin(Some(track), "vst3:amp", "Amp").unwrap();
         change_settings(&mut s, amp, b"clean");
@@ -552,6 +588,70 @@ mod tests {
         assert_eq!(settings(&s, amp), Some(&b"lead"[..]));
         assert_eq!(s.redo().as_deref(), Some("Move clip"));
         assert_eq!(settings(&s, amp), Some(&b"lead"[..]));
+    }
+
+    /// The same when the user did it in the plugin's window.
+    fn turn_knob(s: &mut Session, id: FxId, to: &[u8]) {
+        s.plugin_settings_changed(id, None);
+        change_settings(s, id, to);
+    }
+
+    #[test]
+    fn turning_a_plugin_knob_is_an_undo_step() {
+        let (mut s, track, clip) = session_with_clip();
+        let amp = s.add_plugin(Some(track), "vst3:amp", "Amp").unwrap();
+        // The first settings a plugin gives are not a change by anyone.
+        turn_knob(&mut s, amp, b"clean");
+        assert_eq!(s.undo_label(), Some("Add plugin"));
+
+        turn_knob(&mut s, amp, b"crunch");
+        assert_eq!(s.undo_label(), Some("Plugin settings"));
+        s.begin("Move clip");
+        s.project.move_clip(clip, track, 3.0);
+        s.checkpoint();
+        turn_knob(&mut s, amp, b"lead");
+
+        assert_eq!(s.undo().as_deref(), Some("Plugin settings"));
+        assert_eq!(s.take_restored_settings(), [amp]);
+        assert_eq!((settings(&s, amp), starts(&s, 0)), (Some(&b"crunch"[..]), vec![3.0]));
+        assert_eq!(s.undo().as_deref(), Some("Move clip"));
+        assert!(s.take_restored_settings().is_empty(), "the knobs stay where they are");
+        assert_eq!(s.undo().as_deref(), Some("Plugin settings"));
+        assert_eq!(settings(&s, amp), Some(&b"clean"[..]));
+        assert_eq!(s.take_restored_settings(), [amp]);
+
+        for expected in [&b"crunch"[..], b"crunch", b"lead"] {
+            s.redo();
+            assert_eq!(settings(&s, amp), Some(expected));
+        }
+        assert_eq!(s.redo(), None);
+    }
+
+    #[test]
+    fn undo_goes_back_to_what_the_plugin_really_had() {
+        let (mut s, track, _) = session_with_clip();
+        let amp = s.add_plugin(Some(track), "vst3:amp", "Amp").unwrap();
+        change_settings(&mut s, amp, b"as saved long ago");
+        // The plugin took those in and now words them differently.
+        s.plugin_settings_changed(amp, Some(Blob::new(&b"as loaded"[..])));
+        s.plugin_settings_changed(amp, Some(Blob::new(&b"half way"[..])));
+        change_settings(&mut s, amp, b"turned");
+        s.undo();
+        assert_eq!(settings(&s, amp), Some(&b"as loaded"[..]));
+    }
+
+    #[test]
+    fn a_knob_turned_after_undo_ends_what_could_be_redone() {
+        let (mut s, track, _) = session_with_clip();
+        let amp = s.add_plugin(Some(track), "vst3:amp", "Amp").unwrap();
+        change_settings(&mut s, amp, b"clean");
+        turn_knob(&mut s, amp, b"crunch");
+        s.undo();
+        // What the plugin changes by itself does not.
+        change_settings(&mut s, amp, b"clean, resaved");
+        assert_eq!(s.redo_label(), Some("Plugin settings"));
+        turn_knob(&mut s, amp, b"lead");
+        assert_eq!(s.redo_label(), None);
     }
 
     #[test]

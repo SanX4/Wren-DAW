@@ -5,6 +5,21 @@ All notable changes to Wren are listed here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, any
 release may change how things work.
 
+## [Unreleased]
+
+### Added
+
+- A button in Audio settings that opens the running ASIO driver's control panel.
+- Undo and redo for settings changed in a plugin's window. Undoing something
+  else leaves every plugin's settings as they are.
+
+### Changed
+
+- When an ASIO driver asks to be restarted, as it may after a change in its
+  control panel, Wren now restarts it instead of stopping the sound.
+- A newly added plugin is given its own first settings before it is used, so
+  that undo can return to them. Some plugins take several seconds longer to add.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added
@@ -51,6 +66,7 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/SanX4/Wren-DAW/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/SanX4/Wren-DAW/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/SanX4/Wren-DAW/releases/tag/v0.1.0

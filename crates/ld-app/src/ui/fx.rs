@@ -219,7 +219,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
         }
     }
     ui.add_space(8.0);
-    ui.label(RichText::new("Its settings are saved with the project. Undo does not change them.").color(theme::TEXT_DIM));
+    ui.label(RichText::new("Its settings are saved with the project, and Undo can take changes to them back.").color(theme::TEXT_DIM));
     if open {
         // Opened later in this frame, while this window is still the active one.
         app.window_wanted = Some(id);

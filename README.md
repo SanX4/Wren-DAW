@@ -55,8 +55,8 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. |
 | **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. |
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
-| **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export. Delay added by a plugin is compensated, so tracks stay in time. |
-| **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings. Wren says so if the driver stops asking for audio. |
+| **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. |
+| **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
 | **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
 | **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
@@ -134,9 +134,13 @@ You need an audio interface, headphones and a VST3 effect plugin.
 track is *off* (M means mute), and try the other inputs under **In**. Check the
 gain knob on your interface too.
 
-Windows audio also works, but its delay is noticeable when you play live. Leave
-**Buffer size** on the driver's own setting and change it in the driver's control
-panel; if sound stops after a change there, press **Apply** again.
+Windows audio also works, but its delay is noticeable when you play live.
+
+**Driver settings.** With the driver running, **Options > Audio settings > Open
+control panel** shows its own window, for things like buffer size. Leave Wren's
+**Buffer size** on the driver's own setting, or Wren's choice replaces the
+panel's. Wren restarts the driver when the driver asks for it. If a change has no
+effect, or sound stops, press **Apply** there.
 
 ### Practise
 
@@ -176,20 +180,22 @@ are. These are the keys Wren starts with:
 - **No MIDI or virtual instruments.** VST3 *effects* only; no VST2 or CLAP.
 - No sends, buses or folder tracks, automation, takes and comping, or
   time-stretching.
-- Undo does not change settings made inside a plugin's window. Plugins get no
-  sidechain input.
+- Undo covers the changes a plugin reports, such as turned knobs. What a plugin
+  changes without reporting it is saved but not undone. Ctrl+Z works in Wren's
+  own window, not in a plugin's.
+- Plugins get no sidechain input.
 - Audio is held in memory: about 23 MB per minute of stereo at 48 kHz, and one
   file can be at most about 46 minutes. Wren plays in mono or stereo.
-- ASIO uses one driver for both input and output, and Wren cannot open a driver's
-  control panel. When a driver stops asking for audio, Wren says so but does not
-  restart it by itself.
+- ASIO uses one driver for both input and output, and its control panel opens only
+  while Wren is running that driver. When a driver stops asking for audio without
+  asking to be restarted, Wren says so but does not restart it by itself.
 - FLAC and MP3 export use the encoders that come with Windows. Windows N editions
   need Microsoft's Media Feature Pack for them; WAV export works without it.
 - Windows audio is shared mode only. Windows only.
 
 ## Testing
 
-223 automated tests run without a sound card: sample-exact checks of editing and
+234 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and a test VST3 plugin that is loaded, changed, saved,
 reopened and exported.

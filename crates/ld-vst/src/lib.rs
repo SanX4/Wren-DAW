@@ -22,7 +22,7 @@ mod effect;
 mod host;
 pub mod scan;
 
-pub use host::{Offline, PluginHost, PluginStatus, Polled};
+pub use host::{Offline, PluginHost, PluginStatus, Polled, UserChange};
 
 /// Every VST3 effect's [`ld_core::FxSlot::kind`] starts with this, followed by
 /// the plugin's 32-digit class id.

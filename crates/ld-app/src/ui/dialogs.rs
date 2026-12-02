@@ -87,6 +87,10 @@ pub(super) struct AudioForm {
     outputs: Vec<String>,
     inputs: Vec<String>,
     asio_drivers: Vec<String>,
+    /// The driver's control panel was shown, so Apply starts the driver again
+    /// in case it did not ask for that itself.
+    panel_opened: bool,
+    panel_error: Option<String>,
 }
 
 pub(super) enum Dialog {
@@ -242,6 +246,8 @@ impl App {
             outputs: output_device_names(),
             inputs: input_device_names(),
             asio_drivers: asio_driver_names(),
+            panel_opened: false,
+            panel_error: None,
         }));
     }
 
@@ -701,7 +707,19 @@ fn device_picker(ui: &mut Ui, id: &str, choice: &mut Option<String>, names: &[St
         });
 }
 
-fn asio_rows(ui: &mut Ui, form: &mut AudioForm) {
+/// Why the control panel button cannot be used, if it cannot. A driver draws
+/// its panel only while it is loaded, and ASIO loads one driver at a time, so
+/// it has to be the one running.
+fn panel_unavailable(chosen: Option<&str>, running: Option<&str>) -> Option<&'static str> {
+    match chosen {
+        None => Some("Choose a driver first."),
+        Some(chosen) if running == Some(chosen) => None,
+        Some(_) => Some("This driver is not running. Press Apply, then come back here."),
+    }
+}
+
+/// `running` is the ASIO driver in use. Returns whether its panel was asked for.
+fn asio_rows(ui: &mut Ui, form: &mut AudioForm, running: Option<&str>) -> bool {
     ui.label("ASIO driver");
     device_picker(ui, "asio-driver", &mut form.settings.asio_driver, &form.asio_drivers, "Choose a driver");
     ui.end_row();
@@ -721,6 +739,20 @@ fn asio_rows(ui: &mut Ui, form: &mut AudioForm) {
         .response
         .on_hover_text("Smaller means less delay, but too small makes the sound crackle.");
     ui.end_row();
+    ui.label("Driver settings");
+    let unavailable = panel_unavailable(form.settings.asio_driver.as_deref(), running);
+    let clicked = ui
+        .add_enabled(unavailable.is_none(), egui::Button::new("Open control panel"))
+        .on_hover_text("The driver's own settings window.")
+        .on_disabled_hover_text(unavailable.unwrap_or_default())
+        .clicked();
+    ui.end_row();
+    if unavailable.is_none() && form.settings.asio_buffer.is_some() {
+        ui.label("");
+        ui.label(RichText::new("The buffer size chosen here replaces the panel's.").color(theme::TEXT_DIM));
+        ui.end_row();
+    }
+    clicked
 }
 
 /// What is running now, and the delay its driver reports.
@@ -773,6 +805,8 @@ fn running_device(app: &App, ui: &mut Ui) {
 fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option<Dialog> {
     let mut apply = false;
     let mut cancel = false;
+    let mut open_panel = false;
+    let running = app.audio.io.as_ref().filter(|io| io.is_asio()).map(|io| io.output_name().to_string());
     let modal = egui::Modal::new(Id::unique("audio-settings")).show(ctx, |ui| {
         ui.set_width(450.0);
         ui.heading("Audio settings");
@@ -789,7 +823,7 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
             });
             ui.end_row();
             if form.settings.use_asio {
-                asio_rows(ui, &mut form);
+                open_panel = asio_rows(ui, &mut form, running.as_deref());
             } else {
                 let settings = &mut form.settings;
                 ui.label("Output");
@@ -809,6 +843,9 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
             .on_hover_text("Latency is compensated from what the driver reports. If takes still land late, raise this.");
             ui.end_row();
         });
+        if let Some(error) = &form.panel_error {
+            ui.label(RichText::new(error).color(theme::SOLO));
+        }
         ui.add_space(8.0);
         running_device(app, ui);
         // This dialog is where ASIO is turned on and set up.
@@ -826,12 +863,21 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
     if cancel || modal.should_close() {
         return None;
     }
+    if open_panel {
+        // Outside the window's drawing, as some drivers do not return until
+        // their panel is closed.
+        if let Some(io) = &app.audio.io {
+            form.panel_error = io.open_control_panel().err().map(|e| e.to_string());
+            form.panel_opened |= form.panel_error.is_none();
+        }
+    }
     if !apply {
         return Some(Dialog::Audio(form));
     }
     let reopen = form.settings.output_choice() != app.settings.output_choice()
         || app.audio.io.is_none()
-        || app.audio.stalled();
+        || app.audio.stalled()
+        || form.panel_opened;
     let new_input = !form.settings.use_asio && form.settings.input_device != app.settings.input_device;
     app.settings = form.settings;
     if let Err(e) = app.settings.save() {
@@ -997,5 +1043,18 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
     });
     if changed_end && end > start {
         app.session.project.trim_clip_end(id, end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::panel_unavailable;
+
+    #[test]
+    fn only_the_running_driver_offers_its_control_panel() {
+        assert_eq!(panel_unavailable(Some("Interface"), Some("Interface")), None);
+        assert!(panel_unavailable(None, Some("Interface")).is_some());
+        assert!(panel_unavailable(Some("Interface"), None).is_some(), "Windows audio, or a failed start");
+        assert!(panel_unavailable(Some("Other"), Some("Interface")).is_some(), "chosen but not applied");
     }
 }

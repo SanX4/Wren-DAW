@@ -12,8 +12,8 @@ Ordered by what a person using Wren would miss first. See
 - **Test MP3, FLAC, OGG, AAC and ALAC import** with real files.
 - **Round out ASIO.** Find the smallest buffer that does not crackle with amp
   plugins and measure the round trip with a loopback cable. Then, as needed:
-  - restart by itself when a driver asks to be restarted;
-  - a button for the driver's control panel;
+  - open a driver's control panel when the driver is not running;
+  - restart a driver that stops asking for audio without asking for a restart;
   - open one driver without loading the ones listed before it (`cpal` offers no
     way to).
 - Remember window layout, snap, grid and mixer settings between runs.
@@ -44,7 +44,6 @@ VST3 effects work today. Next:
 - Run plugins in a separate process, so that one crashing cannot take the song
   with it. Until then, autosave limits what a crash can lose.
 - Sidechain input, and automation of plugin settings.
-- Undo for settings changed in a plugin's window.
 - VST3 instruments, once MIDI exists.
 - CLAP.
 - Follow fixes to the borrowed host code (see

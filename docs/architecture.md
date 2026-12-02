@@ -91,6 +91,14 @@ their input through their effects while the transport is stopped.
   reported latency does not include.
 - No other ASIO driver is ever opened in place of the chosen one, and there is no
   fall back to Windows audio: sound must not appear somewhere unexpected.
+- A driver's control panel comes from the SDK's `ASIOControlPanel`, which
+  `asio-sys` links but does not bind, so `device.rs` declares it. It acts on the
+  one loaded driver, hence only the running one. `asio-sys` also leaves unset the
+  window handle that ASIO passes to a driver at start, which a driver may want as
+  its panel's parent.
+- A driver's request to be restarted arrives from `cpal` as an invalidated
+  stream. The editor then reopens the device, a limited number of times in a
+  short while so that a driver that keeps asking cannot loop.
 - ASIO is behind the `asio` feature because building it needs Steinberg's SDK,
   and `asio-sys` downloads that by itself if `CPAL_ASIO_DIR` is unset.
 
@@ -100,6 +108,12 @@ their input through their effects while the transport is stopped.
 snapshots are small. The UI calls `Session::checkpoint` whenever the pointer is up
 and no text field has focus, which turns a whole drag into one step. Call
 `Session::begin("name")` before a change to label it.
+
+Plugin settings are in the snapshots too, but a step turns them back only for the
+plugins it lists as changed by the user (`History::changes_settings`). All other
+settings stay as they are, so undoing an edit never moves a knob by surprise.
+After a step, `PluginHost::restore` gives the running instance its settings
+without loading it again.
 
 ## Plugins
 
@@ -121,8 +135,17 @@ itself is borrowed from SoundCraft
   after the last change, when the window closes, and before anything that saves,
   exports, removes or reloads. Merely loading a plugin must not change the
   project.
-- **Undo** leaves plugin settings alone: snapshots are compared and restored
-  without them.
+- **A change is the user's** only if the plugin announced it: an edit from its
+  window, or `restartComponent`. Merely having the window open is not enough,
+  since a state can differ for reasons such as the page being shown.
+- **One turn, one step.** With the window open, settings are not read while a
+  mouse button is down.
+- **Settling.** After a plugin is given settings, at load or by undo, what it
+  reports for half a second is taken as how it words them, not as a change. The
+  "before" of the next step is that wording, not the project's.
+- **A new plugin is given its own first state.** Archetype Nolly X otherwise
+  takes restored settings and then drops them for its defaults, because the
+  first state it hands out names no preset.
 - **Slot ids restart in every project**, so replacing the project drops all
   instances (`PluginHost::forget_all`).
 - **Export** makes new instances in offline mode on the main thread

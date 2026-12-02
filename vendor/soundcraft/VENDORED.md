@@ -35,6 +35,12 @@ Copy these again if the code is ever updated.
      opened with most of its window below a 1080-pixel screen. A test covers the
      placement sums.
 5. `vst3-host/src/plugin.rs`: added `Vst3Plugin::is_active`.
+6. For undo, settings can be given to a running instance:
+   `PluginStateReader::restore_state` in `dsp`; in `vst3-host` the reader is now
+   a struct (`StateHandle`) that implements it, `EditorLink::load_state` was
+   added, and it shares `load_into` with `Instance::load_state`.
+7. `vst3-host/src/plugin.rs`: the editor implements `state_changed`, true after
+   the plugin calls `restartComponent`.
 
 ## Running its tests
 
