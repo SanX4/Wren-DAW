@@ -9,8 +9,8 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-/// About 1 GiB of samples (over 45 minutes of stereo at 48 kHz). Clips are held
-/// in memory; streaming from disk is on the roadmap.
+/// About 1 GiB of samples (over 45 minutes of stereo at 48 kHz): the most
+/// [`decode_channels`] will hold. [`open`](crate::open) has no such limit.
 const MAX_SAMPLES: usize = 1 << 28;
 
 pub struct Decoded {
@@ -28,6 +28,28 @@ pub fn decode_file(path: &Path) -> Result<AudioData, MediaError> {
 /// than two channels has all of them mixed to stereo; otherwise the first two
 /// are kept.
 pub fn decode_channels(path: &Path, mix_down: bool) -> Result<Decoded, MediaError> {
+    let mut channels: Vec<Vec<f32>> = Vec::new();
+    let (sample_rate, file_channels) = decode_pieces(path, mix_down, &mut |piece, _| {
+        channels.resize(piece.len(), Vec::new());
+        if (channels[0].len() + piece[0].len()).saturating_mul(piece.len()) > MAX_SAMPLES {
+            return Err(MediaError::TooLarge);
+        }
+        for (channel, more) in channels.iter_mut().zip(piece) {
+            channel.extend_from_slice(more);
+        }
+        Ok(())
+    })?;
+    Ok(Decoded { audio: AudioData::new(channels, sample_rate), file_channels })
+}
+
+/// Decodes a file a piece at a time, as one or two channels of equal length,
+/// each piece with the file's sample rate. Returns that rate and how many
+/// channels the file has.
+pub(crate) fn decode_pieces(
+    path: &Path,
+    mix_down: bool,
+    take: &mut dyn FnMut(&[Vec<f32>], u32) -> Result<(), MediaError>,
+) -> Result<(u32, u16), MediaError> {
     let file = File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -92,9 +114,6 @@ pub fn decode_channels(path: &Path, mix_down: bool) -> Result<Decoded, MediaErro
         } else if decoded.spec().rate() != sample_rate || count != file_channels {
             return Err(MediaError::Unsupported("the audio format changes part-way through".into()));
         }
-        if channels[0].len().saturating_add(decoded.frames()).saturating_mul(channels.len()) > MAX_SAMPLES {
-            return Err(MediaError::TooLarge);
-        }
         decoded.copy_to_vec_interleaved(&mut interleaved);
         // A float file can contain NaN or infinity, which would poison the mix.
         for sample in &mut interleaved {
@@ -103,6 +122,7 @@ pub fn decode_channels(path: &Path, mix_down: bool) -> Result<Decoded, MediaErro
             }
         }
         let frames = interleaved.chunks_exact(count);
+        channels.iter_mut().for_each(Vec::clear);
         match (&mix, channels.as_mut_slice()) {
             (Some(mix), [left, right]) => {
                 for frame in frames {
@@ -117,15 +137,13 @@ pub fn decode_channels(path: &Path, mix_down: bool) -> Result<Decoded, MediaErro
                 }
             }
         }
+        take(&channels, sample_rate)?;
     }
 
     if channels.is_empty() || sample_rate == 0 {
         return Err(MediaError::Decode(last_error.unwrap_or_else(|| "the file contains no audio".into())));
     }
-    Ok(Decoded {
-        audio: AudioData::new(channels, sample_rate),
-        file_channels: u16::try_from(file_channels).unwrap_or(u16::MAX),
-    })
+    Ok((sample_rate, u16::try_from(file_channels).unwrap_or(u16::MAX)))
 }
 
 #[cfg(test)]

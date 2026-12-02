@@ -6,6 +6,7 @@ use crate::shared::Shared;
 use ld_core::InputRouting;
 use ld_dsp::Transport;
 use ld_dsp::util::smoothing_coefficient;
+use ld_media::Samples;
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Relaxed, Release};
@@ -20,6 +21,10 @@ const GAIN_SMOOTHING_SECONDS: f32 = 0.005;
 pub const MAX_INPUT_CHANNELS: usize = 64;
 /// Monitoring never lags further behind the input than this many frames.
 const MAX_MONITOR_BACKLOG: usize = MAX_BLOCK * 4;
+/// How much of a long file must be read before the transport starts moving.
+const START_SECONDS: f64 = 0.2;
+/// The transport starts after this long even if the disk has not caught up.
+const LONGEST_WAIT_SECONDS: usize = 2;
 
 pub(crate) enum Command {
     Graph(Box<Graph>),
@@ -33,6 +38,13 @@ pub(crate) enum Command {
     /// Starts the practice click from its first beat.
     PracticeStart,
     PracticeStop,
+}
+
+/// The transport has been told to run but waits for the disk.
+struct Waiting {
+    frames: usize,
+    /// Capture is to begin when the wait ends.
+    record: bool,
 }
 
 /// Things the audio thread is done with, returned so the UI thread frees them.
@@ -86,6 +98,7 @@ pub struct Processor {
 
     playing: bool,
     stopping: bool,
+    waiting: Option<Waiting>,
     position: i64,
     /// Transport declick level, 0 to 1.
     ramp: f32,
@@ -96,6 +109,11 @@ pub struct Processor {
     clip_limit: i64,
     /// The practice metronome, which runs apart from the song.
     practice: PracticeClick,
+    /// Where a long file's audio is put before it is mixed.
+    from_disk: Stereo,
+    /// Rendering offline: long files are read here and now.
+    offline: bool,
+    read_failed: bool,
 }
 
 impl Processor {
@@ -116,6 +134,7 @@ impl Processor {
             input_frames: 0,
             playing: false,
             stopping: false,
+            waiting: None,
             position: 0,
             ramp: 0.0,
             envelope: Box::new([0.0; MAX_BLOCK]),
@@ -124,6 +143,9 @@ impl Processor {
             gain_coefficient: smoothing_coefficient(GAIN_SMOOTHING_SECONDS, sample_rate as f32),
             clip_limit: i64::MAX,
             practice: PracticeClick::new(sample_rate),
+            from_disk: Stereo::new(),
+            offline: false,
+            read_failed: false,
         }
     }
 
@@ -145,11 +167,12 @@ impl Processor {
                     frames = frames.min((end - self.position) as usize);
                 }
             }
+            self.wait_for_disk(frames);
             self.render_block(frames);
             left[done..done + frames].copy_from_slice(&self.mix.left[..frames]);
             right[done..done + frames].copy_from_slice(&self.mix.right[..frames]);
             done += frames;
-            if self.playing {
+            if self.rolling() {
                 let before = self.position;
                 self.position += frames as i64;
                 if let Some((start, end)) = loop_samples {
@@ -164,6 +187,43 @@ impl Processor {
             }
         }
         self.publish();
+    }
+
+    /// Whether the playhead is moving.
+    fn rolling(&self) -> bool {
+        self.playing && self.waiting.is_none()
+    }
+
+    /// Ends a wait for the disk if enough has been read, or it has been long.
+    fn wait_for_disk(&mut self, frames: usize) {
+        let Some(waiting) = &mut self.waiting else { return };
+        waiting.frames += frames;
+        let given_up = waiting.frames > LONGEST_WAIT_SECONDS * self.sample_rate as usize;
+        let record = waiting.record;
+        if given_up || self.disk_ready() {
+            self.waiting = None;
+            if record {
+                self.begin_capture();
+            }
+        }
+    }
+
+    /// Whether the long files heard at the playhead have been read.
+    fn disk_ready(&self) -> bool {
+        let soon = self.position + (START_SECONDS * f64::from(self.sample_rate)) as i64;
+        self.graph.tracks.iter().flat_map(|t| &t.clips).all(|clip| {
+            let Some(stream) = &clip.stream else { return true };
+            let first = (self.position.max(clip.start) + clip.source_delta).max(0);
+            let end = (soon.min(clip.end) + clip.source_delta).min(clip.media.audio.frames() as i64);
+            first >= end || stream.holds(first as usize, end as usize)
+        })
+    }
+
+    fn begin_capture(&mut self) {
+        self.shared.capture_start.store(self.position, Relaxed);
+        self.shared.first_input_ns.store(0, Relaxed);
+        self.shared.capture_start_ns.store(self.shared.now_ns(), Relaxed);
+        self.shared.capturing.store(true, Release);
     }
 
     /// Looping is off while recording, so a take is one continuous file.
@@ -201,17 +261,29 @@ impl Processor {
                     let old = std::mem::replace(&mut self.monitor, feed);
                     self.retire(Garbage::Monitor(old));
                 }
-                Command::Play => self.start(),
-                Command::Record => {
+                Command::Play => {
+                    if !self.playing {
+                        self.waiting = Some(Waiting { frames: 0, record: false });
+                    }
                     self.start();
-                    self.shared.capture_start.store(self.position, Relaxed);
-                    self.shared.first_input_ns.store(0, Relaxed);
-                    self.shared.capture_start_ns.store(self.shared.now_ns(), Relaxed);
-                    self.shared.capturing.store(true, Release);
+                }
+                Command::Record => {
+                    // While already playing there is nothing to wait for.
+                    let wait = !self.playing || self.waiting.is_some();
+                    self.start();
+                    if wait {
+                        self.waiting = Some(Waiting { frames: 0, record: true });
+                    } else {
+                        self.begin_capture();
+                    }
                 }
                 Command::Stop => {
                     self.shared.capturing.store(false, Release);
-                    if self.playing {
+                    if self.waiting.take().is_some() {
+                        // Nothing has been heard, so there is nothing to fade.
+                        self.playing = false;
+                        self.stopping = false;
+                    } else if self.playing {
                         self.stopping = true;
                     }
                 }
@@ -224,6 +296,11 @@ impl Processor {
                     // Audio from the old position must not follow the jump.
                     for track in &mut self.graph.tracks {
                         track.delay.clear();
+                    }
+                    // A take is not interrupted to wait.
+                    if self.playing && !self.stopping && !self.shared.capturing.load(Relaxed) {
+                        let record = self.waiting.as_ref().is_some_and(|w| w.record);
+                        self.waiting = Some(Waiting { frames: 0, record });
                     }
                 }
             }
@@ -251,7 +328,14 @@ impl Processor {
         self.position = position;
         self.playing = true;
         self.stopping = false;
+        self.waiting = None;
+        self.offline = true;
         self.ramp = 1.0;
+    }
+
+    /// Whether an offline render could not read a long file.
+    pub(crate) fn read_failed(&self) -> bool {
+        self.read_failed
     }
 
     pub(crate) fn graph(&self) -> &Graph {
@@ -291,7 +375,7 @@ impl Processor {
 
     fn render_block(&mut self, frames: usize) {
         self.read_input(frames);
-        let rolling = self.playing;
+        let rolling = self.rolling();
         if rolling {
             let step = if self.stopping { -1.0 } else { 1.0 } / DECLICK_SAMPLES;
             for level in &mut self.envelope[..frames] {
@@ -305,6 +389,7 @@ impl Processor {
         let channels = self.monitor.as_ref().map_or(0, |m| m.channels);
         let coefficient = self.gain_coefficient;
         let transport = self.transport();
+        let (mut missed, offline) = (false, self.offline);
         for track in &mut self.graph.tracks {
             let left = &mut self.track.left[..frames];
             let right = &mut self.track.right[..frames];
@@ -312,7 +397,10 @@ impl Processor {
             right.fill(0.0);
             if rolling {
                 for clip in &track.clips {
-                    add_clip(clip, self.position, self.clip_limit, left, right, &self.envelope[..frames]);
+                    let envelope = &self.envelope[..frames];
+                    let (position, limit) = (self.position, self.clip_limit);
+                    let found = add_clip(clip, position, limit, left, right, envelope, &mut self.from_disk, offline);
+                    missed |= !found;
                 }
             }
             if let Some(routing) = track.monitor {
@@ -325,6 +413,14 @@ impl Processor {
             }
             for (m, s) in self.mix.right.iter_mut().zip(right.iter()) {
                 *m += *s;
+            }
+        }
+
+        if missed {
+            if offline {
+                self.read_failed = true;
+            } else {
+                self.shared.disk_misses.fetch_add(1, Relaxed);
             }
         }
 
@@ -349,7 +445,7 @@ impl Processor {
         let quarters = self.position as f64 * self.graph.tempo_bpm / (60.0 * f64::from(self.sample_rate));
         let bar = f64::from(numerator) * 4.0 / f64::from(denominator);
         Transport {
-            playing: self.playing && !self.stopping,
+            playing: self.rolling() && !self.stopping,
             recording: self.shared.capturing.load(Relaxed),
             tempo_bpm: self.graph.tempo_bpm,
             numerator,
@@ -361,19 +457,51 @@ impl Processor {
     }
 }
 
-fn add_clip(clip: &ClipNode, position: i64, limit: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
+/// Adds what a clip plays in this block. False if part of a long file could
+/// not be had, and was left silent.
+#[allow(clippy::too_many_arguments)]
+fn add_clip(
+    clip: &ClipNode,
+    position: i64,
+    limit: i64,
+    left: &mut [f32],
+    right: &mut [f32],
+    envelope: &[f32],
+    from_disk: &mut Stereo,
+    offline: bool,
+) -> bool {
     let frames = left.len() as i64;
-    let source_left = clip.media.audio.left();
-    let source_right = clip.media.audio.right();
     // The part of this block the clip covers and the source can supply.
     let first = position.max(clip.start).max(-clip.source_delta);
     let last = (position + frames)
         .min(clip.end)
         .min(limit)
-        .min(source_left.len() as i64 - clip.source_delta);
-    for t in first..last {
+        .min(clip.media.audio.frames() as i64 - clip.source_delta);
+    if first >= last {
+        return true;
+    }
+    let count = (last - first) as usize;
+    let source = (first + clip.source_delta) as usize;
+    let mut found = true;
+    let (source_left, source_right) = match &clip.media.audio {
+        Samples::Memory(audio) => (&audio.left()[source..][..count], &audio.right()[source..][..count]),
+        Samples::Disk(disk) => {
+            let (l, r) = (&mut from_disk.left[..count], &mut from_disk.right[..count]);
+            if offline {
+                // Waiting for the disk costs an export nothing but time.
+                found = disk.read(source, l, r).is_ok();
+            } else if let Some(stream) = &clip.stream {
+                found = stream.read(source, l, r);
+            } else {
+                l.fill(0.0);
+                r.fill(0.0);
+                found = false;
+            }
+            (&*l, &*r)
+        }
+    };
+    for (index, t) in (first..last).enumerate() {
         let out = (t - position) as usize;
-        let source = (t + clip.source_delta) as usize;
         let mut gain = clip.gain * envelope[out];
         let from_start = t - clip.start;
         if from_start < clip.fade_in {
@@ -383,9 +511,10 @@ fn add_clip(clip: &ClipNode, position: i64, limit: i64, left: &mut [f32], right:
         if to_end < clip.fade_out {
             gain *= to_end as f32 / clip.fade_out as f32;
         }
-        left[out] += source_left[source] * gain;
-        right[out] += source_right[source] * gain;
+        left[out] += source_left[index] * gain;
+        right[out] += source_right[index] * gain;
     }
+    found
 }
 
 fn add_input(

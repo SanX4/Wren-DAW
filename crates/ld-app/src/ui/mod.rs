@@ -234,6 +234,7 @@ impl App {
         self.window_wanted = None;
         self.plugin_failures_told.clear();
         self.session = session;
+        self.audio.forget_others(&self.session.project);
         self.generation += 1;
         self.loading.clear();
         self.failed.clear();
@@ -967,6 +968,10 @@ impl App {
             self.report_error(error);
         }
         self.audio.sync(&self.session.project, LiveOptions { metronome: self.metronome }, &mut self.plugins);
+        // So that long files are ready where playing would start.
+        if let (false, Some(controller)) = (self.playing, &mut self.audio.controller) {
+            controller.set_cursor(self.session.cursor);
+        }
         self.report_plugin_failures();
         self.open_wanted_window();
 

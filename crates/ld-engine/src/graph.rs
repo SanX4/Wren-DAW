@@ -4,6 +4,7 @@
 use crate::external::EffectProvider;
 use crate::library::{LoadedMedia, MediaLibrary};
 use crate::meter::Meter;
+use crate::stream::{Plan, PlanClip, Stream, Streamer};
 use ld_core::{ClipSource, FxId, FxSlot, InputRouting, MIN_VOLUME_DB, Project, TrackId};
 use ld_dsp::Effect;
 use ld_dsp::util::db_to_gain;
@@ -12,6 +13,9 @@ use std::sync::Arc;
 
 pub(crate) struct ClipNode {
     pub media: Arc<LoadedMedia>,
+    /// For a long file while playing live: what of it is in memory. Offline
+    /// rendering reads the file itself.
+    pub stream: Option<Arc<Stream>>,
     /// First and one-past-last timeline sample.
     pub start: i64,
     pub end: i64,
@@ -122,6 +126,20 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    /// Where the long files are heard, for the disk thread.
+    pub fn disk_plan(&self) -> Plan {
+        let clips = self
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| {
+                let stream = c.stream.clone()?;
+                Some(PlanClip { stream, start: c.start, end: c.end, source_delta: c.source_delta })
+            })
+            .collect();
+        Plan { clips, loop_samples: self.loop_samples }
+    }
+
     pub fn empty() -> Self {
         Graph {
             compiled: false,
@@ -216,6 +234,8 @@ pub(crate) struct CompileContext<'a> {
     pub meters: &'a mut MeterBank,
     pub metronome: bool,
     pub plugins: &'a mut dyn EffectProvider,
+    /// `None` when rendering offline, which needs nothing read ahead.
+    pub streamer: Option<&'a mut Streamer>,
     /// Filled with the names of plugins that are switched on but unavailable.
     pub unavailable: Vec<String>,
 }
@@ -303,9 +323,14 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                 let path = &project.media(media)?.path;
                 // Missing or still-loading media is silent.
                 let media = context.library.get(path)?.clone();
+                let stream = match (&mut context.streamer, media.audio.memory()) {
+                    (Some(streamer), None) => Some(streamer.stream(&media)),
+                    _ => None,
+                };
                 let start = to_samples(clip.start);
                 Some(ClipNode {
                     media,
+                    stream,
                     start,
                     end: to_samples(clip.end()),
                     // Computed from the difference so both halves of a split

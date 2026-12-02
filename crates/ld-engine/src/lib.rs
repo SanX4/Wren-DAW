@@ -22,6 +22,7 @@ mod processor;
 pub mod record;
 pub mod render;
 mod shared;
+mod stream;
 
 pub use controller::{Controller, LiveOptions, engine};
 pub use external::{EffectProvider, NoPlugins, Supplied};

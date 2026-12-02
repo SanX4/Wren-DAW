@@ -5,8 +5,9 @@
 use ld_core::{ClipId, Project, TrackId};
 use ld_engine::render::{RenderOptions, render};
 use ld_engine::{LoadedMedia, MediaLibrary};
-use ld_media::AudioData;
+use ld_media::{AudioData, WavFormat, write_wav};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const SR: u32 = 48_000;
 
@@ -35,6 +36,23 @@ impl Fixture {
         let media = self.project.add_media(path.clone(), audio.duration(), 1, SR);
         self.library.insert(path, LoadedMedia::new(audio, SR));
         self.project.add_audio_clip(track, media, start).unwrap()
+    }
+
+    /// As [`Self::track_with`], but with the audio played from disk, as a long
+    /// file's is.
+    pub fn long_track_with(&mut self, samples: Vec<f32>, start: f64) -> (TrackId, ClipId) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("wren-long-{}-{number}.wav", std::process::id()));
+        let audio = AudioData::new(vec![samples], SR);
+        write_wav(&path, &audio, WavFormat::Float32).unwrap();
+        let loaded = LoadedMedia::load_with_limit(&path, SR, false, 0).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(loaded.audio.memory().is_none());
+        let media = self.project.add_media(path.clone(), audio.duration(), 1, SR);
+        self.library.insert(path, loaded);
+        let track = self.project.add_track("");
+        (track, self.project.add_audio_clip(track, media, start).unwrap())
     }
 
     /// Renders `0..end` without a tail and returns both channels.

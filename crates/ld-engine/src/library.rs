@@ -1,13 +1,18 @@
-//! Decoded audio held in memory at the engine's sample rate.
+//! Audio ready to be played at the engine's sample rate: short files in
+//! memory, long ones as working copies on disk.
 
-use ld_media::{AudioData, MediaError, Peaks, decode_channels, resample};
+use ld_media::{AudioData, MediaError, Peaks, Samples, open, resample};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The longest file that is held in memory, in seconds: about 115 MB for
+/// stereo at 48 kHz. Longer ones are played from disk.
+const MEMORY_SECONDS: usize = 5 * 60;
+
 pub struct LoadedMedia {
     /// At the library's sample rate.
-    pub audio: AudioData,
+    pub audio: Samples,
     pub peaks: Peaks,
     /// Properties of the file itself.
     pub source_rate: u32,
@@ -21,13 +26,14 @@ pub struct LoadedMedia {
 }
 
 impl LoadedMedia {
+    /// Audio that is already in memory, converted if it needs to be.
     pub fn new(source: AudioData, engine_rate: u32) -> Self {
         let source_rate = source.sample_rate();
         let source_channels = source.channel_count() as u16;
         let source_duration = source.duration();
         let audio = if source_rate == engine_rate { source } else { resample(&source, engine_rate) };
         let peaks = Peaks::new(&audio);
-        let (file_channels, mix_down) = (source_channels, false);
+        let (audio, file_channels, mix_down) = (Samples::Memory(audio), source_channels, false);
         Self { audio, peaks, source_rate, source_channels, source_duration, file_channels, mix_down }
     }
 
@@ -36,8 +42,22 @@ impl LoadedMedia {
     /// `mix_down` mixes all the channels of a file that has more than two,
     /// instead of keeping the first two.
     pub fn load(path: &Path, engine_rate: u32, mix_down: bool) -> Result<Self, MediaError> {
-        let decoded = decode_channels(path, mix_down)?;
-        Ok(Self { file_channels: decoded.file_channels, mix_down, ..Self::new(decoded.audio, engine_rate) })
+        Self::load_with_limit(path, engine_rate, mix_down, MEMORY_SECONDS * engine_rate as usize)
+    }
+
+    /// [`load`](Self::load), keeping at most `memory_frames` frames in memory.
+    /// A longer file is played from disk.
+    pub fn load_with_limit(path: &Path, engine_rate: u32, mix_down: bool, memory_frames: usize) -> Result<Self, MediaError> {
+        let file = open(path, engine_rate, mix_down, memory_frames)?;
+        Ok(Self {
+            source_rate: file.source_rate,
+            source_channels: file.audio.channel_count() as u16,
+            source_duration: file.source_frames as f64 / f64::from(file.source_rate),
+            file_channels: file.file_channels,
+            mix_down,
+            audio: file.audio,
+            peaks: file.peaks,
+        })
     }
 }
 
@@ -60,6 +80,12 @@ impl MediaLibrary {
 
     pub fn get(&self, path: &Path) -> Option<&Arc<LoadedMedia>> {
         self.items.get(path)
+    }
+
+    /// Lets go of every file `keep` refuses, which frees its memory or deletes
+    /// its working copy once nothing is playing it.
+    pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.items.retain(|path, _| keep(path));
     }
 
     /// `media` must have been prepared for this library's sample rate.

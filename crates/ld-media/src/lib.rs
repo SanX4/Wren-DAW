@@ -1,9 +1,11 @@
-//! Audio files: decoding, sample-rate conversion, waveform overviews and WAV
-//! output.
+//! Audio files: decoding, sample-rate conversion, working copies of long files,
+//! waveform overviews and export.
 
 mod decode;
+mod disk;
 mod downmix;
 mod export;
+mod open;
 mod peaks;
 mod resample;
 mod wav;
@@ -11,7 +13,9 @@ mod wav;
 mod windows_encoder;
 
 pub use decode::{Decoded, decode_channels, decode_file};
-pub use peaks::Peaks;
+pub use disk::{DiskAudio, DiskWriter};
+pub use open::{Opened, Samples, open};
+pub use peaks::{Extent, Peaks};
 pub use resample::resample;
 pub use export::{ExportFormat, FLAC_MAX_RATE, FileType, MP3_BIT_RATES, MP3_RATES, write_audio};
 pub use wav::{WavFormat, write_wav};
@@ -80,6 +84,8 @@ pub enum MediaError {
     Decode(String),
     /// The file would need more memory than Wren is willing to use.
     TooLarge,
+    /// The working copy of a long file could not be written.
+    Cache(std::io::Error),
     Write(String),
 }
 
@@ -90,6 +96,7 @@ impl fmt::Display for MediaError {
             MediaError::Unsupported(why) => write!(f, "unsupported audio file: {why}"),
             MediaError::Decode(why) => write!(f, "could not decode audio: {why}"),
             MediaError::TooLarge => write!(f, "audio file is too long to load into memory"),
+            MediaError::Cache(e) => write!(f, "could not make a working copy in the temporary folder: {e}"),
             MediaError::Write(why) => write!(f, "could not write audio: {why}"),
         }
     }

@@ -51,7 +51,7 @@ VST3 effects work today. Next:
 
 ## 6. Larger projects
 
-- Disk streaming instead of loading whole files.
+- Export a long mix without holding all of it in memory.
 - Process independent tracks on several CPU cores.
 - Takes and comping, time-stretch and pitch shift.
 - Import of REAPER `.rpp` project files, which are plain text.

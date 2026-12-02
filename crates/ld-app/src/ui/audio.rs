@@ -149,6 +149,13 @@ impl Audio {
         self.revision += 1;
     }
 
+    /// Drops the audio of files `project` does not have. For when it replaces
+    /// another: within one project, undo may ask for any of them again.
+    pub fn forget_others(&mut self, project: &Project) {
+        self.library.retain(|path| project.media.iter().any(|m| m.path == path));
+        self.revision += 1;
+    }
+
     /// Sends the project to the engine if anything it plays has changed.
     pub fn sync(&mut self, project: &Project, options: LiveOptions, plugins: &mut PluginHost) {
         let Some(controller) = &mut self.controller else { return };

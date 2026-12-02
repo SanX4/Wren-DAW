@@ -60,24 +60,25 @@ impl Kernel {
     }
 
     fn convert(&self, input: &[f32], output_len: usize, step: f64) -> Vec<f32> {
-        (0..output_len)
-            .map(|n| {
-                let centre = n as f64 * step;
-                let first = (centre - self.half_width).ceil() as isize;
-                let last = (centre + self.half_width).floor() as isize;
-                let (mut sum, mut weight) = (0.0, 0.0);
-                for i in first..=last {
-                    let k = self.at(centre - i as f64);
-                    // Samples outside the file are silence but still count
-                    // towards the weight, so the edges are not amplified.
-                    weight += k;
-                    if let Some(&s) = usize::try_from(i).ok().and_then(|i| input.get(i)) {
-                        sum += k * f64::from(s);
-                    }
-                }
-                if weight.abs() > 1.0e-9 { (sum / weight) as f32 } else { 0.0 }
-            })
-            .collect()
+        (0..output_len).map(|n| self.sample(n as f64 * step, input, 0)).collect()
+    }
+
+    /// The output at source position `centre`. `input` is the source from its
+    /// sample `base` on.
+    fn sample(&self, centre: f64, input: &[f32], base: isize) -> f32 {
+        let first = (centre - self.half_width).ceil() as isize;
+        let last = (centre + self.half_width).floor() as isize;
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for i in first..=last {
+            let k = self.at(centre - i as f64);
+            // Samples outside the file are silence but still count towards
+            // the weight, so the edges are not amplified.
+            weight += k;
+            if let Some(&s) = usize::try_from(i - base).ok().and_then(|i| input.get(i)) {
+                sum += k * f64::from(s);
+            }
+        }
+        if weight.abs() > 1.0e-9 { (sum / weight) as f32 } else { 0.0 }
     }
 }
 
@@ -120,23 +121,29 @@ impl Phases {
     }
 
     fn convert(&self, input: &[f32], output_len: usize) -> Vec<f32> {
-        (0..output_len as u64)
-            .map(|n| {
-                let position = n * self.down;
-                let phase = (position % self.up) as usize;
-                let weights = &self.weights[phase * self.width..][..self.width];
-                let first = (position / self.up) as isize - self.reach as isize;
-                match usize::try_from(first).ok().and_then(|start| input.get(start..start + self.width)) {
-                    Some(window) => dot(weights, window),
-                    // At either end of the file, what lies outside is silence.
-                    None => weights
-                        .iter()
-                        .zip(first..)
-                        .filter_map(|(w, i)| usize::try_from(i).ok().and_then(|i| input.get(i)).map(|s| w * s))
-                        .sum(),
-                }
-            })
-            .collect()
+        (0..output_len as u64).map(|n| self.sample(n, input, 0)).collect()
+    }
+
+    /// The first source sample that output sample `n` is made from.
+    fn first(&self, n: u64) -> isize {
+        (n * self.down / self.up) as isize - self.reach as isize
+    }
+
+    /// Output sample `n`. `input` is the source from its sample `base` on.
+    #[inline]
+    fn sample(&self, n: u64, input: &[f32], base: isize) -> f32 {
+        let phase = (n * self.down % self.up) as usize;
+        let weights = &self.weights[phase * self.width..][..self.width];
+        let first = self.first(n) - base;
+        match usize::try_from(first).ok().and_then(|start| input.get(start..start + self.width)) {
+            Some(window) => dot(weights, window),
+            // At either end of the file, what lies outside is silence.
+            None => weights
+                .iter()
+                .zip(first..)
+                .filter_map(|(w, i)| usize::try_from(i).ok().and_then(|i| input.get(i)).map(|s| w * s))
+                .sum(),
+        }
     }
 }
 
@@ -150,6 +157,94 @@ fn dot(weights: &[f32], samples: &[f32]) -> f32 {
         }
     }
     sums.iter().sum()
+}
+
+/// Converts audio that arrives in pieces, to the same samples [`resample`]
+/// gives for all of it at once.
+pub(crate) struct StreamResampler {
+    kernel: Kernel,
+    phases: Option<Phases>,
+    ratio: f64,
+    /// The source samples still needed, starting with sample `base`.
+    held: Vec<Vec<f32>>,
+    base: usize,
+    /// Output samples made so far.
+    made: u64,
+}
+
+impl StreamResampler {
+    pub(crate) fn new(from: u32, to: u32, channels: usize) -> Self {
+        let (from, to) = (from.max(1), to.max(1));
+        let ratio = f64::from(to) / f64::from(from);
+        let kernel = Kernel::new(ratio);
+        let phases = Phases::new(&kernel, from, to);
+        Self { kernel, phases, ratio, held: vec![Vec::new(); channels], base: 0, made: 0 }
+    }
+
+    /// The first and last source sample that output sample `n` is made from.
+    fn span(&self, n: u64) -> (isize, isize) {
+        match &self.phases {
+            Some(phases) => (phases.first(n), phases.first(n) + phases.width as isize - 1),
+            None => {
+                let centre = n as f64 * (1.0 / self.ratio);
+                let half = self.kernel.half_width;
+                ((centre - half).ceil() as isize, (centre + half).floor() as isize)
+            }
+        }
+    }
+
+    /// Takes more of the source, one slice per channel, and returns as much
+    /// output as can be made.
+    pub(crate) fn push(&mut self, input: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        for (held, more) in self.held.iter_mut().zip(input) {
+            held.extend_from_slice(more);
+        }
+        let received = (self.base + self.held[0].len()) as isize;
+        // Only samples whose whole span has arrived.
+        let mut end = self.made.max((received as f64 * self.ratio) as u64);
+        while end > self.made && self.span(end - 1).1 >= received {
+            end -= 1;
+        }
+        self.make(end)
+    }
+
+    /// The rest, once the source has ended.
+    pub(crate) fn finish(mut self) -> Vec<Vec<f32>> {
+        let received = self.base + self.held[0].len();
+        let end = (received as f64 * self.ratio).round() as u64;
+        self.make(end.max(self.made))
+    }
+
+    fn make(&mut self, end: u64) -> Vec<Vec<f32>> {
+        let (from, base, step) = (self.made, self.base as isize, 1.0 / self.ratio);
+        let (kernel, phases) = (&self.kernel, &self.phases);
+        let output = std::thread::scope(|scope| {
+            let workers: Vec<_> = self
+                .held
+                .iter()
+                .map(|held| {
+                    scope.spawn(move || -> Vec<f32> {
+                        (from..end)
+                            .map(|n| match phases {
+                                Some(phases) => phases.sample(n, held, base),
+                                None => kernel.sample(n as f64 * step, held, base),
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().expect("resampling thread panicked")).collect()
+        });
+        self.made = end;
+        // Let go of what no later output reaches back to.
+        let needed = usize::try_from(self.span(end).0).unwrap_or(0);
+        let gone = needed.saturating_sub(self.base).min(self.held[0].len());
+        for held in &mut self.held {
+            held.drain(..gone);
+        }
+        self.base += gone;
+        output
+    }
 }
 
 /// Converts to `target_rate`. Returns a copy unchanged if the rate already matches.
@@ -261,6 +356,35 @@ mod tests {
         assert_eq!(tiny.frames(), 3);
         assert!(tiny.left().iter().all(|s| s.is_finite() && s.abs() < 0.6));
         assert_eq!(resample(&AudioData::new(vec![Vec::new()], 44_100), 48_000).frames(), 0);
+    }
+
+    #[test]
+    fn converting_in_pieces_gives_exactly_the_same_samples() {
+        let input = [noise(30_000), noise(30_011)[11..].to_vec()];
+        for (from, to) in [(44_100, 48_000), (48_000, 44_100), (96_000, 48_000), (8_000, 48_000), (44_100, 47_999)] {
+            let whole = resample(&AudioData::new(input.to_vec(), from), to);
+            let mut stream = StreamResampler::new(from, to, 2);
+            let mut pieces = vec![Vec::new(); 2];
+            let mut at = 0;
+            for size in [1, 4_096, 7, 12_000, 333].iter().cycle() {
+                let end = (at + size).min(input[0].len());
+                let made = stream.push(&[input[0][at..end].to_vec(), input[1][at..end].to_vec()]);
+                for (all, new) in pieces.iter_mut().zip(made) {
+                    all.extend(new);
+                }
+                // It does not hold on to what it has finished with.
+                assert!(stream.held[0].len() < 500, "{}", stream.held[0].len());
+                at = end;
+                if at == input[0].len() {
+                    break;
+                }
+            }
+            for (all, new) in pieces.iter_mut().zip(stream.finish()) {
+                all.extend(new);
+            }
+            assert_eq!(pieces[0], whole.left(), "{from} -> {to}");
+            assert_eq!(pieces[1], whole.right(), "{from} -> {to}");
+        }
     }
 
     #[test]

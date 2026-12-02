@@ -41,6 +41,8 @@ pub enum RenderError {
     MissingMedia(Vec<String>),
     /// Rendering would silently leave out these plugins.
     MissingPlugins(Vec<String>),
+    /// The working copy of a long file could not be read.
+    UnreadableCopy,
 }
 
 impl fmt::Display for RenderError {
@@ -50,6 +52,7 @@ impl fmt::Display for RenderError {
             RenderError::TooLong => write!(f, "the range is longer than three hours"),
             RenderError::Cancelled => write!(f, "render cancelled"),
             RenderError::MissingMedia(files) => write!(f, "missing audio: {}", files.join(", ")),
+            RenderError::UnreadableCopy => write!(f, "a long file's working copy could not be read"),
             RenderError::MissingPlugins(names) => write!(
                 f,
                 "these plugins could not be loaded: {}. Bypass or remove them to render without them",
@@ -145,6 +148,7 @@ pub fn prepare(
     project.master.fx.retain(|f| !f.bypass);
 
     let (mut controller, mut processor) = engine(rate);
+    controller.render_offline();
     let sent = controller.update_with_plugins(&project, library, LiveOptions::default(), plugins);
     debug_assert!(sent, "a new engine has an empty queue");
     if !controller.unavailable_plugins().is_empty() {
@@ -183,6 +187,9 @@ impl PreparedRender {
         let mut done = 0;
         for (l, r) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
             self.processor.process(l, r);
+            if self.processor.read_failed() {
+                return Err(RenderError::UnreadableCopy);
+            }
             done += l.len();
             if !progress(done as f32 / total as f32) {
                 return Err(RenderError::Cancelled);

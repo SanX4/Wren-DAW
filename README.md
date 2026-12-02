@@ -52,7 +52,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 
 | Area | What you get |
 |---|---|
-| **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. |
+| **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. A file longer than five minutes is played from disk. |
 | **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. |
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. |
@@ -184,8 +184,12 @@ are. These are the keys Wren starts with:
   changes without reporting it is saved but not undone. Ctrl+Z works in Wren's
   own window, not in a plugin's.
 - Plugins get no sidechain input.
-- Audio is held in memory: about 23 MB per minute of stereo at 48 kHz, and one
-  file can be at most about 46 minutes. Wren plays in mono or stereo.
+- A file of up to five minutes is held in memory, about 23 MB per minute of
+  stereo at 48 kHz. A longer one is copied to the Windows temporary folder and
+  played from there; the copy takes that much disk space per minute for as long
+  as the project is open.
+- Export builds the whole mix in memory before writing it, about 23 MB per minute
+  at 48 kHz, and takes at most three hours. Wren plays in mono or stereo.
 - ASIO uses one driver for both input and output, and its control panel opens only
   while Wren is running that driver. When a driver stops asking for audio without
   asking to be restarted, Wren says so but does not restart it by itself.
@@ -195,7 +199,7 @@ are. These are the keys Wren starts with:
 
 ## Testing
 
-234 automated tests run without a sound card: sample-exact checks of editing and
+256 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and a test VST3 plugin that is loaded, changed, saved,
 reopened and exported.
@@ -258,7 +262,7 @@ Also `plugins [--rescan]`, `demo <folder>`, `devices` and
 | Folder | Contents |
 |---|---|
 | `crates/ld-core` | Project model, editing, undo, project files. No audio or UI code. |
-| `crates/ld-media` | Decoding, mixing down, resampling, waveform peaks, writing WAV, FLAC and MP3. |
+| `crates/ld-media` | Decoding, mixing down, resampling, working copies of long files, waveform peaks, writing WAV, FLAC and MP3. |
 | `crates/ld-dsp` | Effects and their parameter table. |
 | `crates/ld-engine` | Real-time mixing, export, recording, devices. |
 | `crates/ld-vst` | VST3 plugins: finding them, running them, their settings and windows. |

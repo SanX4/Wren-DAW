@@ -28,7 +28,8 @@ Controller::update ── compiles ──► Graph ──ring──► Processor
 ```
 
 **Loader threads** decode and resample files, several at once, and hand the results
-over in the order they were asked for. An **export thread** runs the same
+over in the order they were asked for. A **disk thread** reads long files ahead of
+the playhead. An **export thread** runs the same
 `Processor` offline. While recording, a **writer thread** moves input from a ring
 buffer to disk.
 
@@ -62,6 +63,29 @@ cannot detect locks or I/O, so check those in review.
   Windows ignores letter case.
 - **The microphone is open only while a track is armed**, and opening a project
   never arms one.
+
+## Long files
+
+`ld_media::open` holds a file in memory up to a limit (five minutes, set in
+`ld-engine/src/library.rs`). Beyond it, the audio is converted a piece at a time
+into a working copy: raw float frames at the engine's rate, in a temporary file
+that Windows deletes when it is closed. The samples are the same either way.
+Peaks of a working copy are coarser, and closer views read the file.
+
+Playing it is `ld-engine/src/stream.rs`:
+
+- The **disk thread** gets the places where long files are heard each time the
+  graph is compiled, and reads the chunks needed soon into a fixed set of
+  buffers: a few seconds from the playhead, across the loop's jump, and a second
+  at the edit cursor while stopped (`Controller::set_cursor`).
+- The **audio thread** only copies out of those buffers. A version number on
+  each one, odd while it is being rewritten, tells it when to throw a copy away.
+  What is not there plays as silence and counts in `Shared::disk_misses`.
+- **Starting and seeking** hold the transport until the audio at the playhead has
+  been read, for two seconds at most. Capture begins when the transport does, so
+  a take stays lined up.
+- **Offline rendering** has no disk thread. The processor reads the working copy
+  itself, and the export fails if it cannot.
 
 ## The practice click
 
@@ -214,11 +238,11 @@ Add envelopes to the model, compile them to sample positions, and evaluate them 
 blocks. Faders are already smoothed; each effect needs checking for how it handles
 fast parameter changes.
 
-### Long recordings and large projects
+### Long exports
 
-`LoadedMedia` holds a whole file. Disk streaming would replace it with a read-ahead
-cache fed by a worker thread. `ClipNode` is the only part of the audio path that
-reads samples.
+`PreparedRender::run` collects the whole mix before it is trimmed, converted and
+written. Writing it in pieces would need the tail to be found, and the rate
+converted, as it goes (`StreamResampler` in `ld-media` does the latter).
 
 ## Testing the editor
 

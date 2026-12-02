@@ -15,6 +15,13 @@ release may change how things work.
 
 ### Changed
 
+- A file longer than five minutes is now played from disk instead of being held
+  in memory, so a file is no longer limited to about 46 minutes. Wren keeps a
+  working copy in the Windows temporary folder while the project is open: 23 MB
+  per minute of stereo at 48 kHz.
+- Playing and recording wait a moment, if they have to, until a long file has
+  been read where they start.
+- Opening another project frees the audio of the one before.
 - When an ASIO driver asks to be restarted, as it may after a change in its
   control panel, Wren now restarts it instead of stopping the sound.
 - A newly added plugin is given its own first settings before it is used, so

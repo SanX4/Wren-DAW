@@ -104,6 +104,8 @@ fn the_audio_callback_never_allocates_or_frees() {
         t.monitor = i % 2 == 0;
         t.input = InputRouting::Stereo { first_channel: 0 };
     }
+    // A long file, read from disk while all this goes on.
+    f.long_track_with(noise(48_000 * 4, 99), 0.0);
     let first = f.project.tracks[0].id;
     f.project.add_fx(Some(first), "test:lag900", Default::default());
     f.project.add_fx(None, "test:lag40", Default::default());
@@ -180,11 +182,14 @@ fn the_audio_callback_never_allocates_or_frees() {
         for _ in 0..if round % 7 == 0 { 6_000 } else { 1_000 } {
             let _ = input.push(0.01);
         }
+        // Gives the disk thread time to keep up.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let size = [480, 1_900, 1, 513][round % 4];
         watched(&mut processor, &mut left[..size], &mut right[..size]);
         assert!(left[..size].iter().all(|s| s.is_finite()));
     }
 
+    assert!(controller.position() > 0.1, "the transport ran");
     assert_eq!(VIOLATIONS.load(Ordering::SeqCst), 0, "the audio thread touched the allocator");
 }
 

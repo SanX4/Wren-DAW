@@ -6,6 +6,7 @@ use crate::library::MediaLibrary;
 use crate::practice::PracticeSettings;
 use crate::processor::{Command, Garbage, MonitorFeed, Processor};
 use crate::shared::Shared;
+use crate::stream::Streamer;
 use ld_core::{Project, TrackId};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::collections::HashSet;
@@ -30,6 +31,8 @@ pub struct Controller {
     live_fx: HashSet<FxKey>,
     meters: MeterBank,
     unavailable: Vec<String>,
+    /// Reads long files ahead of the playhead. `None` when rendering offline.
+    streamer: Option<Streamer>,
 }
 
 /// Creates a connected controller and processor.
@@ -38,7 +41,9 @@ pub fn engine(sample_rate: u32) -> (Controller, Processor) {
     let (garbage_tx, garbage_rx) = RingBuffer::new(QUEUE_LENGTH);
     let shared = Arc::new(Shared::default());
     let processor = Processor::new(sample_rate, command_rx, garbage_tx, shared.clone());
+    let streamer = Some(Streamer::new(sample_rate, shared.clone()));
     let controller = Controller {
+        streamer,
         sample_rate,
         commands: command_tx,
         garbage: garbage_rx,
@@ -87,15 +92,33 @@ impl Controller {
             meters: &mut self.meters,
             metronome: options.metronome,
             plugins,
+            streamer: self.streamer.as_mut(),
             unavailable: Vec::new(),
         };
         let (graph, live) = compile(project, &mut context);
         self.unavailable = context.unavailable;
+        let plan = graph.disk_plan();
         let sent = self.commands.push(Command::Graph(Box::new(graph))).is_ok();
         if sent {
             self.live_fx = live;
+            if let Some(streamer) = &mut self.streamer {
+                streamer.follow(plan);
+            }
         }
         sent
+    }
+
+    /// For a processor that renders faster than it could be heard: it reads
+    /// long files itself instead of having them read ahead.
+    pub(crate) fn render_offline(&mut self) {
+        self.streamer = None;
+    }
+
+    /// Says where playing would start from, so that long files are ready
+    /// there. Call it when the edit cursor moves while stopped.
+    pub fn set_cursor(&mut self, seconds: f64) {
+        let sample = (seconds.max(0.0) * f64::from(self.sample_rate)).round() as i64;
+        self.shared.cursor.store(sample, Relaxed);
     }
 
     /// Plugins that were switched on but could not be supplied in the last
@@ -169,5 +192,70 @@ impl Controller {
 
     pub fn practice_stop(&mut self) -> bool {
         self.send(Command::PracticeStop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::LoadedMedia;
+    use ld_media::{AudioData, WavFormat, write_wav};
+
+    const RATE: u32 = 48_000;
+
+    /// A song with one long file, and a disk thread that never delivers it.
+    fn stalled_disk() -> (Controller, Processor) {
+        let path = std::env::temp_dir().join(format!("wren-stalled-{}-{:?}.wav", std::process::id(), std::thread::current().id()));
+        write_wav(&path, &AudioData::new(vec![vec![0.5; 480_000]], RATE), WavFormat::Float32).unwrap();
+        let media = LoadedMedia::load_with_limit(&path, RATE, false, 0).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut library = MediaLibrary::new(RATE);
+        library.insert(path.clone(), media);
+        let mut project = Project::default();
+        let track = project.add_track("");
+        let media = project.add_media(path, 10.0, 1, RATE);
+        project.add_audio_clip(track, media, 0.0).unwrap();
+
+        let (mut controller, processor) = engine(RATE);
+        controller.streamer.as_mut().unwrap().stalled = true;
+        assert!(controller.update(&project, &library, LiveOptions::default()));
+        (controller, processor)
+    }
+
+    fn pass(processor: &mut Processor, seconds: f64) -> f32 {
+        let mut left = vec![0.0; (seconds * f64::from(RATE)) as usize];
+        let mut right = left.clone();
+        processor.process(&mut left, &mut right);
+        left.iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn capture_begins_only_when_the_transport_does() {
+        let (mut controller, mut processor) = stalled_disk();
+        controller.seek(1.0);
+        assert!(controller.record());
+        assert_eq!(pass(&mut processor, 1.0), 0.0);
+        assert!(controller.is_playing(), "it is on its way");
+        assert!(!controller.is_capturing());
+        assert_eq!(controller.position(), 1.0);
+        // The disk never answers, so after two seconds it goes ahead.
+        pass(&mut processor, 1.5);
+        assert!(controller.is_capturing());
+        assert_eq!(controller.shared().capture_start.load(Relaxed), i64::from(RATE));
+        assert!(controller.position() > 1.0 && controller.position() < 1.6);
+        // What has not been read is silent, and counted.
+        assert_eq!(pass(&mut processor, 0.1), 0.0);
+        assert!(controller.shared().disk_misses() > 0);
+    }
+
+    #[test]
+    fn stopping_while_waiting_moves_nothing() {
+        let (mut controller, mut processor) = stalled_disk();
+        assert!(controller.record());
+        pass(&mut processor, 0.5);
+        assert!(controller.stop());
+        pass(&mut processor, 3.0);
+        assert!(!controller.is_playing() && !controller.is_capturing());
+        assert_eq!(controller.position(), 0.0);
     }
 }

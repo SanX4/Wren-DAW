@@ -877,7 +877,7 @@ fn importing_extra_channels_asks_and_the_answer_can_be_undone() {
             h.frame(Vec::new());
         }
         h.settle();
-        let audio = &h.app.audio.library.get(&file).unwrap().audio;
+        let audio = h.app.audio.library.get(&file).unwrap().audio.memory().unwrap();
         audio.left().iter().fold(0.0_f32, |m, s| m.max(s.abs()))
     };
 
@@ -993,4 +993,60 @@ fn saved_shortcuts_are_used_from_the_start() {
     assert_eq!(h.app.session.project.tracks.len(), tracks);
     h.key(Key::Q);
     assert_eq!(h.app.session.project.tracks.len(), tracks + 1);
+}
+
+#[test]
+fn a_file_longer_than_five_minutes_is_drawn_and_played_from_disk() {
+    let (mut h, _, second, _) = Harness::new();
+    let folder = crate::recovery::tests::TempDir::new();
+    let file = folder.0.join("long.wav");
+    let spec = hound::WavSpec { channels: 1, sample_rate: 8_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut writer = hound::WavWriter::create(&file, spec).unwrap();
+    for i in 0..8_000 * 301 {
+        writer.write_sample(if i % 40 < 20 { 8_000_i16 } else { -8_000 }).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    h.app.import_files(vec![file.clone()], Some(second), 8.0);
+    let began = Instant::now();
+    while h.app.session.project.tracks[1].clips.is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(60), "the file did not load");
+        std::thread::sleep(Duration::from_millis(10));
+        h.frame(Vec::new());
+    }
+    assert!(h.app.audio.library.get(&file).unwrap().audio.memory().is_none());
+    close(h.clips_on(1)[0].length, 301.0, 1.0e-6);
+
+    // The waveform from far out to sample by sample.
+    for zoom in [2.0, 200.0, 20_000.0] {
+        h.app.view.zoom = zoom;
+        h.app.view.scroll = 100.0;
+        h.settle();
+    }
+
+    let held = std::sync::Arc::downgrade(h.app.audio.library.get(&file).unwrap());
+
+    // Playing from well inside it.
+    h.app.session.cursor = 200.0;
+    h.settle();
+    h.loudest = 0.0;
+    h.key(Key::Space);
+    let began = Instant::now();
+    while h.loudest < 0.2 {
+        assert!(began.elapsed() < Duration::from_secs(10), "nothing was heard");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+
+    // A new project lets go of it, and so of its working copy, once the engine
+    // has too.
+    h.app.stop();
+    h.app.replace_session(Session::open(Project::default(), None));
+    assert!(h.app.audio.library.get(&file).is_none());
+    let began = Instant::now();
+    while held.upgrade().is_some() {
+        assert!(began.elapsed() < Duration::from_secs(10), "the file was not let go");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
 }

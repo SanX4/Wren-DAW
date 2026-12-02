@@ -6,6 +6,10 @@ use std::time::Instant;
 pub struct Shared {
     epoch: Instant,
     pub(crate) position: AtomicI64,
+    /// The edit cursor, which playing will start from; negative if not known.
+    pub(crate) cursor: AtomicI64,
+    /// Blocks in which a long file had not been read from disk in time.
+    pub(crate) disk_misses: AtomicU64,
     pub(crate) playing: AtomicBool,
     /// While set, the input callback hands its samples to the recorder.
     pub(crate) capturing: AtomicBool,
@@ -42,6 +46,8 @@ impl Default for Shared {
         Self {
             epoch: Instant::now(),
             position: AtomicI64::new(0),
+            cursor: AtomicI64::new(-1),
+            disk_misses: AtomicU64::new(0),
             playing: AtomicBool::new(false),
             capturing: AtomicBool::new(false),
             capture_start: AtomicI64::new(0),
@@ -80,6 +86,12 @@ impl Shared {
     /// Frames in the most recent output callback.
     pub fn buffer_frames(&self) -> u32 {
         self.buffer_frames.load(Relaxed)
+    }
+
+    /// How often a part of a long file was not read from disk in time to be
+    /// heard.
+    pub fn disk_misses(&self) -> u64 {
+        self.disk_misses.load(Relaxed)
     }
 
     /// How many output callbacks have run.
