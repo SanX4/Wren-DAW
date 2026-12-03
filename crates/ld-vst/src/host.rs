@@ -65,8 +65,8 @@ struct Live {
     settling: Option<Instant>,
     window_open: bool,
     warning: Option<&'static str>,
-    /// Whether its sidechain input was activated, which can only be decided
-    /// when an instance is made.
+    /// Whether its sidechain input was activated, which for VST3 can only be
+    /// decided when an instance is made.
     keyed: bool,
     /// Whether it has a sidechain input at all.
     sidechain_input: bool,
@@ -303,20 +303,35 @@ impl PluginHost {
                 "It is not installed on this computer.".to_string()
             });
         };
-        // Loads this one file. Left to itself, the host library would load every
-        // installed plugin in this process while looking for it.
-        if soundcraft_vst3_host::add_search_dir(&entry.file) == 0 {
-            return Err(format!("{} could not be loaded.", entry.file.display()));
-        }
-        let mut plugin = soundcraft_vst3_host::instantiate_plugin(&slot.kind).map_err(|e| e.to_string())?;
-        // The host library has prepared it; this sets it up the engine's way.
-        plugin.set_offline(offline);
-        plugin.use_sidechain(slot.sidechain.is_some());
-        plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
-        let sidechain_input = plugin.has_sidechain_input();
-        if !plugin.is_active() {
-            return Err("It does not work with stereo audio at this sample rate.".to_string());
-        }
+        let not_stereo = || "It does not work with stereo audio at this sample rate.".to_string();
+        let (mut plugin, sidechain_input): (Box<dyn Plugin>, bool) = if crate::is_clap(&slot.kind) {
+            // Loads this one file and scans nothing else.
+            let mut plugin =
+                soundcraft_clap_host::instantiate_plugin_from(&entry.file, &slot.kind).map_err(|e| e.to_string())?;
+            plugin.set_offline(offline);
+            plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
+            if !plugin.is_active() {
+                return Err(not_stereo());
+            }
+            let sidechain_input = plugin.has_sidechain_input();
+            (Box::new(plugin), sidechain_input)
+        } else {
+            // Loads this one file. Left to itself, the host library would load
+            // every installed plugin in this process while looking for it.
+            if soundcraft_vst3_host::add_search_dir(&entry.file) == 0 {
+                return Err(format!("{} could not be loaded.", entry.file.display()));
+            }
+            let mut plugin = soundcraft_vst3_host::instantiate_plugin(&slot.kind).map_err(|e| e.to_string())?;
+            // The host library has prepared it; this sets it up the engine's way.
+            plugin.set_offline(offline);
+            plugin.use_sidechain(slot.sidechain.is_some());
+            plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
+            if !plugin.is_active() {
+                return Err(not_stereo());
+            }
+            let sidechain_input = plugin.has_sidechain_input();
+            (Box::new(plugin), sidechain_input)
+        };
         let warning = slot
             .state
             .as_ref()
@@ -330,7 +345,7 @@ impl PluginHost {
                 plugin.load_state(&own);
             }
         }
-        Ok((Box::new(plugin), warning, sidechain_input))
+        Ok((plugin, warning, sidechain_input))
     }
 
     /// For an export: new instances, set up for rendering, that the editor
@@ -530,7 +545,7 @@ impl PluginHost {
 
 impl EffectProvider for PluginHost {
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, running: &dyn Fn(u64) -> bool) -> Option<Supplied> {
-        if !crate::is_vst3(&slot.kind) {
+        if !crate::is_plugin(&slot.kind) {
             return None;
         }
         let keyed = slot.sidechain.is_some();
@@ -538,7 +553,9 @@ impl EffectProvider for PluginHost {
         let mut settings = None;
         if let Some(live) = self.live.get_mut(&slot.id) {
             if live.kind == slot.kind && running(live.instance) {
-                if live.keyed == keyed || !live.sidechain_input {
+                // A CLAP plugin's sidechain input is always there, and is fed
+                // silence while it has no key.
+                if live.keyed == keyed || !live.sidechain_input || crate::is_clap(&live.kind) {
                     live.reported = live.latency.load(Relaxed);
                     return Some(Supplied { instance: live.instance, effect: None, latency: live.reported });
                 }

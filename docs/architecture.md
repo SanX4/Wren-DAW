@@ -10,7 +10,7 @@ ld-app ──► ld-engine ──► ld-dsp
 ```
 
 `ld-core` depends on no other crate here. It describes a song without knowing how
-it is played or drawn. `ld-engine` knows nothing about VST3: it asks an
+it is played or drawn. `ld-engine` knows nothing about VST3 or CLAP: it asks an
 `EffectProvider` for any effect that is not built in.
 
 ## Threads
@@ -177,10 +177,13 @@ without loading it again.
 
 ## Plugins
 
-A slot whose `kind` contains a colon, such as `vst3:<class id>`, is a plugin.
-`ld-vst` implements `EffectProvider` for the engine; the code that talks to VST3
-itself is borrowed from SoundCraft
-([details](../vendor/soundcraft/VENDORED.md)).
+A slot whose `kind` contains a colon, such as `vst3:<class id>` or
+`clap:<plugin id>`, is a plugin. `ld-vst` implements `EffectProvider` for the
+engine; the code that talks to VST3 and CLAP itself is borrowed from SoundCraft
+([details](../vendor/soundcraft/VENDORED.md)). Both host crates hand out a
+plugin as the same `soundcraft_dsp::Plugin`, so `PluginHost` treats the formats
+alike. They differ only where an instance is made (`PluginHost::load`) and in
+scanning, which picks the host crate by the file's extension.
 
 - **Threads.** Plugins are created, shown, asked for their settings and
   destroyed on the main thread. Only processing happens elsewhere. An effect the
@@ -218,9 +221,16 @@ itself is borrowed from SoundCraft
   host activates it only for a slot that has a key, and VST3 allows that only
   while the plugin is inactive, so turning a key on or off makes a new instance
   that carries on with the settings of the old one. A plugin without such a bus
-  is left as it is and ignores the key.
-- **Scanning** loads each plugin file in a copy of the program
-  (`--scan-vst3`), so a crash or hang costs only that copy. Instances in use are
+  is left as it is and ignores the key. A CLAP plugin's first input port that is
+  not its main one is its sidechain. CLAP ports are always connected, so the
+  same instance carries on, and is given silence there while it has no key.
+- **CLAP limits.** The borrowed CLAP host notes a plugin's request to be
+  restarted but does not act on it, so a new delay a plugin reports that way is
+  taken in only when it is loaded again. It does not ask for `clap.tail`, so an
+  export gives a CLAP plugin the two-second minimum tail.
+- **Scanning** loads each plugin file, VST3 or CLAP, in a copy of the program
+  (`--scan-vst3`, a name kept from before CLAP), so a crash or hang costs only
+  that copy. The list is kept in `vst3-plugins.json`, also a name from before. Instances in use are
   not isolated like this.
 
 A real plugin may need Windows messages handled before its settings show a
@@ -254,13 +264,12 @@ clip compilation in `ld-engine/src/graph.rs`. You will also need:
 
 Tracks have no audio or MIDI type, so one track can hold both.
 
-### Another plugin format (CLAP)
+### Another plugin format
 
-Write a crate like `ld-vst` that implements `EffectProvider` for `clap:` kinds,
-and have the app pass the engine a provider that tries both. The model, engine,
-export and delay compensation need no change. `ld-app` currently names
-`PluginHost` directly in its menus and in `Audio::sync`, so those need a small
-common interface.
+CLAP was added this way: a host crate that gives plugins as
+`soundcraft_dsp::Plugin`, a branch in `PluginHost::load`, and scanning by file
+extension in `ld-vst/src/scan.rs`. The model, engine, export, undo and delay
+compensation needed no change.
 
 ### Running plugins in a separate process
 

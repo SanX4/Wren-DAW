@@ -1,6 +1,6 @@
 # Code borrowed from SoundCraft
 
-Wren's VST3 hosting comes from SoundCraft. (Wren was called LightDAW before.)
+Wren's VST3 and CLAP hosting comes from SoundCraft. (Wren was called LightDAW before.)
 
 - Source: <https://github.com/storytold/soundcraft>
 - Commit: `728634732f0a88ae3a94cf9da967edaa300e062c` (version 0.20.1, which its
@@ -13,6 +13,7 @@ Wren's VST3 hosting comes from SoundCraft. (Wren was called LightDAW before.)
 | Folder | SoundCraft folder | What it is |
 |---|---|---|
 | `vst3-host` | `crates/vst3-host` | Loads VST3 plugins, runs them and shows their windows. |
+| `clap-host` | `crates/clap-host` | Loads CLAP plugins, runs them and shows their windows. Copied on 2026-12-03 from the same commit. It needs the `clap-sys` crate. |
 | `dsp` | `crates/dsp` | The `Plugin` interface the host is built on. Wren uses only the interface; its built-in effects are its own. |
 
 These folders are outside the Wren workspace, so `cargo test --workspace`
@@ -22,7 +23,7 @@ does not run their tests.
 
 Copy these again if the code is ever updated.
 
-1. Both `Cargo.toml` files: settings inherited from SoundCraft's workspace are
+1. Every `Cargo.toml` file: settings inherited from SoundCraft's workspace are
    written out, `publish = false` is set, the `dsp` dependency is a relative path
    and the lint settings are removed.
 2. `dsp`: its `tests` and `examples` folders were not copied.
@@ -51,12 +52,25 @@ Copy these again if the code is ever updated.
 10. `vst3-host/tests`: the test plugin has a "Fixture Key" class with a
     sidechain input, so the class counts in `tests/it/fixture_e2e.rs` and
     `tests/common/mod.rs` are 7.
+11. `clap-host`, for Wren's undo: `GuiLink::load_state` restores settings while
+    the instance processes, and `ClapPlugin::state_reader` gives a struct
+    (`StateHandle`) whose `restore_state` uses it, instead of a closure.
+12. `clap-host`, for sidechains: `ClapPlugin` remembers the first input port
+    that is not the main one (`in_key`), says so in `has_sidechain_input`, and
+    implements `process_with_sidechain`, which feeds the key there (silence
+    without one). It and `process` share `ClapPlugin::run`. `ClapPlugin::is_active`
+    was added.
+13. `clap-host`: `instantiate_plugin_from` makes an instance from one `.clap`
+    file without scanning the CLAP folders, and leaves preparing it to Wren.
+14. `clap-host/tests`: the test plugin has a "Fixture Key" plugin
+    (`org.soundcraft.test.key`) with a second, sidechain, input port, so the
+    plugin counts in `tests/it/fixture_e2e.rs` and `tests/common/mod.rs` are 6.
 
 ## Running its tests
 
-Copy `vst3-host` and `dsp` side by side into an empty folder elsewhere, then run
-`cargo test` in the copy of `vst3-host`. All tests passed this way on Windows 11
-with the changes above.
+Copy `vst3-host` (or `clap-host`) and `dsp` side by side into an empty folder
+elsewhere, then run `cargo test` in the copy of `vst3-host` (or `clap-host`). All
+tests of both passed this way on Windows 11 with the changes above.
 
 ## What the host expects from the app
 

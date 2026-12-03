@@ -33,7 +33,7 @@ pub struct PluginEntry {
     pub version: String,
     /// An instrument makes sound from notes, which Wren cannot send yet.
     pub instrument: bool,
-    /// The `.vst3` file or folder it is in.
+    /// The `.vst3` or `.clap` file or folder it is in.
     pub file: PathBuf,
 }
 
@@ -103,9 +103,18 @@ impl Catalog {
     }
 }
 
+fn is_clap_file(path: &Path) -> bool {
+    soundcraft_clap_host::scan::is_clap_path(path)
+}
+
 fn stamp(path: &Path) -> Stamp {
     // A bundle is a folder; the library inside it is what changes on update.
-    let binary = soundcraft_vst3_host::scan::bundle_binary(path).unwrap_or_else(|| path.to_path_buf());
+    let binary = if is_clap_file(path) {
+        soundcraft_clap_host::scan::bundle_executable(path)
+    } else {
+        soundcraft_vst3_host::scan::bundle_binary(path)
+    };
+    let binary = binary.unwrap_or_else(|| path.to_path_buf());
     let Ok(data) = std::fs::metadata(binary) else { return Stamp::default() };
     let modified = data
         .modified()
@@ -115,11 +124,13 @@ fn stamp(path: &Path) -> Stamp {
     Stamp { size: data.len(), modified }
 }
 
-/// The plugin files in the standard VST3 folders. Nothing is loaded.
+/// The plugin files in the standard VST3 and CLAP folders (and those in
+/// `CLAP_PATH`). Nothing is loaded.
 pub fn installed_files() -> Vec<(PathBuf, Stamp)> {
-    let folders = soundcraft_vst3_host::scan::default_search_paths();
-    soundcraft_vst3_host::scan::find_bundles(&folders)
-        .into_iter()
+    let vst3 = soundcraft_vst3_host::scan::find_bundles(&soundcraft_vst3_host::scan::default_search_paths());
+    let clap = soundcraft_clap_host::scan::find_bundles(&soundcraft_clap_host::scan::default_search_paths());
+    vst3.into_iter()
+        .chain(clap)
         .map(|path| {
             let stamp = stamp(&path);
             (path, stamp)
@@ -220,18 +231,19 @@ pub fn run_child_if_asked(mut args: impl Iterator<Item = OsString>) -> Option<i3
     }
     let file = PathBuf::from(args.next()?);
     let mut out = std::io::stdout();
-    let found = soundcraft_vst3_host::load_bundle(&file);
+    let entry = |kind, name, vendor, version, instrument| PluginEntry { kind, name, vendor, version, instrument, file: file.clone() };
+    let found: Result<Vec<PluginEntry>, String> = if is_clap_file(&file) {
+        soundcraft_clap_host::load_bundle(&file)
+            .map(|list| list.into_iter().map(|p| entry(p.id, p.name, p.vendor, p.version, p.is_instrument)).collect())
+            .map_err(|e| e.to_string())
+    } else {
+        soundcraft_vst3_host::load_bundle(&file)
+            .map(|list| list.into_iter().map(|p| entry(p.id, p.name, p.vendor, p.version, p.is_instrument)).collect())
+            .map_err(|e| e.to_string())
+    };
     let code = match found {
         Ok(list) => {
-            for plugin in list {
-                let entry = PluginEntry {
-                    kind: plugin.id,
-                    name: plugin.name,
-                    vendor: plugin.vendor,
-                    version: plugin.version,
-                    instrument: plugin.is_instrument,
-                    file: file.clone(),
-                };
+            for entry in list {
                 if let Ok(json) = serde_json::to_string(&entry) {
                     let _ = writeln!(out, "\n{PLUGIN_LINE}{json}");
                 }

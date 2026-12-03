@@ -23,6 +23,11 @@ release may change how things work.
   built-in compressor or a VST3 plugin that has a sidechain input. The key is
   taken after that track's effects and before its fader, so a muted track can
   drive it.
+- CLAP effect plugins, beside VST3. They are found in the standard CLAP folders
+  and those in `CLAP_PATH`, and work like VST3 plugins: their own windows,
+  settings saved in the project and used in export, undo, delay compensation
+  and sidechain. **+ Add effect > VST3 plugins** is now **Plugins**, and lists
+  both; a plugin installed in both formats says which is which.
 
 ### Changed
 

@@ -1,8 +1,9 @@
-//! VST3 plugins.
+//! VST3 and CLAP plugins.
 //!
-//! The binary interface (loading plugin files, talking to them, their windows)
-//! comes from SoundCraft's host crate in `vendor/soundcraft`. This crate fits it
-//! to Wren:
+//! The binary interfaces (loading plugin files, talking to them, their windows)
+//! come from SoundCraft's two host crates in `vendor/soundcraft`. Both give a
+//! plugin as the same `soundcraft_dsp::Plugin`, so almost everything here works
+//! the same for either format. This crate fits them to Wren:
 //!
 //! * [`scan`] finds the installed plugins. Each file is opened in a separate
 //!   process, so one that crashes or hangs cannot take the editor with it.
@@ -27,7 +28,23 @@ pub use host::{Offline, PluginHost, PluginStatus, Polled, UserChange};
 /// Every VST3 effect's [`ld_core::FxSlot::kind`] starts with this, followed by
 /// the plugin's 32-digit class id.
 pub const KIND_PREFIX: &str = soundcraft_vst3_host::ID_PREFIX;
+/// Every CLAP effect's kind starts with this, followed by the plugin's id.
+pub const CLAP_PREFIX: &str = soundcraft_clap_host::ID_PREFIX;
 
 pub fn is_vst3(kind: &str) -> bool {
     kind.starts_with(KIND_PREFIX)
+}
+
+pub fn is_clap(kind: &str) -> bool {
+    kind.starts_with(CLAP_PREFIX)
+}
+
+/// Whether a kind names a plugin of either format.
+pub fn is_plugin(kind: &str) -> bool {
+    is_vst3(kind) || is_clap(kind)
+}
+
+/// "VST3" or "CLAP", for showing beside a plugin's name.
+pub fn format_name(kind: &str) -> &'static str {
+    if is_clap(kind) { "CLAP" } else { "VST3" }
 }

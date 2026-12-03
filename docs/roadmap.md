@@ -38,14 +38,15 @@ Ordered by what a person using Wren would miss first. See
 
 ## 5. Plugins
 
-VST3 effects work today. Next:
+VST3 and CLAP effects work today. Next:
 
 - Check each commonly used plugin's window.
 - Run plugins in a separate process, so that one crashing cannot take the song
   with it. Until then, autosave limits what a crash can lose.
 - Automation of plugin settings.
-- VST3 instruments, once MIDI exists.
-- CLAP.
+- VST3 and CLAP instruments, once MIDI exists.
+- Restart a CLAP plugin when it asks to be, and ask CLAP plugins how long
+  they ring out.
 - Follow fixes to the borrowed host code (see
   [VENDORED.md](../vendor/soundcraft/VENDORED.md)).
 

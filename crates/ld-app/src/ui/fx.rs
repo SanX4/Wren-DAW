@@ -111,7 +111,7 @@ fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
             }
         }
         ui.separator();
-        ui.menu_button("VST3 plugins", |ui| plugin_menu(app, ui, target));
+        ui.menu_button("Plugins", |ui| plugin_menu(app, ui, target));
     });
 }
 
@@ -152,7 +152,7 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         .map(|p| (p.kind.clone(), p.name.clone(), p.vendor.clone()))
         .collect();
     if found.is_empty() && scanning.is_none() {
-        ui.label(RichText::new("No VST3 effects found.").color(theme::TEXT_DIM));
+        ui.label(RichText::new("No VST3 or CLAP effects found.").color(theme::TEXT_DIM));
     }
     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
         let mut maker = None;
@@ -162,7 +162,10 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
                 let shown = if vendor.is_empty() { "Unknown maker" } else { vendor };
                 ui.label(RichText::new(shown).size(11.0).color(theme::TEXT_DIM));
             }
-            if ui.button(name).clicked() {
+            // A plugin installed in both formats says which is which.
+            let twin = found.iter().any(|(k, n, v)| k != kind && n == name && v == vendor);
+            let label = if twin { format!("{name}  ({})", ld_vst::format_name(kind)) } else { name.clone() };
+            if ui.button(label).clicked() {
                 app.add_plugin(target, kind, name);
                 ui.close();
             }
@@ -181,7 +184,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
     let Some(slot) = app.session.project.fx_slot(id).cloned() else { return };
     ui.heading(plugin_name(&app.plugins, &slot));
     if let Some(entry) = app.plugins.catalog().find(&slot.kind) {
-        let maker = format!("{}  {}", entry.vendor, entry.version);
+        let maker = format!("{}  {}  {}", entry.vendor, entry.version, ld_vst::format_name(&slot.kind));
         ui.label(RichText::new(maker.trim()).color(theme::TEXT_DIM));
     }
     ui.add_space(8.0);

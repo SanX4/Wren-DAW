@@ -25,8 +25,8 @@ Some days you only want to play. Wren is a music workstation that stays out of t
 way: one window, one kind of track, and a practice room one key press away.
 
 - **Light.** One program, about 11 MB, written in Rust.
-- **Your own sounds.** It runs your VST® 3 effect plugins, such as amp sims, in
-  their own windows.
+- **Your own sounds.** It runs your VST® 3 and CLAP effect plugins, such as amp
+  sims, in their own windows.
 - **Low delay.** With your interface's ASIO® driver you can play through those
   plugins live.
 - **Made for practice.** A metronome with a Speed Trainer that raises the tempo for
@@ -53,9 +53,9 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | Area | What you get |
 |---|---|
 | **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. A file longer than five minutes is played from disk. |
-| **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. Any track can be a bus: play other tracks into it, or send copies to it from before or after their faders. Another track can drive the built-in compressor, or a VST3 plugin's sidechain input, for ducking. |
+| **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. Any track can be a bus: play other tracks into it, or send copies to it from before or after their faders. Another track can drive the built-in compressor, or a plugin's sidechain input, for ducking. |
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
-| **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. |
+| **Plugins** | VST3 and CLAP effects with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. |
 | **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
 | **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
@@ -117,12 +117,12 @@ song in one folder, put the audio there before you import it.
 
 ### Play your guitar through an amp sim
 
-You need an audio interface, headphones and a VST3 effect plugin.
+You need an audio interface, headphones and a VST3 or CLAP effect plugin.
 
 1. **Options > Audio settings:** choose **ASIO**, pick your interface's own ASIO
    driver and press **Apply**.
 2. Press **Ctrl+T** for a new track.
-3. Click **FX** on it, choose **+ Add effect > VST3 plugins**, and pick your amp
+3. Click **FX** on it, choose **+ Add effect > Plugins**, and pick your amp
    sim. Its window opens.
 4. Click the **R** button on the track to arm it. (The R *key* does something
    else: it turns looping on and off.)
@@ -177,18 +177,22 @@ are. These are the keys Wren starts with:
   runs in separate processes.
 - Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
   still being recorded is not part of the recovery copy.
-- **No MIDI or virtual instruments.** VST3 *effects* only; no VST2 or CLAP.
+- **No MIDI or virtual instruments.** VST3 and CLAP *effects* only; no VST2.
 - No folder tracks, automation, takes and comping, or time-stretching.
 - Undo covers the changes a plugin reports, such as turned knobs. What a plugin
   changes without reporting it is saved but not undone. Ctrl+Z works in Wren's
   own window, not in a plugin's.
 - A sidechain key is taken after its track's effects and before its fader, pan,
   mute and solo; there is no choice of another point. Of the built-in effects
-  only the compressor takes a key. Turning a plugin's sidechain on or off loads
-  the plugin again, which takes as long as adding it.
+  only the compressor takes a key. Turning a VST3 plugin's sidechain on or off
+  loads the plugin again, which takes as long as adding it.
 - A key that goes through more plugin delay than the audio it drives reaches the
   effect late by the difference.
 - Sends are stereo and have a level but no pan of their own.
+- A CLAP plugin that asks to be restarted, as some do when their delay changes,
+  is restarted only when it is loaded again, such as when the project is opened.
+- An export gives a CLAP plugin two seconds after the end to ring out, as CLAP
+  plugins cannot tell Wren how long they need.
 - A file of up to five minutes is held in memory, about 23 MB per minute of
   stereo at 48 kHz. A longer one is copied to the Windows temporary folder and
   played from there; the copy takes that much disk space per minute for as long
@@ -204,10 +208,10 @@ are. These are the keys Wren starts with:
 
 ## Testing
 
-256 automated tests run without a sound card: sample-exact checks of editing and
+282 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
-with generated audio, and a test VST3 plugin that is loaded, changed, saved,
-reopened and exported.
+with generated audio, and test VST3 and CLAP plugins that are loaded, changed,
+saved, reopened and exported.
 
 On Windows 11, live guitar over ASIO works with a Focusrite Scarlett Solo and
 Neural DSP Archetype Nolly X, and eight installed VST3 effects processed audio in
@@ -270,10 +274,10 @@ Also `plugins [--rescan]`, `demo <folder>`, `devices` and
 | `crates/ld-media` | Decoding, mixing down, resampling, working copies of long files, waveform peaks, writing WAV, FLAC and MP3. |
 | `crates/ld-dsp` | Effects and their parameter table. |
 | `crates/ld-engine` | Real-time mixing, export, recording, devices. |
-| `crates/ld-vst` | VST3 plugins: finding them, running them, their settings and windows. |
+| `crates/ld-vst` | VST3 and CLAP plugins: finding them, running them, their settings and windows. |
 | `crates/ld-app` | The editor (egui) and the command-line tool. |
 | `installer` | The Windows setup, the portable edition's files and the packaging script. |
-| `vendor/soundcraft` | VST3 host code from SoundCraft. See [what it is and what changed](vendor/soundcraft/VENDORED.md). |
+| `vendor/soundcraft` | VST3 and CLAP host code from SoundCraft. See [what it is and what changed](vendor/soundcraft/VENDORED.md). |
 
 See [architecture](docs/architecture.md) for how they fit together and where new
 features go, the [roadmap](docs/roadmap.md) for what comes next, and the
@@ -293,7 +297,7 @@ code. It comes with **no warranty**. The music you make with it is yours.
 GPL version 3 was chosen because the released program includes ASIO support, and
 Steinberg offers its ASIO SDK under GPL version 3 as one of its two licences.
 
-- The VST3 host code in `vendor/soundcraft` comes from
+- The VST3 and CLAP host code in `vendor/soundcraft` comes from
   [SoundCraft](https://github.com/storytold/soundcraft) and stays under its own
   [MIT](vendor/soundcraft/LICENSE-MIT) or
   [Apache-2.0](vendor/soundcraft/LICENSE-APACHE) licence.

@@ -22,7 +22,7 @@ Wren command line
                                 [--bits 16|24|32]  WAV; FLAC takes 16 or 24
                                 [--kbps 128|192|256|320]  MP3
   wren-cli demo <new-folder>
-  wren-cli plugins [--rescan]   lists the installed VST3 plugins
+  wren-cli plugins [--rescan]   lists the installed VST3 and CLAP plugins
   wren-cli devices
   wren-cli check-audio [--asio DRIVER] [--buffer SAMPLES] [--input]
                                 opens an output (the Windows default unless
