@@ -51,6 +51,11 @@ pub struct Vst3Plugin {
     has_input: bool,
     has_output: bool,
     event_input: bool,
+    /// Whether the next `prepare` activates the sidechain input. (Added by Wren.)
+    want_sidechain: bool,
+    /// The plugin's sidechain input bus, and whether it was activated. (Added by Wren.)
+    aux_input: Option<usize>,
+    sidechain_active: bool,
     held: [bool; 128],
     channels: usize,
     max_block: usize,
@@ -97,6 +102,9 @@ impl Vst3Plugin {
             has_input: false,
             has_output: false,
             event_input: false,
+            want_sidechain: false,
+            aux_input: None,
+            sidechain_active: false,
             held: [false; 128],
             channels: 2,
             max_block: 0,
@@ -149,6 +157,18 @@ impl Vst3Plugin {
         self.inst.is_active() && self.max_block > 0
     }
 
+    /// Asks for the plugin's sidechain input to be activated by the next [`Plugin::prepare`], so
+    /// that [`Plugin::process_with_sidechain`] reaches it. (Added by Wren.)
+    pub fn use_sidechain(&mut self, on: bool) {
+        self.want_sidechain = on;
+    }
+
+    /// Whether the plugin has a sidechain (auxiliary audio) input, as found by the last
+    /// [`Plugin::prepare`]. (Added by Wren.)
+    pub fn has_sidechain_input(&self) -> bool {
+        self.aux_input.is_some()
+    }
+
     /// The editor's size in pixels without opening it (creates and releases a view). For
     /// diagnostics and tests; real plugins expect this on the main thread.
     pub fn editor_size(&self) -> Result<(u32, u32), String> {
@@ -170,6 +190,71 @@ impl Vst3Plugin {
         for u in self.unsynced.iter() {
             u.store(SYNCED, Ordering::Relaxed);
         }
+    }
+
+    /// `process`, with the key for the sidechain bus if there is one. (Split out by Wren.)
+    fn run(&mut self, io: &mut [Vec<f32>], sidechain: Option<&[Vec<f32>]>, frames: usize) {
+        if !self.inst.is_active() || self.max_block == 0 {
+            return;
+        }
+        let ch = self.channels.min(io.len());
+        let frames = io.iter().take(ch).map(Vec::len).fold(frames, usize::min);
+        if frames == 0 || ch == 0 {
+            return;
+        }
+        if self.inst.host().latency_changed.swap(false, Ordering::Relaxed) {
+            self.latency = self.inst.latency() as usize;
+        }
+        let last = u32::try_from(frames - 1).unwrap_or(u32::MAX);
+        for e in &mut self.notes {
+            if e.time() > last {
+                e.set_time(last);
+            }
+        }
+        for c in &mut self.controls {
+            c.0 = c.0.min(last);
+        }
+        let mut start = 0usize;
+        while start < frames {
+            let n = (frames - start).min(self.max_block);
+            let end = u32::try_from(start + n).unwrap_or(u32::MAX);
+            // Feed the main input bus (mono sources fill every bus channel).
+            if self.has_input {
+                feed_input(&mut self.inputs, 0, io, ch, (start, n));
+            }
+            // The key, into the sidechain bus (added by Wren).
+            if let (true, Some(aux), Some(key)) = (self.sidechain_active, self.aux_input, sidechain) {
+                if !key.is_empty() {
+                    feed_input(&mut self.inputs, aux, key, key.len(), (start, n));
+                }
+            }
+            let k = self.notes.iter().position(|e| e.time() >= end).unwrap_or(self.notes.len());
+            let offset = u32::try_from(start).unwrap_or(u32::MAX);
+            let notes = self.notes.get(..k).unwrap_or(&[]);
+            let r = self.inst.process(ProcessInput {
+                frames: n,
+                inputs: &mut self.inputs,
+                outputs: &mut self.outputs,
+                params: &self.pending,
+                controls: &self.controls,
+                notes,
+                offset,
+                project_time: self.position,
+                transport: self.transport.as_ref(),
+            });
+            self.pending.clear();
+            self.notes.drain(..k);
+            self.position = self.position.saturating_add(i64::try_from(n).unwrap_or(0));
+            match r {
+                Ok(()) if self.has_output => {
+                    read_output(&self.outputs, 0, io, ch, (start, n));
+                }
+                Err(e) => log::debug!("{}: {e}", self.info.id),
+                _ => {}
+            }
+            start += n;
+        }
+        self.controls.clear();
     }
 
     /// Inserts keeping the queue time-sorted; drops the event when the queue is full (never
@@ -239,8 +324,11 @@ impl Plugin for Vst3Plugin {
         let mb = max_block.clamp(1, MAX_BLOCK);
         self.channels = channels.clamp(1, MAX_CHANNELS);
         self.max_block = 0;
-        match self.inst.configure(sr, mb, self.channels == 1) {
+        self.sidechain_active = false;
+        match self.inst.configure(sr, mb, self.channels == 1, self.want_sidechain) {
             Ok(layout) => {
+                self.aux_input = layout.aux_input;
+                self.sidechain_active = self.want_sidechain && layout.aux_input.is_some();
                 self.inputs = BusBuffers::new(&layout.inputs, mb);
                 self.outputs = BusBuffers::new(&layout.outputs, mb);
                 self.has_input = layout.inputs.first().is_some_and(|&c| c > 0);
@@ -304,61 +392,11 @@ impl Plugin for Vst3Plugin {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        if !self.inst.is_active() || self.max_block == 0 {
-            return;
-        }
-        let ch = self.channels.min(io.len());
-        let frames = io.iter().take(ch).map(Vec::len).fold(frames, usize::min);
-        if frames == 0 || ch == 0 {
-            return;
-        }
-        if self.inst.host().latency_changed.swap(false, Ordering::Relaxed) {
-            self.latency = self.inst.latency() as usize;
-        }
-        let last = u32::try_from(frames - 1).unwrap_or(u32::MAX);
-        for e in &mut self.notes {
-            if e.time() > last {
-                e.set_time(last);
-            }
-        }
-        for c in &mut self.controls {
-            c.0 = c.0.min(last);
-        }
-        let mut start = 0usize;
-        while start < frames {
-            let n = (frames - start).min(self.max_block);
-            let end = u32::try_from(start + n).unwrap_or(u32::MAX);
-            // Feed the main input bus (mono sources fill every bus channel).
-            if self.has_input {
-                feed_input(&mut self.inputs, 0, io, ch, (start, n));
-            }
-            let k = self.notes.iter().position(|e| e.time() >= end).unwrap_or(self.notes.len());
-            let offset = u32::try_from(start).unwrap_or(u32::MAX);
-            let notes = self.notes.get(..k).unwrap_or(&[]);
-            let r = self.inst.process(ProcessInput {
-                frames: n,
-                inputs: &mut self.inputs,
-                outputs: &mut self.outputs,
-                params: &self.pending,
-                controls: &self.controls,
-                notes,
-                offset,
-                project_time: self.position,
-                transport: self.transport.as_ref(),
-            });
-            self.pending.clear();
-            self.notes.drain(..k);
-            self.position = self.position.saturating_add(i64::try_from(n).unwrap_or(0));
-            match r {
-                Ok(()) if self.has_output => {
-                    read_output(&self.outputs, 0, io, ch, (start, n));
-                }
-                Err(e) => log::debug!("{}: {e}", self.info.id),
-                _ => {}
-            }
-            start += n;
-        }
-        self.controls.clear();
+        self.run(io, None, frames);
+    }
+
+    fn process_with_sidechain(&mut self, io: &mut [Vec<f32>], sidechain: &[Vec<f32>], frames: usize) {
+        self.run(io, Some(sidechain), frames);
     }
 
     fn latency(&self) -> usize {

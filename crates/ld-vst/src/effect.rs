@@ -39,6 +39,8 @@ pub(crate) struct PluginEffect {
     changes: Option<Consumer<Change>>,
     /// The plugin works on buffers of its own, allocated in advance.
     buffers: Vec<Vec<f32>>,
+    /// The same for the key (sidechain) signal.
+    key: Vec<Vec<f32>>,
     sample_rate: u32,
     /// Shared with the host, as plugins can change their delay while running.
     latency: Arc<AtomicUsize>,
@@ -53,6 +55,7 @@ impl PluginEffect {
             graveyard,
             changes: None,
             buffers: vec![vec![0.0; MAX_BLOCK]; 2],
+            key: vec![vec![0.0; MAX_BLOCK]; 2],
             sample_rate,
             latency,
         }
@@ -116,21 +119,11 @@ impl Effect for PluginEffect {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.hand_over_changes();
-        let Some(plugin) = &mut self.plugin else { return };
-        for (left, right) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
-            let frames = left.len().min(right.len());
-            self.buffers[0][..frames].copy_from_slice(&left[..frames]);
-            self.buffers[1][..frames].copy_from_slice(&right[..frames]);
-            plugin.process(&mut self.buffers, frames);
-            // A plugin's bad value must not get into the effects after it.
-            for (out, buffer) in [left, right].into_iter().zip(&self.buffers) {
-                for (o, &s) in out.iter_mut().zip(buffer) {
-                    *o = if s.is_finite() { s } else { 0.0 };
-                }
-            }
-        }
-        self.latency.store(plugin.latency(), Relaxed);
+        self.run(left, right, None);
+    }
+
+    fn process_keyed(&mut self, left: &mut [f32], right: &mut [f32], key_left: &[f32], key_right: &[f32]) {
+        self.run(left, right, Some((key_left, key_right)));
     }
 
     fn tail_seconds(&self) -> f64 {
@@ -140,6 +133,38 @@ impl Effect for PluginEffect {
             return ENDLESS_TAIL_SECONDS;
         }
         (samples as f64 / f64::from(self.sample_rate.max(1))).max(MIN_TAIL_SECONDS)
+    }
+}
+
+impl PluginEffect {
+    fn run(&mut self, left: &mut [f32], right: &mut [f32], key: Option<(&[f32], &[f32])>) {
+        self.hand_over_changes();
+        let Some(plugin) = &mut self.plugin else { return };
+        let mut done = 0;
+        for (left, right) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
+            let frames = left.len().min(right.len());
+            self.buffers[0][..frames].copy_from_slice(&left[..frames]);
+            self.buffers[1][..frames].copy_from_slice(&right[..frames]);
+            match key {
+                Some((key_left, key_right)) => {
+                    for (buffer, from) in self.key.iter_mut().zip([key_left, key_right]) {
+                        let from = from.get(done..done + frames).unwrap_or(&[]);
+                        buffer[..from.len()].copy_from_slice(from);
+                        buffer[from.len()..frames].fill(0.0);
+                    }
+                    plugin.process_with_sidechain(&mut self.buffers, &self.key, frames);
+                }
+                None => plugin.process(&mut self.buffers, frames),
+            }
+            done += frames;
+            // A plugin's bad value must not get into the effects after it.
+            for (out, buffer) in [left, right].into_iter().zip(&self.buffers) {
+                for (o, &s) in out.iter_mut().zip(buffer) {
+                    *o = if s.is_finite() { s } else { 0.0 };
+                }
+            }
+        }
+        self.latency.store(plugin.latency(), Relaxed);
     }
 }
 

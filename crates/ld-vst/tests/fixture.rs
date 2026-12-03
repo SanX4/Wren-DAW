@@ -446,3 +446,72 @@ fn windows_only_open_on_the_main_thread() {
     let error = host.open_window(song.plugin).unwrap_err();
     assert!(error.contains("main thread"), "{error}");
 }
+
+/// "Fixture Key" adds its sidechain input to its main input while the host has
+/// switched the sidechain on.
+fn key_song() -> (Project, MediaLibrary, FxId, TrackId) {
+    let mut project = Project::default();
+    let mut library = MediaLibrary::new(SR);
+    let mut track_of = |project: &mut Project, name: &str, level: f32| {
+        let track = project.add_track(name);
+        let file = format!("{name}.wav");
+        let audio = AudioData::new(vec![vec![level; 4_800]], SR);
+        let media = project.add_media(file.clone().into(), audio.duration(), 1, SR);
+        library.insert(file.into(), LoadedMedia::new(audio, SR));
+        project.add_audio_clip(track, media, 0.0).unwrap();
+        track
+    };
+    let pad = track_of(&mut project, "Pad", 0.25);
+    let kick = track_of(&mut project, "Kick", 0.125);
+    project.track_mut(kick).unwrap().mute = true;
+    let kind = catalog().plugins().find(|p| p.name == "Fixture Key").unwrap().kind.clone();
+    let plugin = project.add_fx(Some(pad), &kind, Default::default()).unwrap();
+    (project, library, plugin, kick)
+}
+
+#[test]
+fn a_plugin_hears_its_sidechain_in_exports() {
+    let mut host = PluginHost::new(catalog());
+    let (mut project, library, plugin, kick) = key_song();
+    let render = |project: &Project, host: &mut PluginHost| {
+        let prepared = prepare(project, &library, options(), &mut host.offline()).unwrap();
+        let left = prepared.run(|_| true).unwrap().audio.left().to_vec();
+        host.collect();
+        left
+    };
+    assert!((render(&project, &mut host)[100] - 0.25).abs() < 1.0e-6, "no key, only the pad");
+    assert!(project.set_fx_sidechain(plugin, Some(kick)));
+    assert!((render(&project, &mut host)[100] - 0.375).abs() < 1.0e-6, "the muted kick reaches the sidechain");
+}
+
+#[test]
+fn switching_the_sidechain_on_and_off_takes_effect_live() {
+    let mut host = PluginHost::new(catalog());
+    let (mut project, library, plugin, kick) = key_song();
+    let (mut controller, mut processor) = engine(SR);
+    let mut level = |project: &Project, host: &mut PluginHost| {
+        assert!(controller.update_with_plugins(project, &library, LiveOptions::default(), host));
+        controller.seek(0.0);
+        controller.play();
+        let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+        processor.process(&mut left, &mut right);
+        controller.stop();
+        processor.process(&mut left.clone(), &mut right);
+        left[1_000]
+    };
+    assert!((level(&project, &mut host) - 0.25).abs() < 1.0e-6);
+    assert_eq!(host.has_sidechain_input(plugin), Some(true));
+    project.set_fx_sidechain(plugin, Some(kick));
+    assert!((level(&project, &mut host) - 0.375).abs() < 1.0e-6, "a new instance with its sidechain on");
+    project.set_fx_sidechain(plugin, None);
+    assert!((level(&project, &mut host) - 0.25).abs() < 1.0e-6, "and off again");
+    host.collect();
+}
+
+#[test]
+fn a_plugin_without_a_sidechain_input_says_so() {
+    let mut host = PluginHost::new(catalog());
+    let song = song(Some(settings(0.25)));
+    live_gain(&song, &mut host);
+    assert_eq!(host.has_sidechain_input(song.plugin), Some(false));
+}

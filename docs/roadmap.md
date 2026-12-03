@@ -27,7 +27,7 @@ Ordered by what a person using Wren would miss first. See
 
 ## 3. Mixing
 
-- Sends, buses and folder tracks.
+- Folder tracks: tracks shown inside the bus they play into.
 - Volume, pan and effect automation.
 - Render stems (one file per track).
 
@@ -43,7 +43,7 @@ VST3 effects work today. Next:
 - Check each commonly used plugin's window.
 - Run plugins in a separate process, so that one crashing cannot take the song
   with it. Until then, autosave limits what a crash can lose.
-- Sidechain input, and automation of plugin settings.
+- Automation of plugin settings.
 - VST3 instruments, once MIDI exists.
 - CLAP.
 - Follow fixes to the borrowed host code (see

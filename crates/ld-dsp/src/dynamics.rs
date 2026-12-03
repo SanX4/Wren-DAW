@@ -65,13 +65,31 @@ impl Effect for Compressor {
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         for (l, r) in left.iter_mut().zip(right) {
-            let wanted = self.curve(gain_to_db(l.abs().max(r.abs())));
-            let coefficient = if wanted < self.reduction { self.attack } else { self.release };
-            self.reduction = flush(wanted + coefficient * (self.reduction - wanted));
-            let gain = db_to_gain(self.reduction + self.makeup);
+            let gain = self.follow(l.abs().max(r.abs()));
             *l *= gain;
             *r *= gain;
         }
+    }
+
+    /// Reacts to the key instead of the audio it turns down, as for ducking.
+    fn process_keyed(&mut self, left: &mut [f32], right: &mut [f32], key_left: &[f32], key_right: &[f32]) {
+        let keys = key_left.iter().zip(key_right);
+        for ((l, r), (a, b)) in left.iter_mut().zip(right.iter_mut()).zip(keys) {
+            let gain = self.follow(a.abs().max(b.abs()));
+            *l *= gain;
+            *r *= gain;
+        }
+    }
+}
+
+impl Compressor {
+    /// Moves the gain reduction towards what a peak of `level` calls for and
+    /// returns the gain to apply.
+    fn follow(&mut self, level: f32) -> f32 {
+        let wanted = self.curve(gain_to_db(level));
+        let coefficient = if wanted < self.reduction { self.attack } else { self.release };
+        self.reduction = flush(wanted + coefficient * (self.reduction - wanted));
+        db_to_gain(self.reduction + self.makeup)
     }
 }
 
@@ -144,6 +162,24 @@ mod tests {
         for (i, o) in input.iter().zip(&out) {
             assert!((i - o).abs() < 1.0e-6);
         }
+    }
+
+    #[test]
+    fn a_keyed_compressor_follows_the_key() {
+        let params = [("threshold", -30.0), ("ratio", 20.0), ("attack", 0.1), ("release", 5.0), ("knee", 0.0)];
+        let quiet = sine(SR as usize / 2, 300.0, db_to_gain(-40.0));
+        let loud_key = sine(quiet.len(), 60.0, 1.0);
+        let silent_key = vec![0.0; quiet.len()];
+        let mut c = make("compressor", &params);
+        let (mut ducked, mut r) = (quiet.clone(), quiet.clone());
+        c.process_keyed(&mut ducked, &mut r, &loud_key, &loud_key);
+        let half = quiet.len() / 2;
+        let drop = gain_to_db(peak(&quiet[half..])) - gain_to_db(peak(&ducked[half..]));
+        assert!(drop > 20.0, "a loud key turns quiet audio down, by {drop} dB");
+        let mut c = make("compressor", &params);
+        let (mut l, mut r) = (quiet.clone(), quiet.clone());
+        c.process_keyed(&mut l, &mut r, &silent_key, &silent_key);
+        assert_eq!(l, quiet, "a silent key leaves it alone");
     }
 
     #[test]

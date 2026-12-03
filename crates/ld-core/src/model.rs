@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Bumped only when an older build could no longer read a newer file correctly.
-/// Version 2 added plugin settings ([`FxSlot::state`]). A project without any
-/// is still written as version 1, so older builds can open it.
-pub const FORMAT_VERSION: u32 = 2;
+/// Version 2 added plugin settings ([`FxSlot::state`]), version 3 routing
+/// between tracks ([`Track::output`], [`Track::sends`], [`FxSlot::sidechain`]).
+/// A project is written in the oldest version that holds what it uses, so
+/// older builds can open it when nothing would be lost.
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Faders at or below this level are treated as silent.
 pub const MIN_VOLUME_DB: f32 = -90.0;
@@ -107,6 +109,25 @@ pub struct Track {
     pub input: InputRouting,
     pub fx: Vec<FxSlot>,
     pub clips: Vec<Clip>,
+    /// The track this one plays into, which makes that track a bus. `None` is
+    /// the master.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<TrackId>,
+    /// Copies of this track's sound sent to other tracks as well.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<TrackSend>,
+}
+
+/// A copy of a track's sound, at its own level, played into another track.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackSend {
+    pub target: TrackId,
+    #[serde(default)]
+    pub volume_db: f32,
+    /// Taken before the track's fader and pan instead of after them. Mute and
+    /// solo still apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pre_fader: bool,
 }
 
 impl Default for Track {
@@ -124,6 +145,8 @@ impl Default for Track {
             input: InputRouting::default(),
             fx: Vec::new(),
             clips: Vec::new(),
+            output: None,
+            sends: Vec::new(),
         }
     }
 }
@@ -223,6 +246,11 @@ pub struct FxSlot {
     /// have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The track whose sound drives this effect (its sidechain or key input).
+    /// The key is taken after that track's effects and before its fader, pan,
+    /// mute and solo, so a muted track can still drive it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<TrackId>,
 }
 
 impl Project {

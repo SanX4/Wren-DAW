@@ -2,7 +2,7 @@
 //! the timeline, inside their source, and fades never exceed the clip.
 
 use crate::model::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 impl Project {
@@ -44,9 +44,23 @@ impl Project {
         id
     }
 
+    /// Removes a track. Tracks that played into it play into the master
+    /// instead, and sends and sidechains from or to it go.
     pub fn remove_track(&mut self, id: TrackId) -> Option<Track> {
         let index = self.track_index(id)?;
-        Some(self.tracks.remove(index))
+        let removed = self.tracks.remove(index);
+        for track in &mut self.tracks {
+            if track.output == Some(id) {
+                track.output = None;
+            }
+            track.sends.retain(|s| s.target != id);
+        }
+        for slot in self.fx_slots_mut() {
+            if slot.sidechain == Some(id) {
+                slot.sidechain = None;
+            }
+        }
+        Some(removed)
     }
 
     /// Moves a track to `new_index`, clamped to the list.
@@ -255,7 +269,7 @@ impl Project {
             self.track(t)?;
         }
         let id = FxId(self.alloc_id());
-        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None };
+        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None, sidechain: None };
         self.fx_chain_mut(track)?.push(slot);
         Some(id)
     }
@@ -286,6 +300,156 @@ impl Project {
             let slot = chain.remove(index);
             chain.insert(new_index.min(chain.len()), slot);
         }
+    }
+
+    // ---- routing --------------------------------------------------------
+
+    /// The tracks `id` plays into directly: its output, the targets of its
+    /// sends, and tracks with an effect it drives. The master is not counted.
+    pub fn feeds(&self, id: TrackId) -> Vec<TrackId> {
+        let Some(track) = self.track(id) else { return Vec::new() };
+        let mut fed: Vec<TrackId> = track.output.into_iter().chain(track.sends.iter().map(|s| s.target)).collect();
+        fed.extend(
+            self.tracks
+                .iter()
+                .filter(|t| t.fx.iter().any(|f| f.sidechain == Some(id)))
+                .map(|t| t.id),
+        );
+        fed
+    }
+
+    /// Whether sound from `from` reaches `to`, directly or through other tracks.
+    pub fn reaches(&self, from: TrackId, to: TrackId) -> bool {
+        let mut seen = HashSet::new();
+        let mut waiting = vec![from];
+        while let Some(t) = waiting.pop() {
+            for next in self.feeds(t) {
+                if next == to {
+                    return true;
+                }
+                if seen.insert(next) {
+                    waiting.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether `from` may play into `to`. Routing that would make a loop is
+    /// refused.
+    pub fn can_route(&self, from: TrackId, to: TrackId) -> bool {
+        from != to && self.track(from).is_some() && self.track(to).is_some() && !self.reaches(to, from)
+    }
+
+    /// Plays a track into another track, or into the master with `None`.
+    /// False, and nothing changes, if that would make a loop.
+    pub fn set_track_output(&mut self, id: TrackId, output: Option<TrackId>) -> bool {
+        if output.is_some_and(|to| !self.can_route(id, to)) {
+            return false;
+        }
+        match self.track_mut(id) {
+            Some(track) => {
+                track.output = output;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Adds a post-fader send at 0 dB. False if there already is one to that
+    /// track, or it would make a loop.
+    pub fn add_send(&mut self, from: TrackId, to: TrackId) -> bool {
+        if !self.can_route(from, to) || self.send(from, to).is_some() {
+            return false;
+        }
+        let Some(track) = self.track_mut(from) else { return false };
+        track.sends.push(TrackSend { target: to, volume_db: 0.0, pre_fader: false });
+        true
+    }
+
+    pub fn remove_send(&mut self, from: TrackId, to: TrackId) {
+        if let Some(track) = self.track_mut(from) {
+            track.sends.retain(|s| s.target != to);
+        }
+    }
+
+    pub fn send(&self, from: TrackId, to: TrackId) -> Option<&TrackSend> {
+        self.track(from)?.sends.iter().find(|s| s.target == to)
+    }
+
+    pub fn send_mut(&mut self, from: TrackId, to: TrackId) -> Option<&mut TrackSend> {
+        self.track_mut(from)?.sends.iter_mut().find(|s| s.target == to)
+    }
+
+    /// The chain an effect is in: `Some(None)` for the master bus.
+    pub fn fx_owner(&self, id: FxId) -> Option<Option<TrackId>> {
+        if self.master.fx.iter().any(|f| f.id == id) {
+            return Some(None);
+        }
+        self.tracks.iter().find(|t| t.fx.iter().any(|f| f.id == id)).map(|t| Some(t.id))
+    }
+
+    /// Drives an effect from another track's sound, or from nothing with
+    /// `None`. False, and nothing changes, if that would make a loop.
+    pub fn set_fx_sidechain(&mut self, id: FxId, source: Option<TrackId>) -> bool {
+        let Some(owner) = self.fx_owner(id) else { return false };
+        if let Some(source) = source {
+            let allowed = match owner {
+                Some(owner) => self.can_route(source, owner),
+                None => self.track(source).is_some(),
+            };
+            if !allowed {
+                return false;
+            }
+        }
+        match self.fx_slot_mut(id) {
+            Some(slot) => {
+                slot.sidechain = source;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether anything is routed other than every track straight into the
+    /// master.
+    pub fn has_routing(&self) -> bool {
+        self.tracks.iter().any(|t| t.output.is_some() || !t.sends.is_empty())
+            || self.fx_slots().any(|f| f.sidechain.is_some())
+    }
+
+    /// Whether some effect takes its key from this track.
+    pub fn drives_effect(&self, id: TrackId) -> bool {
+        self.fx_slots().any(|f| f.sidechain == Some(id))
+    }
+
+    /// The tracks that can be heard. A muted track cannot. While anything is
+    /// soloed, a track can only be heard if it is soloed, plays into a soloed
+    /// track, or a soloed track plays into it (through outputs and sends).
+    pub fn audible_tracks(&self) -> HashSet<TrackId> {
+        let unmuted = self.tracks.iter().filter(|t| !t.mute).map(|t| t.id);
+        if !self.tracks.iter().any(|t| t.solo) {
+            return unmuted.collect();
+        }
+        let carries = |t: &Track| -> Vec<TrackId> { t.output.into_iter().chain(t.sends.iter().map(|s| s.target)).collect() };
+        let spread = |start: Vec<TrackId>, next: &dyn Fn(TrackId) -> Vec<TrackId>| {
+            let mut found: HashSet<TrackId> = start.iter().copied().collect();
+            let mut waiting = start;
+            while let Some(t) = waiting.pop() {
+                for n in next(t) {
+                    if found.insert(n) {
+                        waiting.push(n);
+                    }
+                }
+            }
+            found
+        };
+        let soloed: Vec<TrackId> = self.tracks.iter().filter(|t| t.solo).map(|t| t.id).collect();
+        let downstream = spread(soloed.clone(), &|id| self.track(id).map(carries).unwrap_or_default());
+        let upstream = spread(soloed, &|id| {
+            self.tracks.iter().filter(|t| carries(t).contains(&id)).map(|t| t.id).collect()
+        });
+        unmuted.filter(|id| downstream.contains(id) || upstream.contains(id)).collect()
     }
 
     // ---- markers and tempo ---------------------------------------------
@@ -425,5 +589,63 @@ mod tests {
             assert_eq!(p.fx_chain(target).unwrap().len(), 1);
         }
         assert!(p.add_fx(Some(TrackId(999)), "a", BTreeMap::new()).is_none());
+    }
+
+    #[test]
+    fn routing_that_would_make_a_loop_is_refused() {
+        let mut p = Project::default();
+        let (a, b, c) = (p.add_track("A"), p.add_track("B"), p.add_track("C"));
+        assert!(p.set_track_output(a, Some(b)));
+        assert!(p.add_send(b, c));
+        assert!(!p.set_track_output(c, Some(a)), "C to A to B to C");
+        assert!(!p.add_send(c, a));
+        assert!(!p.set_track_output(a, Some(a)), "into itself");
+        assert!(!p.add_send(b, c), "a second send to the same track");
+        let fx = p.add_fx(Some(a), "compressor", BTreeMap::new()).unwrap();
+        assert!(!p.set_fx_sidechain(fx, Some(c)), "a key from downstream is a loop too");
+        assert!(!p.set_fx_sidechain(fx, Some(a)));
+        let d = p.add_track("D");
+        assert!(p.set_fx_sidechain(fx, Some(d)));
+        assert!(!p.set_track_output(a, Some(d)), "D drives an effect on A");
+        let master_fx = p.add_fx(None, "compressor", BTreeMap::new()).unwrap();
+        assert!(p.set_fx_sidechain(master_fx, Some(c)));
+        assert!(p.reaches(a, c) && p.reaches(d, c) && !p.reaches(c, a));
+        assert!(p.has_routing());
+    }
+
+    #[test]
+    fn removing_a_track_removes_routing_to_it() {
+        let mut p = Project::default();
+        let (a, bus) = (p.add_track("A"), p.add_track("Bus"));
+        let other = p.add_track("Other");
+        p.set_track_output(a, Some(bus));
+        p.add_send(other, bus);
+        let fx = p.add_fx(Some(a), "compressor", BTreeMap::new()).unwrap();
+        p.set_fx_sidechain(fx, Some(bus));
+        p.remove_track(bus);
+        assert_eq!(p.track(a).unwrap().output, None);
+        assert!(p.track(other).unwrap().sends.is_empty());
+        assert_eq!(p.fx_slot(fx).unwrap().sidechain, None);
+        assert!(!p.has_routing());
+    }
+
+    #[test]
+    fn solo_lets_the_tracks_on_a_soloed_tracks_way_be_heard() {
+        let mut p = Project::default();
+        let (guitar, bus, reverb, drums) = (p.add_track("G"), p.add_track("Bus"), p.add_track("Rev"), p.add_track("D"));
+        p.set_track_output(guitar, Some(bus));
+        p.add_send(bus, reverb);
+        assert_eq!(p.audible_tracks().len(), 4);
+        p.track_mut(guitar).unwrap().solo = true;
+        let heard = p.audible_tracks();
+        assert!(heard.contains(&guitar) && heard.contains(&bus) && heard.contains(&reverb));
+        assert!(!heard.contains(&drums));
+        p.track_mut(guitar).unwrap().solo = false;
+        p.track_mut(bus).unwrap().solo = true;
+        let heard = p.audible_tracks();
+        assert!(heard.contains(&guitar), "what plays into a soloed bus is heard");
+        assert!(!heard.contains(&drums));
+        p.track_mut(guitar).unwrap().mute = true;
+        assert!(!p.audible_tracks().contains(&guitar));
     }
 }

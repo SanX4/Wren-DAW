@@ -95,15 +95,17 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     let recording = app.recording_from.is_some();
     match id {
         Some(id) => {
+            routing(app, ui, id);
             let Some(track) = app.session.project.track_mut(id) else { return };
             tracks::pan_drag(ui, &mut track.pan);
             toggle_row(ui, [&mut track.mute, &mut track.solo, &mut track.armed], recording);
         }
-        // The master has neither; hidden copies keep its fader level with
-        // the track faders.
+        // The master has none of these; hidden copies keep its fader level
+        // with the track faders.
         None => {
             ui.scope(|ui| {
                 ui.set_invisible();
+                routing_placeholder(ui);
                 tracks::pan_drag(ui, &mut 0.0);
                 toggle_row(ui, [&mut false, &mut false, &mut false], true);
             });
@@ -141,4 +143,103 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
         None => app.session.project.master.volume_db,
     };
     ui.label(egui::RichText::new(theme::format_db(db)).size(10.5).color(theme::TEXT_DIM));
+}
+
+/// What a track's routing row takes up, for the master strip to match.
+fn routing_placeholder(ui: &mut Ui) {
+    let _ = ui.button("Master");
+    let _ = ui.button("Sends");
+}
+
+/// Where a track plays into, and its sends.
+fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
+    let project = &app.session.project;
+    let Some(track) = project.track(id) else { return };
+    let current = track.output;
+    let name = |t: TrackId| project.track(t).map_or_else(String::new, |t| t.name.clone());
+    // Tracks this one may play into: any that would not make a loop.
+    let targets: Vec<(TrackId, String)> = project
+        .tracks
+        .iter()
+        .filter(|t| Some(t.id) == current || project.can_route(id, t.id))
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+    let sends: Vec<(TrackId, String)> = track.sends.iter().map(|s| (s.target, name(s.target))).collect();
+    let shown = current.map_or_else(|| "Master".to_string(), name);
+
+    let mut output = None;
+    egui::ComboBox::from_id_salt(("output", id))
+        .width(STRIP_WIDTH - 14.0)
+        .selected_text(egui::RichText::new(shown).size(11.0))
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "Master").clicked() {
+                output = Some(None);
+            }
+            for (target, name) in &targets {
+                if ui.selectable_label(current == Some(*target), name).clicked() {
+                    output = Some(Some(*target));
+                }
+            }
+        })
+        .response
+        .on_hover_text("Where this track plays into. A track that others play into works as a bus.");
+    if let Some(output) = output.filter(|&o| o != current) {
+        app.session.begin("Change output");
+        app.session.project.set_track_output(id, output);
+    }
+
+    let label = if sends.is_empty() { "Sends".to_string() } else { format!("Sends {}", sends.len()) };
+    ui.menu_button(egui::RichText::new(label).size(11.0), |ui| {
+        ui.set_min_width(260.0);
+        let mut remove = None;
+        if sends.is_empty() {
+            ui.label(egui::RichText::new("A send plays a copy of this track into another track too.").color(theme::TEXT_DIM));
+        }
+        for (target, name) in &sends {
+            ui.horizontal(|ui| {
+                ui.add_sized([70.0, 18.0], egui::Label::new(name.as_str()).truncate());
+                let Some(send) = app.session.project.send_mut(id, *target) else { return };
+                ui.add(
+                    egui::Slider::new(&mut send.volume_db, ld_core::MIN_VOLUME_DB..=ld_core::MAX_VOLUME_DB)
+                        .fixed_decimals(1)
+                        .suffix(" dB"),
+                )
+                .on_hover_text("Send level");
+                let mut pre = send.pre_fader;
+                if ui.checkbox(&mut pre, "Pre").on_hover_text("Taken before the fader and pan").changed() {
+                    app.session.begin("Change send");
+                    if let Some(send) = app.session.project.send_mut(id, *target) {
+                        send.pre_fader = pre;
+                    }
+                }
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(*target);
+                }
+            });
+        }
+        if let Some(target) = remove {
+            app.session.begin("Remove send");
+            app.session.project.remove_send(id, target);
+        }
+        ui.separator();
+        let project = &app.session.project;
+        let open: Vec<(TrackId, String)> = project
+            .tracks
+            .iter()
+            .filter(|t| project.send(id, t.id).is_none() && project.can_route(id, t.id))
+            .map(|t| (t.id, t.name.clone()))
+            .collect();
+        ui.menu_button("Add send to", |ui| {
+            if open.is_empty() {
+                ui.label(egui::RichText::new("No track it could send to without a loop.").color(theme::TEXT_DIM));
+            }
+            for (target, name) in &open {
+                if ui.button(name).clicked() {
+                    app.session.begin("Add send");
+                    app.session.project.add_send(id, *target);
+                    ui.close();
+                }
+            }
+        });
+    });
 }

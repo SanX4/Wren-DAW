@@ -63,6 +63,9 @@ cannot detect locks or I/O, so check those in review.
   Windows ignores letter case.
 - **The microphone is open only while a track is armed**, and opening a project
   never arms one.
+- **Routing never loops.** `Project::can_route` refuses an output, send or
+  sidechain that would close one, and loading a file puts routing back one
+  connection at a time through the same checks.
 
 ## Long files
 
@@ -86,6 +89,39 @@ Playing it is `ld-engine/src/stream.rs`:
   a take stays lined up.
 - **Offline rendering** has no disk thread. The processor reads the working copy
   itself, and the export fails if it cannot.
+
+## Routing
+
+A track's `output` names the track it plays into (`None`: the master), its
+`sends` play copies into other tracks, and an `FxSlot::sidechain` names the track
+whose sound drives that effect. A track that receives anything is a bus; there
+is no separate kind of track. `Project::feeds` lists all three kinds of
+connection and is what loop checks and the engine's order are built on.
+
+- **Order.** `graph::compile` sorts the tracks so that each runs after every
+  track it hears. Routing to a track that runs earlier could only come from a
+  loop, and is dropped.
+- **Buffers.** Each receiving track, and each effect with a key, gets a block
+  buffer (`Graph::buses`) made at compile time. The audio thread clears them at
+  the start of a block; tracks add into them as they run.
+- **Taps.** A track runs: own clips and input, then its bus, then its effects
+  (a keyed effect reads its key bus through `Effect::process_keyed`). Keys and
+  pre-fader sends are taken there, then the fader and pan, then post-fader sends
+  and the output.
+- **Mute and solo.** `Project::audible_tracks`: while anything is soloed, the
+  tracks feeding a soloed track and those it feeds stay audible. An inaudible
+  track's fader and sends are at zero; its keys still sound. An export keeps the
+  effects of an inaudible track that drives a key.
+- **Plugin delay.** Each connection has its own delay line. Everything that
+  reaches a track's bus, or the master, is held back to meet the latest arrival,
+  and a track's own clips wait for its bus. A key is held back to meet the audio
+  at its effect; a key that arrives later cannot be helped. Monitored tracks are
+  never held back.
+- **Tails.** `Graph::tail_seconds` adds tails along each way to the master and
+  takes the longest.
+- **File format.** Routing needs format 3, so that an earlier build refuses the
+  file rather than mixing every track into the master and dropping the routing
+  when it saves.
 
 ## The practice click
 
@@ -175,8 +211,14 @@ itself is borrowed from SoundCraft
 - **Export** makes new instances in offline mode on the main thread
   (`render::prepare`), then renders on a worker. It refuses to run if an active
   plugin is missing or its settings cannot be restored.
-- **Delay compensation.** Tracks are delayed to match the slowest one, and the
-  export trims the delay from the start. Tracks being monitored are not delayed.
+- **Delay compensation.** Along every way to the master, sound is delayed to
+  match the slowest (see Routing), and the export trims the delay from the
+  start. Tracks being monitored are not delayed.
+- **Sidechain.** A VST3 plugin's first auxiliary input bus is its sidechain. The
+  host activates it only for a slot that has a key, and VST3 allows that only
+  while the plugin is inactive, so turning a key on or off makes a new instance
+  that carries on with the settings of the old one. A plugin without such a bus
+  is left as it is and ignores the key.
 - **Scanning** loads each plugin file in a copy of the program
   (`--scan-vst3`), so a crash or hang costs only that copy. Instances in use are
   not isolated like this.
@@ -226,11 +268,10 @@ This is what would stop a crashing plugin from taking the editor down. Audio
 would cross processes through shared memory within one callback, and each
 plugin window would have to belong to the other process.
 
-### Sends, buses and folder tracks
+### Folder tracks
 
-Today each track mixes straight into the master. `Processor::render_block` would
-need to process the strips in dependency order into bus buffers allocated at
-compile time.
+Buses exist (see Routing). Folder tracks would only show the tracks that play
+into a bus inside it, in the track list.
 
 ### Automation
 

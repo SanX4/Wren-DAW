@@ -206,6 +206,11 @@ pub trait Plugin: Send {
     fn param(&self, id: &str) -> Option<f32>;
     /// In-place processing of `channels` planar buffers each `frames` long.
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize);
+    /// `process` with a key (sidechain) signal, planar like `io`. Plugins without a sidechain
+    /// input ignore it. (Added by Wren.)
+    fn process_with_sidechain(&mut self, io: &mut [Vec<f32>], _sidechain: &[Vec<f32>], frames: usize) {
+        self.process(io, frames);
+    }
     /// Processing latency in samples (for delay compensation).
     fn latency(&self) -> usize {
         0

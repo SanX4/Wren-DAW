@@ -41,6 +41,16 @@ Copy these again if the code is ever updated.
    added, and it shares `load_into` with `Instance::load_state`.
 7. `vst3-host/src/plugin.rs`: the editor implements `state_changed`, true after
    the plugin calls `restartComponent`.
+8. `dsp`: `Plugin::process_with_sidechain`, which by default ignores the key
+   and calls `process`.
+9. `vst3-host`, for sidechains: `Instance::configure` takes a `sidechain` flag
+   and then also activates the first auxiliary audio input bus, which
+   `Layout::aux_input` names. `Vst3Plugin` has `use_sidechain` (for the next
+   `prepare`), `has_sidechain_input`, and `process_with_sidechain`, which feeds
+   the key into that bus; it and `process` share `Vst3Plugin::run`.
+10. `vst3-host/tests`: the test plugin has a "Fixture Key" class with a
+    sidechain input, so the class counts in `tests/it/fixture_e2e.rs` and
+    `tests/common/mod.rs` are 7.
 
 ## Running its tests
 

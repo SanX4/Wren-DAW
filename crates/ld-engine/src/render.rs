@@ -4,8 +4,9 @@ use crate::controller::{Controller, LiveOptions, engine};
 use crate::external::{EffectProvider, NoPlugins};
 use crate::library::MediaLibrary;
 use crate::processor::{MAX_BLOCK, Processor};
-use ld_core::Project;
+use ld_core::{Project, TrackId};
 use ld_media::{AudioData, resample};
+use std::collections::HashSet;
 use std::fmt;
 
 /// Longest effect tail that will be rendered.
@@ -135,12 +136,14 @@ pub fn prepare(
 
     let mut project = project.clone();
     project.loop_enabled = false;
-    let any_solo = project.tracks.iter().any(|t| t.solo);
+    let audible = project.audible_tracks();
+    let keys: HashSet<TrackId> = project.fx_slots().filter_map(|f| f.sidechain).collect();
     for track in &mut project.tracks {
         // Live monitoring has no place in an export.
         track.monitor = false;
-        // Effects that cannot be heard are not worth loading.
-        if track.mute || (any_solo && !track.solo) {
+        // Effects that cannot be heard are not worth loading, unless the
+        // track drives another effect.
+        if !audible.contains(&track.id) && !keys.contains(&track.id) {
             track.fx.clear();
         }
         track.fx.retain(|f| !f.bypass);

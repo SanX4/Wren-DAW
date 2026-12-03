@@ -53,7 +53,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | Area | What you get |
 |---|---|
 | **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. A file longer than five minutes is played from disk. |
-| **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. |
+| **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. Any track can be a bus: play other tracks into it, or send copies to it from before or after their faders. Another track can drive the built-in compressor, or a VST3 plugin's sidechain input, for ducking. |
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 effects with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. |
 | **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
@@ -178,12 +178,17 @@ are. These are the keys Wren starts with:
 - Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
   still being recorded is not part of the recovery copy.
 - **No MIDI or virtual instruments.** VST3 *effects* only; no VST2 or CLAP.
-- No sends, buses or folder tracks, automation, takes and comping, or
-  time-stretching.
+- No folder tracks, automation, takes and comping, or time-stretching.
 - Undo covers the changes a plugin reports, such as turned knobs. What a plugin
   changes without reporting it is saved but not undone. Ctrl+Z works in Wren's
   own window, not in a plugin's.
-- Plugins get no sidechain input.
+- A sidechain key is taken after its track's effects and before its fader, pan,
+  mute and solo; there is no choice of another point. Of the built-in effects
+  only the compressor takes a key. Turning a plugin's sidechain on or off loads
+  the plugin again, which takes as long as adding it.
+- A key that goes through more plugin delay than the audio it drives reaches the
+  effect late by the difference.
+- Sends are stereo and have a level but no pan of their own.
 - A file of up to five minutes is held in memory, about 23 MB per minute of
   stereo at 48 kHz. A longer one is copied to the Windows temporary folder and
   played from there; the copy takes that much disk space per minute for as long

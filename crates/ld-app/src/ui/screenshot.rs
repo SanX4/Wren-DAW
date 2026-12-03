@@ -2,7 +2,7 @@
 //! It captures only this window's own pixels, never the rest of the screen.
 //!
 //! `wren project.wren --screenshot out.png
-//! [--show fx|plugin|render|audio|help|shortcuts|practice|practice-running|practice-quote]
+//! [--show fx|plugin|mixer|render|audio|help|shortcuts|practice|practice-running|practice-quote]
 //! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -134,6 +134,7 @@ impl App {
                         self.window_wanted = Some(slot);
                     }
                 }
+                Some("mixer") => self.show_mixer = true,
                 Some("render") => self.open_render_dialog(),
                 Some("audio") => self.open_audio_settings(),
                 Some("help") => self.dialog = Some(dialogs::Dialog::Help),

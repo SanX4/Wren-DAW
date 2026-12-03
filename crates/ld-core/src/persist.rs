@@ -57,7 +57,13 @@ impl From<serde_json::Error> for PersistError {
 pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
     let mut stored = project.clone();
     // The oldest format that holds everything, so older builds open what they can.
-    stored.format_version = if project.fx_slots().any(|f| f.state.is_some()) { FORMAT_VERSION } else { 1 };
+    stored.format_version = if project.has_routing() {
+        3
+    } else if project.fx_slots().any(|f| f.state.is_some()) {
+        2
+    } else {
+        1
+    };
     let base = parent_dir(path);
     for media in &mut stored.media {
         if let Ok(relative) = media.path.strip_prefix(&base) {
@@ -226,6 +232,31 @@ pub(crate) fn sanitize(project: &mut Project) {
         }
     }
 
+    // Routing is put back one connection at a time, which drops connections
+    // to tracks that do not exist and any that would close a loop.
+    let mut outputs = Vec::new();
+    let mut sends = Vec::new();
+    for track in &mut project.tracks {
+        outputs.push((track.id, track.output.take()));
+        sends.extend(track.sends.drain(..).map(|s| (track.id, s)));
+    }
+    let keys: Vec<(FxId, TrackId)> =
+        project.fx_slots_mut().filter_map(|f| Some((f.id, f.sidechain.take()?))).collect();
+    for (id, output) in outputs {
+        project.set_track_output(id, output);
+    }
+    for (from, send) in sends {
+        if project.add_send(from, send.target) {
+            if let Some(added) = project.send_mut(from, send.target) {
+                added.volume_db = volume(send.volume_db);
+                added.pre_fader = send.pre_fader;
+            }
+        }
+    }
+    for (fx, source) in keys {
+        project.set_fx_sidechain(fx, Some(source));
+    }
+
     project.loop_region = project
         .loop_region
         .map(|r| Region::new(time(r.start), time(r.end)))
@@ -356,6 +387,56 @@ mod tests {
         let loaded = load(&file).unwrap();
         assert_eq!(loaded, project);
         assert_eq!(loaded.master.fx[0].state.as_ref().unwrap().bytes(), settings);
+    }
+
+    #[test]
+    fn routing_is_saved_and_needs_the_newest_format() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let (a, bus) = (project.add_track("A"), project.add_track("Bus"));
+        save(&project, &file).unwrap();
+        let version = || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap()["format_version"].clone();
+        assert_eq!(version(), 1);
+        assert!(project.set_track_output(a, Some(bus)));
+        assert!(project.add_send(a, bus));
+        let send = project.send_mut(a, bus).unwrap();
+        send.volume_db = -6.0;
+        send.pre_fader = true;
+        let fx = project.master.fx[0].id;
+        assert!(project.set_fx_sidechain(fx, Some(a)));
+        save(&project, &file).unwrap();
+        assert_eq!(version(), 3, "an older build would mix it wrongly, so it must refuse it");
+        assert_eq!(load(&file).unwrap(), project);
+    }
+
+    #[test]
+    fn damaged_routing_is_dropped() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        fs::write(
+            &file,
+            r#"{
+              "format_version": 3,
+              "tracks": [
+                {"id": 1, "output": 2, "sends": [{"target": 99}, {"target": 1}, {"target": 2, "volume_db": 900}, {"target": 2}]},
+                {"id": 2, "output": 1, "fx": [{"id": 3, "kind": "compressor", "sidechain": 2}]},
+                {"id": 4, "output": 4, "fx": [{"id": 5, "kind": "compressor", "sidechain": 1}]}
+              ],
+              "master": {"fx": [{"id": 6, "kind": "compressor", "sidechain": 42}]}
+            }"#,
+        )
+        .unwrap();
+        let p = load(&file).unwrap();
+        let (one, two, four) = (&p.tracks[0], &p.tracks[1], &p.tracks[2]);
+        assert_eq!(one.output, Some(TrackId(2)));
+        assert_eq!(two.output, None, "it would close a loop");
+        assert_eq!(one.sends.len(), 1, "missing, self, and repeated targets go");
+        assert_eq!(one.sends[0].volume_db, MAX_VOLUME_DB);
+        assert_eq!(two.fx[0].sidechain, None, "a track cannot key itself");
+        assert_eq!(four.output, None);
+        assert_eq!(four.fx[0].sidechain, Some(TrackId(1)));
+        assert_eq!(p.master.fx[0].sidechain, None);
     }
 
     #[test]

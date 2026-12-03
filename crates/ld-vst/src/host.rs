@@ -65,6 +65,11 @@ struct Live {
     settling: Option<Instant>,
     window_open: bool,
     warning: Option<&'static str>,
+    /// Whether its sidechain input was activated, which can only be decided
+    /// when an instance is made.
+    keyed: bool,
+    /// Whether it has a sidechain input at all.
+    sidechain_input: bool,
 }
 
 impl Live {
@@ -289,7 +294,8 @@ impl PluginHost {
 
     // ---- instances ------------------------------------------------------
 
-    fn load(&self, slot: &FxSlot, sample_rate: u32, offline: bool) -> Result<(Box<dyn Plugin>, Option<&'static str>), String> {
+    /// Makes an instance. The third value says whether it has a sidechain input.
+    fn load(&self, slot: &FxSlot, sample_rate: u32, offline: bool) -> Result<(Box<dyn Plugin>, Option<&'static str>, bool), String> {
         let Some(entry) = self.catalog.find(&slot.kind) else {
             return Err(if self.scan.is_some() {
                 "Still looking for plugins.".to_string()
@@ -305,7 +311,9 @@ impl PluginHost {
         let mut plugin = soundcraft_vst3_host::instantiate_plugin(&slot.kind).map_err(|e| e.to_string())?;
         // The host library has prepared it; this sets it up the engine's way.
         plugin.set_offline(offline);
+        plugin.use_sidechain(slot.sidechain.is_some());
         plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
+        let sidechain_input = plugin.has_sidechain_input();
         if !plugin.is_active() {
             return Err("It does not work with stereo audio at this sample rate.".to_string());
         }
@@ -322,7 +330,7 @@ impl PluginHost {
                 plugin.load_state(&own);
             }
         }
-        Ok((Box::new(plugin), warning))
+        Ok((Box::new(plugin), warning, sidechain_input))
     }
 
     /// For an export: new instances, set up for rendering, that the editor
@@ -503,6 +511,12 @@ impl PluginHost {
         soundcraft_vst3_host::shutdown();
     }
 
+    /// Whether the plugin in a slot has a sidechain input. `None` while no
+    /// instance of it is running.
+    pub fn has_sidechain_input(&self, id: FxId) -> Option<bool> {
+        self.live.get(&id).map(|l| l.sidechain_input)
+    }
+
     /// The file a plugin is in, if the catalog knows it.
     pub fn file_of(&self, kind: &str) -> Option<&Path> {
         self.catalog.find(kind).map(|p| p.file.as_path())
@@ -519,10 +533,18 @@ impl EffectProvider for PluginHost {
         if !crate::is_vst3(&slot.kind) {
             return None;
         }
+        let keyed = slot.sidechain.is_some();
+        // A plugin without a sidechain input works the same either way.
+        let mut settings = None;
         if let Some(live) = self.live.get_mut(&slot.id) {
             if live.kind == slot.kind && running(live.instance) {
-                live.reported = live.latency.load(Relaxed);
-                return Some(Supplied { instance: live.instance, effect: None, latency: live.reported });
+                if live.keyed == keyed || !live.sidechain_input {
+                    live.reported = live.latency.load(Relaxed);
+                    return Some(Supplied { instance: live.instance, effect: None, latency: live.reported });
+                }
+                // Its sidechain input is switched on or off by making a new
+                // instance, which carries on with the settings it has now.
+                settings = live.reader.as_mut().and_then(|r| r.save_state()).map(Blob::new);
             }
         }
         if self.failed.get(&slot.id).is_some_and(|f| f.0 == slot.kind) {
@@ -531,7 +553,15 @@ impl EffectProvider for PluginHost {
         if let Some(mut replaced) = self.live.remove(&slot.id) {
             replaced.close_window();
         }
-        let (mut plugin, warning) = match self.load(slot, sample_rate, false) {
+        let carried;
+        let slot = match settings {
+            Some(state) => {
+                carried = FxSlot { state: Some(state), ..slot.clone() };
+                &carried
+            }
+            None => slot,
+        };
+        let (mut plugin, warning, sidechain_input) = match self.load(slot, sample_rate, false) {
             Ok(loaded) => loaded,
             Err(reason) => {
                 self.failed.insert(slot.id, (slot.kind.clone(), reason));
@@ -565,6 +595,8 @@ impl EffectProvider for PluginHost {
                 settling: Some(Instant::now()),
                 window_open: false,
                 warning,
+                keyed,
+                sidechain_input,
             },
         );
         Some(Supplied { instance, effect: Some(Box::new(effect)), latency: reported })
@@ -588,13 +620,13 @@ impl EffectProvider for Offline<'_> {
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, _running: &dyn Fn(u64) -> bool) -> Option<Supplied> {
         let name = slot.name.as_deref().unwrap_or(&slot.kind);
         match self.host.load(slot, sample_rate, true) {
-            Ok((plugin, None)) => {
+            Ok((plugin, None, _)) => {
                 let effect = PluginEffect::new(plugin, sample_rate, self.host.graveyard.clone());
                 let latency = effect.latency().load(Relaxed);
                 Some(Supplied { instance: self.host.new_instance(), effect: Some(Box::new(effect)), latency })
             }
             // Rendering with other settings than the ones heard would be wrong.
-            Ok((_, Some(warning))) => {
+            Ok((_, Some(warning), _)) => {
                 self.problems.push(format!("{name}: {warning}"));
                 None
             }

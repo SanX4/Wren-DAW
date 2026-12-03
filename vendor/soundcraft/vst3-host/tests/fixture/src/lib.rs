@@ -1,4 +1,4 @@
-//! Test-only VST3 plugin for soundcraft-vst3-host (six audio module classes):
+//! Test-only VST3 plugin for soundcraft-vst3-host (seven audio module classes):
 //!
 //! - "Fixture Gain" (`Fx`): stereo or mono in → out × gain, with a separate edit controller
 //!   (connected through IConnectionPoint, synced through the component state). Params: 7 "Gain"
@@ -17,6 +17,9 @@
 //!   of output bus 0 when the host's buffers match the advertised layout (2.0 when the host set it
 //!   up and runs it with `kOffline`), -1.0 when they do not or when `process` gets another
 //!   `processMode` than `setupProcessing` did. Report 3 samples of latency.
+//! - "Fixture Key" (`Fx|Dynamics`, added by Wren): a stereo main input and a stereo auxiliary
+//!   ("Sidechain") input. Its output is the main input plus the sidechain input while the host
+//!   has activated the sidechain bus, and the main input alone otherwise.
 //!
 //! The module checks the host's module lifecycle the way real plugins depend on it (see "module
 //! lifecycle" below) and aborts the process when it is broken.
@@ -38,6 +41,7 @@ const WIDE16_CID: TUID = uid(0x5C0A1D03, 0x11112222, 0x33334444, 0x55556666);
 const WIDE65B_CID: TUID = uid(0x5C0A1D04, 0x11112222, 0x33334444, 0x55556666);
 const WIDE65_CID: TUID = uid(0x5C0A1D05, 0x11112222, 0x33334444, 0x55556666);
 const WIDE32_CID: TUID = uid(0x5C0A1D06, 0x11112222, 0x33334444, 0x55556666);
+const KEY_CID: TUID = uid(0x5C0A1D07, 0x11112222, 0x33334444, 0x55556666);
 
 fn copy_c8(src: &str, dst: &mut [c_char]) {
     for (d, s) in dst.iter_mut().zip(src.bytes().chain(std::iter::once(0))) {
@@ -732,6 +736,118 @@ impl IAudioProcessorTrait for Wide {
     }
 }
 
+// ---- sidechain (added by Wren) ---------------------------------------------------------------
+
+struct Key {
+    /// Whether the host activated the sidechain bus.
+    keyed: AtomicBool,
+    _live: Live,
+}
+
+impl Class for Key {
+    type Interfaces = (IComponent, IAudioProcessor);
+}
+
+impl IPluginBaseTrait for Key {
+    unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        kResultOk
+    }
+    unsafe fn terminate(&self) -> tresult {
+        kResultOk
+    }
+}
+
+impl IComponentTrait for Key {
+    unsafe fn getControllerClassId(&self, _class_id: *mut TUID) -> tresult {
+        kNotImplemented
+    }
+    unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
+        kResultOk
+    }
+    unsafe fn getBusCount(&self, media: MediaType, dir: BusDirection) -> i32 {
+        match (media == MediaTypes_::kAudio as MediaType, dir == BusDirections_::kInput as BusDirection) {
+            (true, true) => 2,
+            (true, false) => 1,
+            _ => 0,
+        }
+    }
+    unsafe fn getBusInfo(&self, media: MediaType, dir: BusDirection, index: i32, bus: *mut BusInfo) -> tresult {
+        let inputs = if dir == BusDirections_::kInput as BusDirection { 2 } else { 1 };
+        if media != MediaTypes_::kAudio as MediaType || !(0..inputs).contains(&index) {
+            return kInvalidArgument;
+        }
+        if index == 0 {
+            audio_bus(bus, dir, "Main");
+        } else {
+            audio_bus(bus, dir, "Sidechain");
+            let b = unsafe { &mut *bus };
+            b.busType = BusTypes_::kAux as BusType;
+            b.flags = 0;
+        }
+        kResultOk
+    }
+    unsafe fn getRoutingInfo(&self, _i: *mut RoutingInfo, _o: *mut RoutingInfo) -> tresult {
+        kNotImplemented
+    }
+    unsafe fn activateBus(&self, media: MediaType, dir: BusDirection, index: i32, state: TBool) -> tresult {
+        if media == MediaTypes_::kAudio as MediaType && dir == BusDirections_::kInput as BusDirection && index == 1 {
+            self.keyed.store(state != 0, Ordering::Relaxed);
+        }
+        kResultOk
+    }
+    unsafe fn setActive(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+}
+
+impl IAudioProcessorTrait for Key {
+    unsafe fn setBusArrangements(&self, _i: *mut SpeakerArrangement, n_in: i32, _o: *mut SpeakerArrangement, n_out: i32) -> tresult {
+        if n_in == 2 && n_out == 1 { kResultOk } else { kResultFalse }
+    }
+    unsafe fn getBusArrangement(&self, _dir: BusDirection, _index: i32, arr: *mut SpeakerArrangement) -> tresult {
+        unsafe { *arr = SpeakerArr::kStereo };
+        kResultOk
+    }
+    unsafe fn canProcessSampleSize(&self, size: i32) -> tresult {
+        if size == SymbolicSampleSizes_::kSample32 as i32 { kResultOk } else { kNotImplemented }
+    }
+    unsafe fn getLatencySamples(&self) -> u32 {
+        0
+    }
+    unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+        kResultOk
+    }
+    unsafe fn setProcessing(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        let d = unsafe { &*data };
+        let frames = d.numSamples.max(0) as usize;
+        if d.numInputs < 2 || d.numOutputs < 1 || frames == 0 {
+            return kResultOk;
+        }
+        let main = unsafe { channels(&*d.inputs, frames) };
+        let key = unsafe { channels(&*d.inputs.add(1), frames) };
+        let keyed = self.keyed.load(Ordering::Relaxed);
+        for (c, out) in unsafe { channels(&*d.outputs, frames) }.into_iter().enumerate() {
+            for i in 0..frames {
+                let from_key = if keyed { key.get(c).map_or(0.0, |k| k[i]) } else { 0.0 };
+                out[i] = main.get(c).map_or(0.0, |m| m[i]) + from_key;
+            }
+        }
+        kResultOk
+    }
+    unsafe fn getTailSamples(&self) -> u32 {
+        0
+    }
+}
+
 // ---- factory -------------------------------------------------------------------------------
 
 struct Factory {
@@ -742,7 +858,7 @@ impl Class for Factory {
     type Interfaces = (IPluginFactory2,);
 }
 
-const CLASSES: [(TUID, &str, &str, &str); 7] = [
+const CLASSES: [(TUID, &str, &str, &str); 8] = [
     (GAIN_CID, "Audio Module Class", "Fixture Gain", "Fx"),
     (GAIN_CTRL_CID, "Component Controller Class", "Fixture Gain", ""),
     (SYNTH_CID, "Audio Module Class", "Fixture Synth", "Instrument|Synth"),
@@ -750,6 +866,7 @@ const CLASSES: [(TUID, &str, &str, &str); 7] = [
     (WIDE32_CID, "Audio Module Class", "Fixture Wide 32 buses", "Fx"),
     (WIDE65B_CID, "Audio Module Class", "Fixture Wide 65 buses", "Fx"),
     (WIDE65_CID, "Audio Module Class", "Fixture Wide 65 channels", "Fx"),
+    (KEY_CID, "Audio Module Class", "Fixture Key", "Fx|Dynamics"),
 ];
 
 impl IPluginFactoryTrait for Factory {
@@ -797,6 +914,8 @@ impl IPluginFactoryTrait for Factory {
             .find_map(|(c, layout)| (c == cid).then_some(layout))
         {
             ComWrapper::new(Wide { buses, channels, mode: AtomicI32::new(-1), _live: Live::new(&OBJECTS) }).to_com_ptr::<FUnknown>()
+        } else if cid == KEY_CID {
+            ComWrapper::new(Key { keyed: AtomicBool::new(false), _live: Live::new(&OBJECTS) }).to_com_ptr::<FUnknown>()
         } else {
             None
         };

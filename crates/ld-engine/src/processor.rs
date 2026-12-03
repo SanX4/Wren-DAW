@@ -1,6 +1,6 @@
 //! The audio-thread half of the engine. Nothing here allocates or frees.
 
-use crate::graph::{ClipNode, Graph, Strip};
+use crate::graph::{ClipNode, Delay, Graph, Stereo, Strip};
 use crate::practice::{PracticeClick, PracticeSettings};
 use crate::shared::Shared;
 use ld_core::InputRouting;
@@ -74,17 +74,6 @@ impl MonitorFeed {
     }
 }
 
-struct Stereo {
-    left: Box<[f32; MAX_BLOCK]>,
-    right: Box<[f32; MAX_BLOCK]>,
-}
-
-impl Stereo {
-    fn new() -> Self {
-        Self { left: Box::new([0.0; MAX_BLOCK]), right: Box::new([0.0; MAX_BLOCK]) }
-    }
-}
-
 pub struct Processor {
     sample_rate: u32,
     graph: Box<Graph>,
@@ -104,6 +93,8 @@ pub struct Processor {
     ramp: f32,
     envelope: Box<[f32; MAX_BLOCK]>,
     track: Stereo,
+    /// A copy of a track's sound on its way somewhere else.
+    copy: Stereo,
     mix: Stereo,
     gain_coefficient: f32,
     clip_limit: i64,
@@ -139,6 +130,7 @@ impl Processor {
             ramp: 0.0,
             envelope: Box::new([0.0; MAX_BLOCK]),
             track: Stereo::new(),
+            copy: Stereo::new(),
             mix: Stereo::new(),
             gain_coefficient: smoothing_coefficient(GAIN_SMOOTHING_SECONDS, sample_rate as f32),
             clip_limit: i64::MAX,
@@ -295,7 +287,9 @@ impl Processor {
                     self.ramp = 0.0;
                     // Audio from the old position must not follow the jump.
                     for track in &mut self.graph.tracks {
-                        track.delay.clear();
+                        for delay in track.delays() {
+                            delay.clear();
+                        }
                     }
                     // A take is not interrupted to wait.
                     if self.playing && !self.stopping && !self.shared.capturing.load(Relaxed) {
@@ -386,11 +380,19 @@ impl Processor {
         self.mix.left[..frames].fill(0.0);
         self.mix.right[..frames].fill(0.0);
 
+        for bus in &mut self.graph.buses {
+            bus.left[..frames].fill(0.0);
+            bus.right[..frames].fill(0.0);
+        }
+
         let channels = self.monitor.as_ref().map_or(0, |m| m.channels);
         let coefficient = self.gain_coefficient;
         let transport = self.transport();
         let (mut missed, offline) = (false, self.offline);
-        for track in &mut self.graph.tracks {
+        let graph = &mut *self.graph;
+        // Tracks run in order, so whatever plays into a track is in its bus
+        // before the track runs.
+        for track in &mut graph.tracks {
             let left = &mut self.track.left[..frames];
             let right = &mut self.track.right[..frames];
             left.fill(0.0);
@@ -406,14 +408,31 @@ impl Processor {
             if let Some(routing) = track.monitor {
                 add_input(routing, &self.input, channels, self.input_frames, left, right);
             }
-            run_strip(&mut track.strip, left, right, coefficient, &transport);
-            track.delay.process(left, right);
-            for (m, s) in self.mix.left.iter_mut().zip(left.iter()) {
-                *m += *s;
+            track.own_delay.process(left, right);
+            if let Some(bus) = track.input {
+                let bus = &graph.buses[bus];
+                add(left, right, &bus.left[..frames], &bus.right[..frames]);
             }
-            for (m, s) in self.mix.right.iter_mut().zip(right.iter()) {
-                *m += *s;
+            run_effects(&mut track.strip, &graph.buses, left, right, &transport);
+            // Keys and pre-fader sends are taken before the fader.
+            for key in &mut track.keys {
+                let bus = &mut graph.buses[key.bus];
+                pass_on(left, right, &mut self.copy, &mut key.delay, None, &mut bus.left[..frames], &mut bus.right[..frames]);
             }
+            for send in track.sends.iter_mut().filter(|s| s.pre_fader) {
+                let (to_left, to_right) = destination(&mut graph.buses, &mut self.mix, send.route.bus, frames);
+                let gains = Some((&mut send.gain, send.target, coefficient));
+                pass_on(left, right, &mut self.copy, &mut send.route.delay, gains, to_left, to_right);
+            }
+            run_fader(&mut track.strip, left, right, coefficient);
+            for send in track.sends.iter_mut().filter(|s| !s.pre_fader) {
+                let (to_left, to_right) = destination(&mut graph.buses, &mut self.mix, send.route.bus, frames);
+                let gains = Some((&mut send.gain, send.target, coefficient));
+                pass_on(left, right, &mut self.copy, &mut send.route.delay, gains, to_left, to_right);
+            }
+            track.output.delay.process(left, right);
+            let (to_left, to_right) = destination(&mut graph.buses, &mut self.mix, track.output.bus, frames);
+            add(to_left, to_right, left, right);
         }
 
         if missed {
@@ -426,7 +445,8 @@ impl Processor {
 
         let left = &mut self.mix.left[..frames];
         let right = &mut self.mix.right[..frames];
-        run_strip(&mut self.graph.master, left, right, coefficient, &transport);
+        run_effects(&mut self.graph.master, &self.graph.buses, left, right, &transport);
+        run_fader(&mut self.graph.master, left, right, coefficient);
 
         // The click comes after the master bus so effects do not colour it. It
         // is held back as much as plugins hold back the mix.
@@ -540,34 +560,101 @@ fn add_input(
     }
 }
 
-fn run_strip(strip: &mut Strip, left: &mut [f32], right: &mut [f32], coefficient: f32, transport: &Transport) {
+/// Adds `from` into `to`.
+fn add(to_left: &mut [f32], to_right: &mut [f32], from_left: &[f32], from_right: &[f32]) {
+    for (t, f) in to_left.iter_mut().zip(from_left) {
+        *t += *f;
+    }
+    for (t, f) in to_right.iter_mut().zip(from_right) {
+        *t += *f;
+    }
+}
+
+/// The bus a route ends in, or the master mix.
+fn destination<'a>(buses: &'a mut [Stereo], mix: &'a mut Stereo, bus: Option<usize>, frames: usize) -> (&'a mut [f32], &'a mut [f32]) {
+    let to = match bus {
+        Some(bus) => &mut buses[bus],
+        None => mix,
+    };
+    (&mut to.left[..frames], &mut to.right[..frames])
+}
+
+/// Adds a copy of a track's sound into `to`, through `delay` and at a smoothed
+/// level if `gains` gives one (current, target, smoothing coefficient).
+fn pass_on(
+    left: &[f32],
+    right: &[f32],
+    copy: &mut Stereo,
+    delay: &mut Delay,
+    gains: Option<(&mut [f32; 2], [f32; 2], f32)>,
+    to_left: &mut [f32],
+    to_right: &mut [f32],
+) {
+    let frames = left.len();
+    let (copy_left, copy_right) = (&mut copy.left[..frames], &mut copy.right[..frames]);
+    copy_left.copy_from_slice(left);
+    copy_right.copy_from_slice(right);
+    delay.process(copy_left, copy_right);
+    if let Some((gain, target, coefficient)) = gains {
+        for (channel, samples) in [&mut *copy_left, &mut *copy_right].into_iter().enumerate() {
+            smooth(samples, &mut gain[channel], target[channel], coefficient);
+        }
+    }
+    add(to_left, to_right, copy_left, copy_right);
+}
+
+/// Multiplies by a gain that glides towards `target`.
+fn smooth(samples: &mut [f32], gain: &mut f32, target: f32, coefficient: f32) {
+    let mut g = *gain;
+    for s in samples {
+        if g != target {
+            g = target + coefficient * (g - target);
+            if (g - target).abs() < 1.0e-5 {
+                g = target;
+            }
+        }
+        *s *= g;
+    }
+    *gain = g;
+}
+
+fn run_effects(strip: &mut Strip, buses: &[Stereo], left: &mut [f32], right: &mut [f32], transport: &Transport) {
+    let frames = left.len();
     for node in &mut strip.fx {
         if let Some(effect) = &mut node.effect {
             if node.bypass {
                 effect.idle_bypassed();
             } else {
                 effect.set_transport(transport);
-                effect.process(left, right);
+                match node.sidechain {
+                    Some(bus) => {
+                        let key = &buses[bus];
+                        effect.process_keyed(left, right, &key.left[..frames], &key.right[..frames]);
+                    }
+                    None => effect.process(left, right),
+                }
             }
         }
     }
+    // One bad value must not reach the tracks this one plays into.
+    for s in left.iter_mut().chain(right.iter_mut()) {
+        if !s.is_finite() {
+            *s = 0.0;
+        }
+    }
+}
+
+fn run_fader(strip: &mut Strip, left: &mut [f32], right: &mut [f32], coefficient: f32) {
     let mut peak = [0.0_f32; 2];
     for (channel, samples) in [left, right].into_iter().enumerate() {
-        let target = strip.target[channel];
-        let mut gain = strip.gain[channel];
-        for s in samples {
-            if gain != target {
-                gain = target + coefficient * (gain - target);
-                if (gain - target).abs() < 1.0e-5 {
-                    gain = target;
-                }
-            }
-            let value = *s * gain;
+        smooth(samples, &mut strip.gain[channel], strip.target[channel], coefficient);
+        for s in samples.iter_mut() {
             // One bad value must not poison the whole mix.
-            *s = if value.is_finite() { value } else { 0.0 };
+            if !s.is_finite() {
+                *s = 0.0;
+            }
             peak[channel] = peak[channel].max(s.abs());
         }
-        strip.gain[channel] = gain;
     }
     strip.meter.push(peak[0], peak[1]);
 }

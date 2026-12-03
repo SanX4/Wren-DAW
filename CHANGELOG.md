@@ -12,6 +12,17 @@ release may change how things work.
 - A button in Audio settings that opens the running ASIO driver's control panel.
 - Undo and redo for settings changed in a plugin's window. Undoing something
   else leaves every plugin's settings as they are.
+- Buses and sends. In the mixer, the list under each track's name plays the
+  track into another track instead of the master, which makes that track a bus
+  with its own effects and fader. **Sends** plays copies into other tracks as
+  well, each with its own level, taken before or after the fader. Routing that
+  would make a loop is not offered. Soloing a track keeps the tracks on its way
+  to the master audible, muting a bus mutes what plays into it, and plugin delay
+  is made up along every way.
+- Sidechain. In the effect window, **Sidechain** picks a track to drive the
+  built-in compressor or a VST3 plugin that has a sidechain input. The key is
+  taken after that track's effects and before its fader, so a muted track can
+  drive it.
 
 ### Changed
 
@@ -22,6 +33,9 @@ release may change how things work.
 - Playing and recording wait a moment, if they have to, until a long file has
   been read where they start.
 - Opening another project frees the audio of the one before.
+- A project that uses buses, sends or a sidechain is saved in a new file format
+  (version 3), which earlier versions of Wren refuse to open rather than play
+  wrongly. Other projects are saved as before.
 - When an ASIO driver asks to be restarted, as it may after a change in its
   control panel, Wren now restarts it instead of stopping the sound.
 - A newly added plugin is given its own first settings before it is used, so

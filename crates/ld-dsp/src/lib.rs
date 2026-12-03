@@ -47,6 +47,12 @@ pub trait Effect: Send {
     /// `left` and `right` have the same length.
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
 
+    /// `process` with a key (sidechain) signal that drives the effect, the
+    /// same length as the audio. Effects that take no key ignore it.
+    fn process_keyed(&mut self, left: &mut [f32], right: &mut [f32], _key_left: &[f32], _key_right: &[f32]) {
+        self.process(left, right);
+    }
+
     /// Called on the audio thread instead of `process` while the effect is
     /// bypassed, with the same rules. For an effect that has settings changes
     /// waiting to be taken in.
@@ -116,6 +122,8 @@ pub struct EffectSpec {
     pub kind: &'static str,
     pub name: &'static str,
     pub params: &'static [ParamSpec],
+    /// Whether a key (sidechain) signal can drive it.
+    pub keyed: bool,
     create: fn(f32) -> Box<dyn Effect>,
 }
 
@@ -140,13 +148,13 @@ impl EffectSpec {
 }
 
 pub static EFFECTS: &[EffectSpec] = &[
-    EffectSpec { kind: "gain", name: "Gain", params: tone::GAIN_PARAMS, create: tone::Gain::boxed },
-    EffectSpec { kind: "eq", name: "Parametric EQ", params: tone::EQ_PARAMS, create: tone::Equalizer::boxed },
-    EffectSpec { kind: "filter", name: "High/Low-pass Filter", params: tone::FILTER_PARAMS, create: tone::Filter::boxed },
-    EffectSpec { kind: "compressor", name: "Compressor", params: dynamics::COMPRESSOR_PARAMS, create: dynamics::Compressor::boxed },
-    EffectSpec { kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, create: dynamics::Limiter::boxed },
-    EffectSpec { kind: "delay", name: "Delay", params: space::DELAY_PARAMS, create: space::Delay::boxed },
-    EffectSpec { kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, create: space::Reverb::boxed },
+    EffectSpec { kind: "gain", name: "Gain", params: tone::GAIN_PARAMS, keyed: false, create: tone::Gain::boxed },
+    EffectSpec { kind: "eq", name: "Parametric EQ", params: tone::EQ_PARAMS, keyed: false, create: tone::Equalizer::boxed },
+    EffectSpec { kind: "filter", name: "High/Low-pass Filter", params: tone::FILTER_PARAMS, keyed: false, create: tone::Filter::boxed },
+    EffectSpec { kind: "compressor", name: "Compressor", params: dynamics::COMPRESSOR_PARAMS, keyed: true, create: dynamics::Compressor::boxed },
+    EffectSpec { kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, keyed: false, create: dynamics::Limiter::boxed },
+    EffectSpec { kind: "delay", name: "Delay", params: space::DELAY_PARAMS, keyed: false, create: space::Delay::boxed },
+    EffectSpec { kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, keyed: false, create: space::Reverb::boxed },
 ];
 
 pub fn find(kind: &str) -> Option<&'static EffectSpec> {

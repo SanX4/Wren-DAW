@@ -31,6 +31,8 @@ struct Harness {
     time: f64,
     /// Loudest sample the engine produced since the last reset.
     loudest: f32,
+    /// What the last frame told screen readers, once that is switched on.
+    access: Option<egui::accesskit::TreeUpdate>,
 }
 
 impl Harness {
@@ -55,7 +57,7 @@ impl Harness {
         app.audio.insert(file, LoadedMedia::new(AudioData::new(vec![tone], RATE), RATE));
         app.session = Session::open(project, None);
 
-        let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0 };
+        let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None };
         harness.settle();
         (harness, first, second, clip)
     }
@@ -74,6 +76,9 @@ impl Harness {
         let mut output = self.ctx.run_ui(input, |ui| app.frame(ui));
         // There is no renderer to give the font texture to.
         output.textures_delta.clear();
+        if let Some(update) = output.platform_output.accesskit_update.take() {
+            self.access = Some(update);
+        }
         let (mut left, mut right) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
         self.processor.process(&mut left, &mut right);
         self.loudest = left.iter().chain(&right).fold(self.loudest, |m, s| m.max(s.abs()));
@@ -142,6 +147,31 @@ impl Harness {
 
     fn ctrl(&mut self, key: Key) {
         self.key_with(key, Modifiers::COMMAND);
+    }
+
+    /// The centres of the widgets showing `text`, left to right and then top
+    /// to bottom, as the last frame described them for screen readers.
+    fn widgets(&self, text: &str) -> Vec<Pos2> {
+        let Some(update) = &self.access else { return Vec::new() };
+        let mut found: Vec<Pos2> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+            .filter_map(|(_, node)| node.bounds())
+            .map(|b| Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+            .collect();
+        found.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        found
+    }
+
+    /// The widget showing `text` that is closest below `anchor`, as in a list
+    /// that opened there.
+    fn below(&self, text: &str, anchor: Pos2) -> Pos2 {
+        self.widgets(text)
+            .into_iter()
+            .filter(|p| p.y > anchor.y + 2.0)
+            .min_by(|a, b| a.distance(anchor).total_cmp(&b.distance(anchor)))
+            .unwrap_or_else(|| panic!("no {text:?} below {anchor:?}"))
     }
 
     fn at(&self, time: f64, row: usize, fraction: f32) -> Pos2 {
@@ -986,7 +1016,7 @@ fn saved_shortcuts_are_used_from_the_start() {
     let ctx = egui::Context::default();
     let (controller, processor) = engine(RATE);
     let app = App::with_audio(&ctx, settings, Audio::detached(controller));
-    let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0 };
+    let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None };
     h.settle();
     let tracks = h.app.session.project.tracks.len();
     h.ctrl(Key::T);
@@ -1049,4 +1079,69 @@ fn a_file_longer_than_five_minutes_is_drawn_and_played_from_disk() {
         std::thread::sleep(Duration::from_millis(5));
         h.frame(Vec::new());
     }
+}
+
+#[test]
+fn the_mixer_and_effect_window_set_up_buses_sends_and_sidechains() {
+    let (mut h, first, second, _) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.show_mixer = true;
+    h.settle();
+
+    // Track A plays into track B instead of the master.
+    let outputs = h.widgets("Master");
+    assert!(outputs.len() >= 2, "{outputs:?}");
+    let a_output = outputs[outputs.len() - 2];
+    h.click(a_output);
+    h.settle();
+    h.click(h.below("B", a_output));
+    h.settle();
+    assert_eq!(h.app.session.project.track(first).unwrap().output, Some(second));
+    assert_eq!(h.app.session.undo_label(), Some("Change output"));
+
+    // B cannot then play into A: that would be a loop, so A is not offered.
+    let b_output = *h.widgets("Master").last().unwrap();
+    h.click(b_output);
+    h.settle();
+    assert!(h.widgets("A").iter().all(|p| p.y <= b_output.y + 2.0 || (p.x - b_output.x).abs() > 60.0));
+    h.key(Key::Escape);
+
+    // A send from B to A is refused for the same reason; one from A to B works.
+    let sends = h.widgets("Sends");
+    let a_sends = *sends.iter().min_by(|p, q| (p.x - a_output.x).abs().total_cmp(&(q.x - a_output.x).abs())).unwrap();
+    h.click(a_sends);
+    h.settle();
+    let add = h.below("Add send to", a_sends);
+    h.frame(vec![Event::PointerMoved(add)]);
+    h.settle();
+    h.click(h.widgets("B").into_iter().filter(|p| p.x > add.x).min_by(|p, q| p.distance(add).total_cmp(&q.distance(add))).unwrap());
+    h.settle();
+    assert!(h.app.session.project.send(first, second).is_some());
+    assert_eq!(h.app.session.undo_label(), Some("Add send"));
+    h.key(Key::Escape);
+
+    // A compressor on B, driven by A.
+    let compressor = h.app.session.add_effect(Some(second), "compressor").expect("added");
+    h.app.fx_window = Some(Some(second));
+    h.app.fx_selected = Some(compressor);
+    h.settle();
+    let picker = *h.widgets("None").last().expect("the sidechain list");
+    h.click(picker);
+    h.settle();
+    h.click(h.below("A", picker));
+    h.settle();
+    assert_eq!(h.app.session.project.fx_slot(compressor).unwrap().sidechain, Some(first));
+    assert_eq!(h.app.session.undo_label(), Some("Change sidechain"));
+
+    // It all plays.
+    h.app.session.cursor = 2.0;
+    h.loudest = 0.0;
+    h.app.play();
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    assert!(h.loudest > 0.001 && h.loudest.is_finite(), "{}", h.loudest);
+
+    h.ctrl(Key::Z);
+    assert_eq!(h.app.session.project.fx_slot(compressor).unwrap().sidechain, None);
 }

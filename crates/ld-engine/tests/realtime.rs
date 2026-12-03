@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use ld_core::{FxSlot, InputRouting, Region};
+use ld_core::{FxSlot, InputRouting, Region, TrackId};
 use ld_dsp::Effect;
 use ld_engine::practice::{ClickSound, StepUnit, Subdivision, Trainer};
 use ld_engine::{EffectProvider, LiveOptions, MonitorFeed, PracticeSettings, Processor, Supplied, engine};
@@ -110,6 +110,16 @@ fn the_audio_callback_never_allocates_or_frees() {
     f.project.add_fx(Some(first), "test:lag900", Default::default());
     f.project.add_fx(None, "test:lag40", Default::default());
     f.project.add_fx(None, "limiter", Default::default());
+    // Routing: a bus, sends before and after the fader, and keys.
+    let ids: Vec<TrackId> = f.project.tracks.iter().map(|t| t.id).collect();
+    assert!(f.project.set_track_output(ids[2], Some(ids[3])));
+    assert!(f.project.add_send(ids[4], ids[3]));
+    f.project.send_mut(ids[4], ids[3]).unwrap().pre_fader = true;
+    assert!(f.project.add_send(ids[0], ids[3]));
+    let compressor = |p: &ld_core::Project, t: TrackId| p.track(t).unwrap().fx.iter().find(|s| s.kind == "compressor").unwrap().id;
+    assert!(f.project.set_fx_sidechain(compressor(&f.project, ids[3]), Some(ids[5])));
+    let master_compressor = f.project.add_fx(None, "compressor", Default::default()).unwrap();
+    assert!(f.project.set_fx_sidechain(master_compressor, Some(ids[6])));
     f.project.loop_region = Some(Region::new(0.1, 0.35));
     f.project.loop_enabled = true;
 
@@ -136,7 +146,11 @@ fn the_audio_callback_never_allocates_or_frees() {
     for round in 0..60 {
         // The UI side may allocate freely between callbacks.
         match round {
-            10 => extra = Some(f.project.add_track("late")),
+            10 => {
+                extra = Some(f.project.add_track("late"));
+                assert!(f.project.set_track_output(ids[1], extra));
+                assert!(f.project.add_send(ids[7], extra.unwrap()));
+            }
             20 => {
                 f.project.tracks[0].fx.remove(2);
                 f.project.tracks[1].volume_db = -12.0;

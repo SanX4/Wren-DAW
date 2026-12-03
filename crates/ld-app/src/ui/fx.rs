@@ -219,6 +219,19 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
         }
     }
     ui.add_space(8.0);
+    match app.plugins.has_sidechain_input(id) {
+        Some(false) if slot.sidechain.is_none() => {
+            ui.label(RichText::new("It has no sidechain input.").color(theme::TEXT_DIM));
+        }
+        _ => {
+            let owner = app.session.project.fx_owner(id).flatten();
+            sidechain(app, ui, owner, id);
+            if app.plugins.has_sidechain_input(id) == Some(false) {
+                ui.label(RichText::new("It has no sidechain input, so the key is not heard.").color(theme::SOLO));
+            }
+        }
+    }
+    ui.add_space(8.0);
     ui.label(RichText::new("Its settings are saved with the project, and Undo can take changes to them back.").color(theme::TEXT_DIM));
     if open {
         // Opened later in this frame, while this window is still the active one.
@@ -269,6 +282,51 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     ui.add_space(8.0);
     if ui.button("Reset to defaults").clicked() {
         slot.params = spec.default_params();
+    }
+    if spec.keyed {
+        let id = slot.id;
+        ui.add_space(8.0);
+        sidechain(app, ui, target, id);
+    }
+}
+
+/// Picks the track whose sound drives an effect. `owner` is the track the
+/// effect is on, `None` for the master.
+fn sidechain(app: &mut App, ui: &mut Ui, owner: Option<TrackId>, id: FxId) {
+    let project = &app.session.project;
+    let Some(current) = project.fx_slot(id).map(|s| s.sidechain) else { return };
+    let allowed = |t: TrackId| current == Some(t) || owner.is_none_or(|owner| project.can_route(t, owner));
+    let choices: Vec<(TrackId, String)> = project
+        .tracks
+        .iter()
+        .filter(|t| Some(t.id) != owner && allowed(t.id))
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+    let shown = current.and_then(|t| project.track(t)).map_or_else(|| "None".to_string(), |t| t.name.clone());
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.label("Sidechain");
+        egui::ComboBox::from_id_salt(("sidechain", id)).selected_text(shown).width(180.0).show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "None").clicked() {
+                chosen = Some(None);
+            }
+            for (track, name) in &choices {
+                if ui.selectable_label(current == Some(*track), name).clicked() {
+                    chosen = Some(Some(*track));
+                }
+            }
+        });
+    });
+    ui.label(
+        RichText::new("The track that drives it, taken after that track's effects and before its fader, so it works while muted.")
+            .color(theme::TEXT_DIM),
+    );
+    if let Some(source) = chosen.filter(|&c| c != current) {
+        // A plugin's sidechain is switched by a new instance; undo should
+        // bring back the settings it has now.
+        app.capture_plugins();
+        app.session.begin("Change sidechain");
+        app.session.project.set_fx_sidechain(id, source);
     }
 }
 

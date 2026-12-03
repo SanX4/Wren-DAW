@@ -4,6 +4,7 @@
 use crate::external::EffectProvider;
 use crate::library::{LoadedMedia, MediaLibrary};
 use crate::meter::Meter;
+use crate::processor::MAX_BLOCK;
 use crate::stream::{Plan, PlanClip, Stream, Streamer};
 use ld_core::{ClipSource, FxId, FxSlot, InputRouting, MIN_VOLUME_DB, Project, TrackId};
 use ld_dsp::Effect;
@@ -46,10 +47,12 @@ pub(crate) struct FxNode {
     pub effect: Option<Box<dyn Effect>>,
     /// Samples by which this effect delays audio. Built-in effects add none.
     pub latency: usize,
+    /// The bus its key (sidechain) signal arrives in.
+    pub sidechain: Option<usize>,
 }
 
-/// A delay line, which holds back the tracks whose plugins delay less than
-/// others so that everything stays in time.
+/// A delay line, which holds back sound that would otherwise arrive earlier
+/// than sound that went through plugins with more delay.
 #[derive(Default)]
 pub(crate) struct Delay {
     /// Left and right pairs, as many as the delay is long.
@@ -81,6 +84,25 @@ impl Delay {
             self.next = (self.next + 1) % self.held.len();
         }
     }
+
+    /// Keeps the audio held in `old` if it is as long, so none is lost.
+    fn take_over(&mut self, old: &mut Delay) {
+        if self.len() == old.len() {
+            std::mem::swap(self, old);
+        }
+    }
+}
+
+/// One block of stereo audio, allocated when the graph is compiled.
+pub(crate) struct Stereo {
+    pub left: Box<[f32; MAX_BLOCK]>,
+    pub right: Box<[f32; MAX_BLOCK]>,
+}
+
+impl Stereo {
+    pub fn new() -> Self {
+        Self { left: Box::new([0.0; MAX_BLOCK]), right: Box::new([0.0; MAX_BLOCK]) }
+    }
 }
 
 /// An effect chain, fader and meter: the part tracks and the master share.
@@ -98,20 +120,68 @@ impl Strip {
     fn latency(&self) -> usize {
         self.fx.iter().filter(|f| !f.bypass).map(|f| f.latency).sum()
     }
+
+    /// Samples by which the effects before `index` delay audio.
+    fn latency_before(&self, index: usize) -> usize {
+        self.fx[..index].iter().filter(|f| !f.bypass).map(|f| f.latency).sum()
+    }
+}
+
+/// A connection from one track into another track's bus or the master.
+pub(crate) struct Route {
+    /// The receiving track, which also identifies the route across graph
+    /// changes. `None` is the master.
+    pub to: Option<TrackId>,
+    /// Where the receiving track collects its input. `None` is the master mix.
+    pub bus: Option<usize>,
+    /// Lines the sound up with the rest of what the receiver gets.
+    pub delay: Delay,
+}
+
+pub(crate) struct SendNode {
+    pub route: Route,
+    pub pre_fader: bool,
+    /// Level as per-channel gains, and where the smoothed gain is.
+    pub target: [f32; 2],
+    pub gain: [f32; 2],
+}
+
+/// A track's sound on its way to drive an effect.
+pub(crate) struct KeyTap {
+    pub fx: FxId,
+    pub bus: usize,
+    pub delay: Delay,
 }
 
 pub(crate) struct TrackNode {
     pub id: TrackId,
     pub clips: Vec<ClipNode>,
     pub monitor: Option<InputRouting>,
+    /// Where other tracks' sound for this one collects.
+    pub input: Option<usize>,
+    /// Holds back the track's own clips to meet what arrives at its input.
+    pub own_delay: Delay,
     pub strip: Strip,
-    /// Applied after the strip, to line this track up with the slowest one.
-    pub delay: Delay,
+    pub output: Route,
+    pub sends: Vec<SendNode>,
+    pub keys: Vec<KeyTap>,
+}
+
+impl TrackNode {
+    pub fn delays(&mut self) -> impl Iterator<Item = &mut Delay> {
+        std::iter::once(&mut self.own_delay)
+            .chain(std::iter::once(&mut self.output.delay))
+            .chain(self.sends.iter_mut().map(|s| &mut s.route.delay))
+            .chain(self.keys.iter_mut().map(|k| &mut k.delay))
+    }
 }
 
 pub(crate) struct Graph {
+    /// In the order they must run: every track after the ones it hears.
     pub tracks: Vec<TrackNode>,
     pub master: Strip,
+    /// Inputs of tracks that others play into, and effects' key signals.
+    pub buses: Vec<Stereo>,
     pub loop_samples: Option<(i64, i64)>,
     pub samples_per_beat: f64,
     pub beats_per_bar: u32,
@@ -145,6 +215,7 @@ impl Graph {
             compiled: false,
             tracks: Vec::new(),
             master: Strip { fx: Vec::new(), target: [1.0; 2], gain: [1.0; 2], meter: Arc::default() },
+            buses: Vec::new(),
             loop_samples: None,
             samples_per_beat: 24_000.0,
             beats_per_bar: 4,
@@ -155,7 +226,8 @@ impl Graph {
         }
     }
 
-    /// How long the effects keep sounding after the last clip, in seconds.
+    /// How long the effects keep sounding after the last clip, in seconds:
+    /// the longest sum of tails on any way to the master.
     pub fn tail_seconds(&self) -> f64 {
         fn chain(strip: &Strip) -> f64 {
             strip
@@ -166,19 +238,44 @@ impl Graph {
                 .map(|e| e.tail_seconds())
                 .sum()
         }
-        let tracks = self.tracks.iter().map(|t| chain(&t.strip)).fold(0.0, f64::max);
-        tracks + chain(&self.master)
+        let index: HashMap<TrackId, usize> = self.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        let mut arriving = vec![0.0_f64; self.tracks.len()];
+        let mut master = 0.0_f64;
+        for (i, track) in self.tracks.iter().enumerate() {
+            let leaving = arriving[i] + chain(&track.strip);
+            let routes = std::iter::once(&track.output).chain(track.sends.iter().map(|s| &s.route));
+            for route in routes {
+                match route.to.and_then(|to| index.get(&to)) {
+                    Some(&j) => arriving[j] = arriving[j].max(leaving),
+                    None if route.to.is_none() => master = master.max(leaving),
+                    None => {}
+                }
+            }
+        }
+        master + chain(&self.master)
     }
 
-    /// Takes over effect instances and fader positions from the graph being
-    /// replaced. Runs on the audio thread: it only moves values.
+    /// Takes over effect instances, fader positions and the audio held in
+    /// delay lines from the graph being replaced. Runs on the audio thread: it
+    /// only moves values.
     pub fn adopt(&mut self, old: &mut Graph) {
         for track in &mut self.tracks {
             if let Some(previous) = old.tracks.iter_mut().find(|t| t.id == track.id) {
                 track.strip.gain = previous.strip.gain;
-                // The audio inside a delay line must not be lost.
-                if previous.delay.len() == track.delay.len() {
-                    std::mem::swap(&mut track.delay, &mut previous.delay);
+                track.own_delay.take_over(&mut previous.own_delay);
+                if track.output.to == previous.output.to {
+                    track.output.delay.take_over(&mut previous.output.delay);
+                }
+                for send in &mut track.sends {
+                    if let Some(before) = previous.sends.iter_mut().find(|s| s.route.to == send.route.to) {
+                        send.gain = before.gain;
+                        send.route.delay.take_over(&mut before.route.delay);
+                    }
+                }
+                for key in &mut track.keys {
+                    if let Some(before) = previous.keys.iter_mut().find(|k| k.fx == key.fx) {
+                        key.delay.take_over(&mut before.delay);
+                    }
                 }
             }
         }
@@ -259,7 +356,7 @@ fn built_in(slot: &FxSlot, tempo: f64, live_fx: &HashSet<FxKey>, sample_rate: u3
         effect.set_params(&params, tempo);
         effect
     });
-    Some(FxNode { key, bypass: slot.bypass, params, tempo, effect, latency: 0 })
+    Some(FxNode { key, bypass: slot.bypass, params, tempo, effect, latency: 0, sidechain: None })
 }
 
 fn plugin(slot: &FxSlot, tempo: f64, context: &mut CompileContext<'_>, sample_rate: u32) -> Option<FxNode> {
@@ -278,6 +375,7 @@ fn plugin(slot: &FxSlot, tempo: f64, context: &mut CompileContext<'_>, sample_ra
         tempo,
         effect: supplied.effect,
         latency: supplied.latency.min(sample_rate as usize * MAX_LATENCY_SECONDS),
+        sidechain: None,
     })
 }
 
@@ -304,17 +402,69 @@ fn compile_chain(
         .collect()
 }
 
+/// The tracks in an order where each comes after every track it hears
+/// (through outputs, sends and keys). Ties keep the project's order. A loop,
+/// which the model never allows, would leave its tracks in project order.
+fn running_order(project: &Project) -> Vec<usize> {
+    let index: HashMap<TrackId, usize> = project.tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let fed: Vec<Vec<usize>> =
+        project.tracks.iter().map(|t| project.feeds(t.id).iter().filter_map(|f| index.get(f).copied()).collect()).collect();
+    let mut waiting_on = vec![0_usize; project.tracks.len()];
+    for targets in &fed {
+        for &j in targets {
+            waiting_on[j] += 1;
+        }
+    }
+    let mut order = Vec::with_capacity(project.tracks.len());
+    let mut placed = vec![false; project.tracks.len()];
+    while order.len() < project.tracks.len() {
+        let next = (0..project.tracks.len())
+            .find(|&i| !placed[i] && waiting_on[i] == 0)
+            .or_else(|| (0..project.tracks.len()).find(|&i| !placed[i]));
+        let Some(i) = next else { break };
+        placed[i] = true;
+        order.push(i);
+        for &j in &fed[i] {
+            waiting_on[j] = waiting_on[j].saturating_sub(1);
+        }
+    }
+    order
+}
+
 /// Returns the graph and the set of effects that will be live once it runs.
 pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (Graph, HashSet<FxKey>) {
     let sample_rate = context.library.sample_rate();
     let rate = f64::from(sample_rate);
     let to_samples = |seconds: f64| (seconds * rate).round() as i64;
     let tempo = project.tempo_bpm;
-    let any_solo = project.tracks.iter().any(|t| t.solo);
+    let audible = project.audible_tracks();
     let mut live = HashSet::new();
 
-    let mut tracks = Vec::with_capacity(project.tracks.len());
-    for track in &project.tracks {
+    let order = running_order(project);
+    // Where each track runs, so that routing only ever points forward.
+    let mut position: HashMap<TrackId, usize> = HashMap::new();
+    for (place, &i) in order.iter().enumerate() {
+        position.insert(project.tracks[i].id, place);
+    }
+    let mut buses = 0_usize;
+    let mut new_bus = || {
+        buses += 1;
+        buses - 1
+    };
+    let receives = |id: TrackId| {
+        project.tracks.iter().any(|t| t.output == Some(id) || t.sends.iter().any(|s| s.target == id))
+    };
+    let mut input_bus: HashMap<TrackId, usize> = HashMap::new();
+    for &i in &order {
+        let id = project.tracks[i].id;
+        if receives(id) {
+            input_bus.insert(id, new_bus());
+        }
+    }
+
+    let mut tracks: Vec<TrackNode> = Vec::with_capacity(project.tracks.len());
+    for (place, &i) in order.iter().enumerate() {
+        let track = &project.tracks[i];
         let clips = track
             .clips
             .iter()
@@ -342,31 +492,113 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                 })
             })
             .collect();
-        let audible = !track.mute && (!any_solo || track.solo);
-        let gain = if audible { fader_gain(track.volume_db) } else { 0.0 };
+        let heard = audible.contains(&track.id);
+        let gain = if heard { fader_gain(track.volume_db) } else { 0.0 };
         let target = pan_gains(gain, track.pan);
         let fx = compile_chain(&track.fx, tempo, context, sample_rate, &mut live);
+        // Routing to a track that runs earlier could only happen through a
+        // loop; such a track plays into the master instead.
+        let later = |to: TrackId| position.get(&to).is_some_and(|&p| p > place);
+        let route = |to: Option<TrackId>| {
+            let to = to.filter(|&t| later(t));
+            Route { to, bus: to.and_then(|t| input_bus.get(&t).copied()), delay: Delay::default() }
+        };
+        let sends = track
+            .sends
+            .iter()
+            .filter(|s| later(s.target))
+            .map(|s| {
+                let level = if heard { fader_gain(s.volume_db) } else { 0.0 };
+                SendNode { route: route(Some(s.target)), pre_fader: s.pre_fader, target: [level; 2], gain: [level; 2] }
+            })
+            .collect();
         tracks.push(TrackNode {
             id: track.id,
             clips,
             monitor: (track.armed && track.monitor).then_some(track.input),
+            input: input_bus.get(&track.id).copied(),
+            own_delay: Delay::default(),
             strip: Strip { fx, target, gain: target, meter: context.meters.get(Some(track.id)) },
-            delay: Delay::default(),
+            output: route(track.output),
+            sends,
+            keys: Vec::new(),
         });
     }
 
     let target = [fader_gain(project.master.volume_db); 2];
     let fx = compile_chain(&project.master.fx, tempo, context, sample_rate, &mut live);
-    let master = Strip { fx, target, gain: target, meter: context.meters.get(None) };
+    let mut master = Strip { fx, target, gain: target, meter: context.meters.get(None) };
 
-    let slowest = tracks.iter().map(|t| t.strip.latency()).max().unwrap_or(0);
-    for track in &mut tracks {
-        // A monitored track is not held back: the performer would hear it late.
-        if track.monitor.is_none() {
-            track.delay = Delay::new(slowest - track.strip.latency());
+    // Key signals: each keyed effect gets a bus, filled by its source track,
+    // which always runs before the effect's own track.
+    let key_source = |node: &FxNode| project.fx_slot(node.key.0).and_then(|s| s.sidechain);
+    let mut taps: Vec<(usize, KeyTap)> = Vec::new();
+    for place in 0..=tracks.len() {
+        let strip = match tracks.get_mut(place) {
+            Some(t) => &mut t.strip,
+            None => &mut master,
+        };
+        for node in &mut strip.fx {
+            let Some(source) = key_source(node) else { continue };
+            let Some(&from) = position.get(&source).filter(|&&p| p < place) else { continue };
+            let bus = new_bus();
+            node.sidechain = Some(bus);
+            taps.push((from, KeyTap { fx: node.key.0, bus, delay: Delay::default() }));
         }
     }
-    let latency = slowest + master.latency();
+    for (from, tap) in taps {
+        tracks[from].keys.push(tap);
+    }
+
+    // Plugin delay: everything arriving at a track's input, or at the master,
+    // is held back to meet the latest arrival.
+    let mut arrives = vec![0_usize; tracks.len()];
+    let mut master_arrives = 0_usize;
+    let place_of = |to: Option<TrackId>| to.and_then(|t| position.get(&t).copied());
+    for place in 0..tracks.len() {
+        let leaves = arrives[place] + tracks[place].strip.latency();
+        let track = &tracks[place];
+        let routes = std::iter::once(&track.output).chain(track.sends.iter().map(|s| &s.route));
+        let destinations: Vec<Option<usize>> = routes.map(|r| place_of(r.to)).collect();
+        for destination in destinations {
+            match destination {
+                Some(j) => arrives[j] = arrives[j].max(leaves),
+                None => master_arrives = master_arrives.max(leaves),
+            }
+        }
+    }
+    let key_needed: HashMap<FxId, usize> = tracks
+        .iter()
+        .enumerate()
+        .map(|(place, t)| (&t.strip, arrives[place]))
+        .chain(std::iter::once((&master, master_arrives)))
+        .flat_map(|(strip, start)| {
+            strip.fx.iter().enumerate().map(move |(k, node)| (node.key.0, start + strip.latency_before(k)))
+        })
+        .collect();
+    for place in 0..tracks.len() {
+        let leaves = arrives[place] + tracks[place].strip.latency();
+        let monitored = tracks[place].monitor.is_some();
+        let meet = |to: Option<TrackId>| match place_of(to) {
+            Some(j) => arrives[j],
+            None => master_arrives,
+        };
+        let track = &mut tracks[place];
+        // A monitored track is not held back: the performer would hear it late.
+        if !monitored {
+            track.own_delay = Delay::new(arrives[place]);
+            track.output.delay = Delay::new(meet(track.output.to).saturating_sub(leaves));
+            for send in &mut track.sends {
+                send.route.delay = Delay::new(meet(send.route.to).saturating_sub(leaves));
+            }
+        }
+        for key in &mut track.keys {
+            // A key that comes later than the audio it drives cannot be helped.
+            let needed = key_needed.get(&key.fx).copied().unwrap_or(leaves);
+            key.delay = Delay::new(needed.saturating_sub(leaves));
+        }
+    }
+    let latency = master_arrives + master.latency();
 
     let loop_samples = project
         .loop_region
@@ -378,6 +610,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         compiled: true,
         tracks,
         master,
+        buses: (0..buses).map(|_| Stereo::new()).collect(),
         loop_samples,
         samples_per_beat: (project.beat_seconds() * rate).max(1.0),
         beats_per_bar: project.time_signature.numerator.max(1),
