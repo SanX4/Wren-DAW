@@ -429,7 +429,13 @@ fn audio_summary(app: &mut App, ui: &mut Ui) {
             );
             format!(
                 "{}{:.1} kHz  {ms:.0} ms  CPU {cpu:.0}%",
-                if io.is_asio() { "ASIO  " } else { "" },
+                if io.is_asio() {
+                    "ASIO  "
+                } else if io.is_exclusive() {
+                    "Exclusive  "
+                } else {
+                    ""
+                },
                 rate / 1000.0,
             )
         }

@@ -16,6 +16,8 @@ Ordered by what a person using Wren would miss first. See
   - restart a driver that stops asking for audio without asking for a restart;
   - open one driver without loading the ones listed before it (`cpal` offers no
     way to).
+- **Round out exclusive mode.** Measure its round trip with a loopback cable on a
+  few interfaces, and reopen a device that was unplugged and plugged back in.
 - Remember window layout, snap, grid and mixer settings between runs.
 
 ## 2. Everyday editing

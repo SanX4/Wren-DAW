@@ -21,6 +21,11 @@ pub struct Settings {
     pub asio_buffer: Option<u32>,
     /// Windows device names; `None` follows the system default.
     pub output_device: Option<String>,
+    /// Use Windows audio in exclusive mode, which has less delay but keeps
+    /// the device from other programs.
+    pub exclusive: bool,
+    /// Exclusive-mode buffer size in samples; `None` takes the device's usual one.
+    pub exclusive_buffer: Option<u32>,
     pub input_device: Option<String>,
     /// Extra correction that moves recordings earlier, in milliseconds.
     pub record_offset_ms: f32,
@@ -103,6 +108,8 @@ impl Settings {
     pub fn output_choice(&self) -> OutputChoice<'_> {
         if self.use_asio {
             OutputChoice::Asio { driver: self.asio_driver.as_deref(), buffer: self.asio_buffer }
+        } else if self.exclusive {
+            OutputChoice::Exclusive { device: self.output_device.as_deref(), buffer: self.exclusive_buffer }
         } else {
             OutputChoice::Windows(self.output_device.as_deref())
         }
@@ -239,5 +246,25 @@ mod tests {
         );
         settings.use_asio = false;
         assert_eq!(settings.output_choice(), OutputChoice::Windows(Some("Speakers")));
+    }
+
+    #[test]
+    fn exclusive_mode_is_windows_audio_with_its_own_buffer() {
+        let mut settings = Settings {
+            output_device: Some("Speakers".into()),
+            exclusive: true,
+            exclusive_buffer: Some(64),
+            asio_buffer: Some(256),
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+        assert_eq!(settings.output_choice(), OutputChoice::Exclusive { device: Some("Speakers"), buffer: Some(64) });
+        // ASIO comes first when both are set.
+        settings.use_asio = true;
+        assert!(matches!(settings.output_choice(), OutputChoice::Asio { buffer: Some(256), .. }));
+        // Settings from before exclusive mode use shared mode.
+        let old: Settings = serde_json::from_str(r#"{"output_device":"Speakers"}"#).unwrap();
+        assert!(!old.exclusive);
     }
 }

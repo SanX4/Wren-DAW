@@ -24,9 +24,10 @@ Wren command line
   wren-cli demo <new-folder>
   wren-cli plugins [--rescan]   lists the installed VST3 and CLAP plugins
   wren-cli devices
-  wren-cli check-audio [--asio DRIVER] [--buffer SAMPLES] [--input]
+  wren-cli check-audio [--asio DRIVER | --exclusive] [--buffer SAMPLES] [--input]
                                 opens an output (the Windows default unless
-                                --asio is given) and runs it silently for 2 s.
+                                --asio is given; --exclusive opens it in
+                                exclusive mode) and runs it silently for 2 s.
                                 --input then also opens the input (microphone
                                 or instrument) for a moment; nothing is saved
                                 or played back
@@ -183,9 +184,12 @@ fn check_audio(args: &[String]) -> Result<()> {
     let buffer = option(args, "--buffer")?
         .map(|text| text.parse::<u32>().context("--buffer takes a number of samples"))
         .transpose()?;
+    let exclusive = args.iter().any(|a| a == "--exclusive");
     let choice = match option(args, "--asio")? {
+        Some(_) if exclusive => bail!("--asio and --exclusive cannot be used together"),
         Some(driver) => OutputChoice::Asio { driver: Some(driver), buffer },
-        None if buffer.is_some() => bail!("--buffer only works with --asio"),
+        None if exclusive => OutputChoice::Exclusive { device: None, buffer },
+        None if buffer.is_some() => bail!("--buffer only works with --asio or --exclusive"),
         None => OutputChoice::Windows(None),
     };
     let (io, mut controller) = AudioIo::open(choice)?;

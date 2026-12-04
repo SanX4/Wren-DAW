@@ -137,7 +137,9 @@ their input through their effects while the transport is stopped.
 
 ## Audio devices
 
-`ld-engine/src/device.rs` uses `cpal` for both Windows audio and ASIO.
+`ld-engine/src/device.rs` uses `cpal` for Windows audio in shared mode and for
+ASIO. `cpal` has no exclusive mode, so `ld-engine/src/exclusive.rs` talks to
+WASAPI itself through the `windows` crate.
 
 - A Windows input is a device of its own, added while output runs.
 - One ASIO driver serves both directions and calls the stream callbacks in the
@@ -159,6 +161,19 @@ their input through their effects while the transport is stopped.
 - A driver's request to be restarted arrives from `cpal` as an invalidated
   stream. The editor then reopens the device, a limited number of times in a
   short while so that a driver that keeps asking cannot loop.
+- **Exclusive mode.** Each stream has its own thread that joins COM, raises
+  itself with MMCSS ("Pro Audio") and runs WASAPI's event-driven exclusive
+  mode. Opening tries the asked rates, then the device's mix format rate, then
+  48 and 44.1 kHz, with 32-bit float, 32-bit, 24-in-32, 24 and 16-bit integer
+  samples, and keeps the first the device accepts. The buffer is the chosen size
+  or the device's default period, never below its minimum; a size the device
+  will not take is aligned as it asks or replaced by the default, and the
+  dialog says so. The engine is made only after this, at the rate agreed, so the
+  thread hands the result back before the render or capture callback is given
+  to it. Converting to and from the device's sample format happens on that
+  thread. An input asks for the output's rate first; if it gets another, it
+  records but is not monitored, as in shared mode. A device error stops the
+  stream and is shown, with no reopening and no fall back to shared mode.
 - ASIO is behind the `asio` feature because building it needs Steinberg's SDK,
   and `asio-sys` downloads that by itself if `CPAL_ASIO_DIR` is unset.
 

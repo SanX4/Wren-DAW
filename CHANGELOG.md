@@ -28,6 +28,10 @@ release may change how things work.
   settings saved in the project and used in export, undo, delay compensation
   and sidechain. **+ Add effect > VST3 plugins** is now **Plugins**, and lists
   both; a plugin installed in both formats says which is which.
+- Windows audio in exclusive mode, for less delay without an ASIO driver. Tick
+  **Exclusive (less delay)** in Audio settings and choose a buffer size. Inputs
+  are opened in exclusive mode too. The toolbar shows **Exclusive** with the
+  delay. `wren-cli check-audio --exclusive` tries it from the command line.
 
 ### Changed
 

@@ -56,7 +56,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. Any track can be a bus: play other tracks into it, or send copies to it from before or after their faders. Another track can drive the built-in compressor, or a plugin's sidechain input, for ducking. |
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 and CLAP effects with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. |
-| **Audio** | Windows audio, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
+| **Audio** | Windows audio in shared or exclusive mode, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
 | **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
 | **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
@@ -134,7 +134,10 @@ You need an audio interface, headphones and a VST3 or CLAP effect plugin.
 track is *off* (M means mute), and try the other inputs under **In**. Check the
 gain knob on your interface too.
 
-Windows audio also works, but its delay is noticeable when you play live.
+Windows audio also works, but in its usual shared mode the delay is noticeable
+when you play live. Without an ASIO driver, tick **Exclusive (less delay)** under
+**Windows audio** in Audio settings and pick a small **Buffer size**. While Wren
+runs that way, no other program can play through the same device.
 
 **Driver settings.** With the driver running, **Options > Audio settings > Open
 control panel** shows its own window, for things like buffer size. Leave Wren's
@@ -204,11 +207,15 @@ are. These are the keys Wren starts with:
   asking to be restarted, Wren says so but does not restart it by itself.
 - FLAC and MP3 export use the encoders that come with Windows. Windows N editions
   need Microsoft's Media Feature Pack for them; WAV export works without it.
-- Windows audio is shared mode only. Windows only.
+- In exclusive mode Wren plays at a rate and sample format the device itself
+  accepts. If the device is busy or does not allow exclusive mode, Wren says so
+  and plays nothing rather than switching to shared mode. When the device is
+  unplugged or changed, Wren says so and does not reopen it by itself.
+- Windows only.
 
 ## Testing
 
-282 automated tests run without a sound card: sample-exact checks of editing and
+288 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and test VST3 and CLAP plugins that are loaded, changed,
 saved, reopened and exported.
@@ -264,7 +271,7 @@ The name decides the format: `mix.flac` takes `--bits 16` or `24`, and `mix.mp3`
 takes `--kbps`.
 
 Also `plugins [--rescan]`, `demo <folder>`, `devices` and
-`check-audio [--asio DRIVER] [--buffer SAMPLES] [--input]`.
+`check-audio [--asio DRIVER | --exclusive] [--buffer SAMPLES] [--input]`.
 
 ### Layout
 

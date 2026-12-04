@@ -1,5 +1,6 @@
-//! Audio hardware, through cpal: Windows audio (WASAPI, shared mode), or an ASIO
-//! driver in builds that include ASIO.
+//! Audio hardware: Windows audio (WASAPI) in shared mode through cpal, Windows
+//! audio in exclusive mode through `exclusive.rs` (cpal has no exclusive mode),
+//! or an ASIO driver through cpal in builds that include ASIO.
 //!
 //! The two differ in how input is opened. Windows input is a device of its own
 //! and is added while output runs. An ASIO driver serves both directions at
@@ -40,6 +41,8 @@ pub enum DeviceError {
     AsioDriverNotOpened(String),
     NoControlPanel,
     ControlPanelFailed(i32),
+    /// Windows audio would not open in exclusive mode, and why.
+    Exclusive(String),
     NoInput,
     AlreadyRecording,
     NotRecording,
@@ -65,6 +68,7 @@ impl fmt::Display for DeviceError {
             DeviceError::ControlPanelFailed(code) => {
                 write!(f, "the driver could not open its control panel (ASIO error {code})")
             }
+            DeviceError::Exclusive(why) => write!(f, "exclusive mode could not be used: {why}"),
             DeviceError::NoInput => write!(f, "no audio input is open"),
             DeviceError::AlreadyRecording => write!(f, "already recording"),
             DeviceError::NotRecording => write!(f, "not recording"),
@@ -203,6 +207,10 @@ fn pick_device(wanted: Option<&str>, output: bool) -> Result<cpal::Device, Devic
 pub enum OutputChoice<'a> {
     /// Windows audio in shared mode: the named device, or the system default.
     Windows(Option<&'a str>),
+    /// Windows audio in exclusive mode, the named device or the system
+    /// default, input included. `buffer` is in samples; `None` takes the
+    /// device's usual period.
+    Exclusive { device: Option<&'a str>, buffer: Option<u32> },
     /// An ASIO driver, which supplies the input as well. `buffer` is in
     /// samples; `None` keeps the size set in the driver.
     Asio { driver: Option<&'a str>, buffer: Option<u32> },
@@ -240,8 +248,16 @@ impl Status {
     }
 }
 
+/// A stream, kept open until it is dropped.
+#[allow(dead_code, reason = "held only to be dropped")]
+enum Running {
+    Cpal(cpal::Stream),
+    #[cfg(windows)]
+    Exclusive(crate::exclusive::Stream),
+}
+
 struct Input {
-    _stream: cpal::Stream,
+    _stream: Running,
     name: String,
     sample_rate: u32,
     channels: usize,
@@ -267,13 +283,15 @@ type SharedProcessor = Arc<Mutex<Processor>>;
 pub struct AudioIo {
     // The streams are declared first so that they close first.
     /// Absent only while it is being made again, or if that failed.
-    output: Option<cpal::Stream>,
+    output: Option<Running>,
     input: Option<Input>,
     processor: SharedProcessor,
     device: cpal::Device,
     format: SampleFormat,
     config: StreamConfig,
     asio: bool,
+    /// In exclusive mode, the buffer asked for, if any.
+    exclusive: Option<Option<u32>>,
     output_name: String,
     /// Something asked for that the driver would not do.
     note: Option<String>,
@@ -337,6 +355,40 @@ where
     )
 }
 
+/// What the exclusive-mode output thread runs for each buffer the device asks
+/// for: the engine, and the same measurements as a cpal callback.
+#[cfg(windows)]
+fn exclusive_render(processor: SharedProcessor, shared: Arc<Shared>, rate: u32) -> crate::exclusive::Render {
+    Box::new(move |left: &mut [f32], right: &mut [f32]| {
+        let began = Instant::now();
+        let frames = left.len();
+        match processor.try_lock() {
+            Ok(mut processor) => {
+                for (l, r) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
+                    processor.process(l, r);
+                }
+            }
+            Err(_) => {
+                left.fill(0.0);
+                right.fill(0.0);
+            }
+        }
+        if frames > 0 {
+            shared.buffer_frames.store(frames as u32, Relaxed);
+            let available = frames as f64 / f64::from(rate.max(1));
+            let load = (began.elapsed().as_secs_f64() / available * 1000.0) as u32;
+            shared.load_permille.store(load, Relaxed);
+            shared.callbacks.fetch_add(1, Release);
+        }
+    })
+}
+
+/// The Windows endpoint id of a device, which the exclusive-mode code opens it by.
+#[cfg(windows)]
+fn endpoint_id(device: &cpal::Device) -> Result<String, DeviceError> {
+    Ok(device.id().map_err(backend)?.id().to_string())
+}
+
 fn build_input<T>(
     device: &cpal::Device,
     config: StreamConfig,
@@ -386,21 +438,68 @@ fn start_output(
     processor: &SharedProcessor,
     shared: &Arc<Shared>,
     status: &Arc<Status>,
-) -> Result<cpal::Stream, DeviceError> {
+) -> Result<Running, DeviceError> {
     let stream = for_sample_format!(
         format,
         build_output(device, config, processor.clone(), shared.clone(), status.clone())
     )?;
     stream.play().map_err(backend)?;
-    Ok(stream)
+    Ok(Running::Cpal(stream))
 }
 
 impl AudioIo {
+    /// Opens Windows audio in exclusive mode. The engine runs at the rate the
+    /// device agreed to.
+    #[cfg(windows)]
+    fn open_exclusive(name: Option<&str>, buffer: Option<u32>) -> Result<(AudioIo, Controller), DeviceError> {
+        let device = pick_device(name, true)?;
+        let status = Arc::new(Status::default());
+        let failed = status.clone();
+        let pending = crate::exclusive::open(endpoint_id(&device)?, false, Vec::new(), u16::MAX, buffer, Box::new(move |why| failed.fail(why)))
+            .map_err(DeviceError::Exclusive)?;
+        let negotiated = pending.negotiated.clone();
+        let (controller, processor) = engine(negotiated.rate);
+        let processor = Arc::new(Mutex::new(processor));
+        let shared = controller.shared().clone();
+        shared.output_latency_ns.store(negotiated.latency_ns, Relaxed);
+        shared.buffer_frames.store(negotiated.frames as u32, Relaxed);
+        let stream = pending
+            .play(exclusive_render(processor.clone(), shared.clone(), negotiated.rate))
+            .map_err(DeviceError::Exclusive)?;
+        let config = StreamConfig {
+            channels: negotiated.channels as u16,
+            sample_rate: negotiated.rate,
+            buffer_size: BufferSize::Fixed(negotiated.frames as u32),
+        };
+        let io = AudioIo {
+            output: Some(Running::Exclusive(stream)),
+            input: None,
+            output_name: name_of(&device),
+            processor,
+            device,
+            format: SampleFormat::F32,
+            config,
+            asio: false,
+            exclusive: Some(buffer),
+            note: negotiated.note,
+            shared,
+            status,
+            recorder: None,
+        };
+        Ok((io, controller))
+    }
+
+    #[cfg(not(windows))]
+    fn open_exclusive(_name: Option<&str>, _buffer: Option<u32>) -> Result<(AudioIo, Controller), DeviceError> {
+        Err(DeviceError::Exclusive("it is only available on Windows".to_string()))
+    }
+
     /// Starts playback and returns the controller for its engine.
     pub fn open(choice: OutputChoice<'_>) -> Result<(AudioIo, Controller), DeviceError> {
         let (device, asio, buffer) = match choice {
             OutputChoice::Windows(name) => (pick_device(name, true)?, false, None),
             OutputChoice::Asio { driver, buffer } => (pick_asio(driver)?, true, buffer),
+            OutputChoice::Exclusive { device, buffer } => return AudioIo::open_exclusive(device, buffer),
         };
         let supported = device.default_output_config().map_err(backend)?;
         let mut config = supported.config();
@@ -449,6 +548,7 @@ impl AudioIo {
             format,
             config,
             asio,
+            exclusive: None,
             note,
             shared,
             status,
@@ -463,6 +563,11 @@ impl AudioIo {
 
     pub fn is_asio(&self) -> bool {
         self.asio
+    }
+
+    /// Whether Windows audio runs in exclusive mode.
+    pub fn is_exclusive(&self) -> bool {
+        self.exclusive.is_some()
     }
 
     /// Shows the control panel of the running ASIO driver. The driver draws
@@ -538,6 +643,8 @@ impl AudioIo {
                     ));
                 }
             }
+        } else if self.exclusive.is_some() {
+            self.make_exclusive_input(&pick_device(name, false)?)?
         } else {
             self.make_input(&pick_device(name, false)?)?
         };
@@ -578,13 +685,52 @@ impl AudioIo {
             if self.asio { feed.same_clock() } else { feed }
         });
         let input = Input {
-            _stream: stream,
+            _stream: Running::Cpal(stream),
             name: name_of(device),
             sample_rate: config.sample_rate,
             channels,
             capture: Some(capture_rx),
         };
         Ok((input, feed))
+    }
+
+    /// An input in exclusive mode, at the output's rate if the device has it.
+    #[cfg(windows)]
+    fn make_exclusive_input(&self, device: &cpal::Device) -> Result<(Input, Option<MonitorFeed>), DeviceError> {
+        let failed = self.status.clone();
+        let buffer = self.exclusive.flatten();
+        let pending = crate::exclusive::open(
+            endpoint_id(device)?,
+            true,
+            vec![self.config.sample_rate],
+            MAX_INPUT_CHANNELS as u16,
+            buffer,
+            Box::new(move |why| failed.fail(why)),
+        )
+        .map_err(DeviceError::Exclusive)?;
+        let negotiated = pending.negotiated.clone();
+        let (rate, channels) = (negotiated.rate, negotiated.channels);
+        let (capture_tx, capture_rx) = RingBuffer::new(rate as usize * channels * CAPTURE_QUEUE_SECONDS);
+        let (monitor_tx, monitor_rx) = RingBuffer::new(MAX_BLOCK * 16 * channels);
+        let mut tap = InputTap::new(channels, capture_tx, monitor_tx, self.shared.clone());
+        self.shared.input_latency_ns.store(negotiated.latency_ns, Relaxed);
+        let stream = pending
+            .record(Box::new(move |data: &[f32]| tap.push(data)))
+            .map_err(DeviceError::Exclusive)?;
+        let feed = (rate == self.config.sample_rate).then(|| MonitorFeed::new(monitor_rx, channels));
+        let input = Input {
+            _stream: Running::Exclusive(stream),
+            name: name_of(device),
+            sample_rate: rate,
+            channels,
+            capture: Some(capture_rx),
+        };
+        Ok((input, feed))
+    }
+
+    #[cfg(not(windows))]
+    fn make_exclusive_input(&self, _device: &cpal::Device) -> Result<(Input, Option<MonitorFeed>), DeviceError> {
+        Err(DeviceError::Exclusive("it is only available on Windows".to_string()))
     }
 
     fn restart_output(&mut self) -> Result<(), DeviceError> {

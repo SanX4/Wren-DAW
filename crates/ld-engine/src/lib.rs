@@ -13,6 +13,8 @@
 
 mod controller;
 pub mod device;
+#[cfg(windows)]
+mod exclusive;
 mod external;
 mod graph;
 mod library;

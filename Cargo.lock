@@ -1106,6 +1106,7 @@ dependencies = [
  "ld-media",
  "rtrb",
  "serde",
+ "windows",
 ]
 
 [[package]]

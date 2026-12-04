@@ -755,6 +755,34 @@ fn asio_rows(ui: &mut Ui, form: &mut AudioForm, running: Option<&str>) -> bool {
     clicked
 }
 
+/// Exclusive mode, and its buffer size when it is on.
+fn exclusive_rows(ui: &mut Ui, settings: &mut crate::settings::Settings) {
+    ui.label("Mode");
+    ui.checkbox(&mut settings.exclusive, "Exclusive (less delay)").on_hover_text(
+        "Wren takes the devices for itself. Other programs cannot play through them while Wren is open.",
+    );
+    ui.end_row();
+    if !settings.exclusive {
+        return;
+    }
+    ui.label("Buffer size");
+    let size = |buffer: Option<u32>| match buffer {
+        Some(samples) => format!("{samples} samples"),
+        None => "The device's usual size".to_string(),
+    };
+    egui::ComboBox::from_id_salt("exclusive-buffer")
+        .width(300.0)
+        .selected_text(size(settings.exclusive_buffer))
+        .show_ui(ui, |ui| {
+            for choice in std::iter::once(None).chain(BUFFER_SIZES.map(Some)) {
+                ui.selectable_value(&mut settings.exclusive_buffer, choice, size(choice));
+            }
+        })
+        .response
+        .on_hover_text("Smaller means less delay, but too small makes the sound crackle. The device may round it.");
+    ui.end_row();
+}
+
 /// What is running now, and the delay its driver reports.
 fn running_device(app: &App, ui: &mut Ui) {
     let (Some(io), Some(controller)) = (&app.audio.io, &app.audio.controller) else {
@@ -798,7 +826,13 @@ fn running_device(app: &App, ui: &mut Ui) {
     if let Some(note) = io.note() {
         ui.label(RichText::new(note).color(theme::SOLO));
     }
-    let driver = if io.is_asio() { "ASIO." } else { "Windows audio (WASAPI, shared mode)." };
+    let driver = if io.is_asio() {
+        "ASIO."
+    } else if io.is_exclusive() {
+        "Windows audio (WASAPI, exclusive mode)."
+    } else {
+        "Windows audio (WASAPI, shared mode)."
+    };
     ui.label(RichText::new(format!("In use: {driver}")).color(theme::TEXT_DIM));
 }
 
@@ -832,6 +866,7 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
                 ui.label("Input");
                 device_picker(ui, "input-device", &mut settings.input_device, &form.inputs, SYSTEM_DEFAULT);
                 ui.end_row();
+                exclusive_rows(ui, settings);
             }
             ui.label("Recording offset");
             ui.add(
