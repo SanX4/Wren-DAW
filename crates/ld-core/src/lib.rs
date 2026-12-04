@@ -5,13 +5,20 @@
 //! their own. Times are in **seconds**, which keeps projects independent of the
 //! audio device's sample rate.
 
+pub mod automation;
 mod blob;
 pub mod edit;
+pub mod folders;
+pub mod midi;
 pub mod history;
 pub mod model;
 pub mod persist;
+pub mod takes;
 pub mod time;
 
+pub use automation::{AutoPoint, AutoTarget, Envelope, db_to_fader, fader_to_db, lane_to_pan, pan_to_lane};
 pub use blob::Blob;
 pub use history::History;
+pub use midi::{Note, note_name};
 pub use model::*;
+pub use takes::{Pass, loop_passes};

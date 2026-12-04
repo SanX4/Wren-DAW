@@ -7,6 +7,65 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- Takes and comping. Recording over audio that is already on a track keeps both
+  as takes, in lanes under the track, and plays the new one. Drag across a take
+  to play that part of it, or click it to play all of it there; the pieces
+  crossfade where they meet. **Use** plays a take everywhere, **X** deletes it,
+  and **Crop to comp** in the track's menu keeps only what plays. **Takes** on
+  the track shows and hides the lanes. Projects with takes are saved in format 4,
+  which Wren 0.3.0 and older do not open.
+- Automation of track volume, pan and send levels, the master's volume, and the
+  settings of the built-in effects. **Automation** in a track's menu, **Master
+  automation** in the timeline's menu, or **A** beside a setting in an effect
+  window opens a lane; click in it to add points, drag them to move them, and
+  right-click one to delete it. The fader and pan knob move the whole line. It is
+  heard while playing and in export, lined up with any plugin delay. Projects
+  with automation are saved in format 4, which Wren 0.3.0 and older do not open.
+- Folder tracks. **Folder** in a track's menu puts it in a new folder, moves it
+  into or out of one, or makes a track a folder; dragging a track's header moves
+  it, and dropping it on a folder puts it inside. The tracks in a folder are
+  indented under it and play into it, like a bus. The arrow beside a folder's
+  name closes it to hide them. Folders can hold folders. Older versions open
+  these projects and play them the same, without the folders.
+
+- Time-stretching and pitch shift. Hold Alt and drag an item's right edge to
+  play the same audio slower or faster at the same pitch, or type a speed (0.25x
+  to 4x) or a pitch (up to 24 semitones either way) in the item's **Speed and
+  pitch** menu or in **Item properties**. Wren makes the stretched version in
+  the background and uses it when playing and in export. It uses the
+  Signalsmith Stretch library. Projects with stretched items are saved in
+  format 4.
+- MIDI items and instruments. **Insert MIDI item** in the timeline's menu makes
+  an empty item, and double-clicking one opens the piano roll: click to add a
+  note, drag to move or lengthen notes, select with a box, delete, copy and
+  paste, and set how hard each note plays in the velocity lane. **Instrument**
+  in a track's menu picks the built-in synth or a VST3 or CLAP instrument. A MIDI
+  keyboard chosen in Audio settings plays armed instrument tracks, and recording
+  puts what is played in a MIDI item. `.mid` files can be imported; each part
+  becomes a track. MIDI input uses the midir library. Projects with MIDI items
+  are saved in format 4.
+- Plugins run in their own processes. Each VST3 or CLAP effect or instrument
+  runs in a helper copy of Wren, so a plugin that crashes or stops responding
+  goes quiet instead of closing Wren. Its effect window then says it stopped,
+  and **Restart** loads it again with its settings. **Run inside Wren** in a
+  plugin's effect window runs that plugin inside Wren as before, for one that
+  misbehaves in its own process.
+
+### Changed
+
+- Building Wren now always needs `libclang` from LLVM, not only for ASIO.
+- **Move up** and **Move down** keep a track in its folder, and a folder moves
+  with its tracks.
+- A track added below a track in a folder goes into that folder.
+- Recording with the loop on goes round the loop, and each time round becomes a
+  take. Before, recording ignored the loop.
+- Arming a track with an instrument does not open the audio input; that track
+  records notes.
+- The plugin scan keeps instruments too. They are offered under **Instrument**
+  in a track's menu, not with the effects.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

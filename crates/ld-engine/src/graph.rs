@@ -6,8 +6,11 @@ use crate::library::{LoadedMedia, MediaLibrary};
 use crate::meter::Meter;
 use crate::processor::MAX_BLOCK;
 use crate::stream::{Plan, PlanClip, Stream, Streamer};
-use ld_core::{ClipSource, FxId, FxSlot, InputRouting, MIN_VOLUME_DB, Project, TrackId};
-use ld_dsp::Effect;
+use ld_core::{
+    AutoTarget, ClipSource, Envelope, FxId, FxSlot, InputRouting, MAX_VOLUME_DB, MIN_VOLUME_DB, Project, TrackId, fader_to_db,
+    lane_to_pan,
+};
+use ld_dsp::{Effect, ParamSpec};
 use ld_dsp::util::db_to_gain;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -49,6 +52,92 @@ pub(crate) struct FxNode {
     pub latency: usize,
     /// The bus its key (sidechain) signal arrives in.
     pub sidechain: Option<usize>,
+    /// Some of its settings follow automation, which gives them to the effect
+    /// on the audio thread.
+    pub automated: bool,
+    /// The effect has yet to be given its settings.
+    pub pending: bool,
+}
+
+/// An envelope in samples, ready for the audio thread.
+pub(crate) struct Curve {
+    points: Vec<(i64, f32)>,
+}
+
+impl Curve {
+    fn new(envelope: &Envelope, rate: f64) -> Self {
+        Curve { points: envelope.points.iter().map(|p| ((p.time * rate).round() as i64, p.value)).collect() }
+    }
+
+    /// The height in the lane at `sample`, as [`Envelope::value_at`] gives it.
+    pub fn at(&self, sample: i64) -> f32 {
+        let after = self.points.partition_point(|p| p.0 <= sample);
+        match (after.checked_sub(1).map(|i| self.points[i]), self.points.get(after)) {
+            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * ((sample - a.0) as f64 / (b.0 - a.0) as f64) as f32,
+            (Some(a), None) => a.1,
+            (None, Some(b)) => b.1,
+            (None, None) => 0.0,
+        }
+    }
+}
+
+/// One automated setting of a built-in effect.
+pub(crate) struct ParamCurve {
+    /// The effect's place in its strip, and the setting's place in the effect.
+    pub fx: usize,
+    pub param: usize,
+    pub spec: &'static ParamSpec,
+    pub curve: Curve,
+    /// Samples between a timeline position and the sound the effect is given
+    /// for it, because of plugin delay.
+    pub lag: i64,
+}
+
+/// What of a strip follows automation.
+pub(crate) struct Automation {
+    pub volume: Option<Curve>,
+    pub pan: Option<Curve>,
+    /// The fader and pan knob, which the envelopes are added to.
+    pub fader_db: f32,
+    pub pan_knob: f32,
+    /// False for a track that is muted or not soloed.
+    pub heard: bool,
+    /// Samples between a timeline position and the sound at the fader.
+    pub fader_lag: i64,
+    /// Send levels: the send's place, its envelope and its own level.
+    pub sends: Vec<(usize, Curve, f32)>,
+    pub params: Vec<ParamCurve>,
+}
+
+impl Automation {
+    /// Fader and pan as per-channel gains at `sample` on the timeline.
+    pub fn gains(&self, sample: i64) -> [f32; 2] {
+        if !self.heard {
+            return [0.0; 2];
+        }
+        let at = sample - self.fader_lag;
+        let gain = automated_gain(self.volume.as_ref().map(|c| c.at(at)), self.fader_db);
+        let pan = match &self.pan {
+            Some(curve) => (lane_to_pan(curve.at(at)) + self.pan_knob).clamp(-1.0, 1.0),
+            None => self.pan_knob,
+        };
+        pan_gains(gain, pan)
+    }
+
+    /// A send's gain at `sample`.
+    pub fn send_gain(&self, curve: &Curve, level_db: f32, sample: i64) -> f32 {
+        if self.heard { automated_gain(Some(curve.at(sample - self.fader_lag)), level_db) } else { 0.0 }
+    }
+}
+
+/// The gain of a fader at `fader_db` with a volume envelope at `lane` added.
+/// The bottom of the lane, or of the fader, is silence.
+fn automated_gain(lane: Option<f32>, fader_db: f32) -> f32 {
+    match lane {
+        None => fader_gain(fader_db),
+        Some(v) if v <= 0.0 || fader_db <= MIN_VOLUME_DB => 0.0,
+        Some(v) => fader_gain((fader_to_db(v) + fader_db).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB)),
+    }
 }
 
 /// A delay line, which holds back sound that would otherwise arrive earlier
@@ -65,7 +154,7 @@ impl Delay {
         Delay { held: vec![[0.0; 2]; samples], next: 0 }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.held.len()
     }
 
@@ -113,6 +202,7 @@ pub(crate) struct Strip {
     /// Where the smoothed gain currently is.
     pub gain: [f32; 2],
     pub meter: Arc<Meter>,
+    pub automation: Option<Box<Automation>>,
 }
 
 impl Strip {
@@ -153,10 +243,22 @@ pub(crate) struct KeyTap {
     pub delay: Delay,
 }
 
+/// A note starting or, with velocity 0, ending, on the timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NoteEvent {
+    pub at: i64,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
 pub(crate) struct TrackNode {
     pub id: TrackId,
     pub clips: Vec<ClipNode>,
+    /// What the track's MIDI items play, in order of time.
+    pub notes: Vec<NoteEvent>,
     pub monitor: Option<InputRouting>,
+    /// Armed with an instrument: notes played on a MIDI keyboard are heard.
+    pub midi_monitor: bool,
     /// Where other tracks' sound for this one collects.
     pub input: Option<usize>,
     /// Holds back the track's own clips to meet what arrives at its input.
@@ -191,6 +293,8 @@ pub(crate) struct Graph {
     /// the mix, caused by plugins.
     pub latency: usize,
     pub metronome: bool,
+    /// Some setting follows automation, so blocks are kept short.
+    pub automated: bool,
     /// False only for the placeholder a new processor starts with.
     compiled: bool,
 }
@@ -214,7 +318,7 @@ impl Graph {
         Graph {
             compiled: false,
             tracks: Vec::new(),
-            master: Strip { fx: Vec::new(), target: [1.0; 2], gain: [1.0; 2], meter: Arc::default() },
+            master: Strip { fx: Vec::new(), target: [1.0; 2], gain: [1.0; 2], meter: Arc::default(), automation: None },
             buses: Vec::new(),
             loop_samples: None,
             samples_per_beat: 24_000.0,
@@ -223,6 +327,7 @@ impl Graph {
             time_signature: (4, 4),
             latency: 0,
             metronome: false,
+            automated: false,
         }
     }
 
@@ -290,7 +395,9 @@ impl Graph {
             for node in &mut strip.fx {
                 if node.effect.is_none() {
                     node.effect = take_effect(old, node.key);
-                    if let Some(effect) = &mut node.effect {
+                    // An automated effect is given its settings with the
+                    // automation's values, before it next runs.
+                    if let (Some(effect), false) = (&mut node.effect, node.automated) {
                         effect.set_params(&node.params, node.tempo);
                     }
                 }
@@ -346,17 +453,31 @@ fn pan_gains(gain: f32, pan: f32) -> [f32; 2] {
     [gain * (1.0 - pan.max(0.0)), gain * (1.0 + pan.min(0.0))]
 }
 
-fn built_in(slot: &FxSlot, tempo: f64, live_fx: &HashSet<FxKey>, sample_rate: u32) -> Option<FxNode> {
+fn built_in(slot: &FxSlot, tempo: f64, live_fx: &HashSet<FxKey>, sample_rate: u32, automated: bool) -> Option<FxNode> {
     let index = ld_dsp::EFFECTS.iter().position(|e| e.kind == slot.kind)?;
     let spec = &ld_dsp::EFFECTS[index];
     let key = (slot.id, index as u64);
     let params = spec.resolve_params(&slot.params);
     let effect = (!live_fx.contains(&key)).then(|| {
         let mut effect = spec.instantiate(sample_rate);
-        effect.set_params(&params, tempo);
+        // The first settings an effect is given take effect at once, so an
+        // automated one waits for the automation's.
+        if !automated {
+            effect.set_params(&params, tempo);
+        }
         effect
     });
-    Some(FxNode { key, bypass: slot.bypass, params, tempo, effect, latency: 0, sidechain: None })
+    Some(FxNode {
+        key,
+        bypass: slot.bypass,
+        params,
+        tempo,
+        effect,
+        latency: 0,
+        sidechain: None,
+        automated,
+        pending: automated,
+    })
 }
 
 fn plugin(slot: &FxSlot, tempo: f64, context: &mut CompileContext<'_>, sample_rate: u32) -> Option<FxNode> {
@@ -376,11 +497,14 @@ fn plugin(slot: &FxSlot, tempo: f64, context: &mut CompileContext<'_>, sample_ra
         effect: supplied.effect,
         latency: supplied.latency.min(sample_rate as usize * MAX_LATENCY_SECONDS),
         sidechain: None,
+        automated: false,
+        pending: false,
     })
 }
 
 fn compile_chain(
     slots: &[FxSlot],
+    automation: &[Envelope],
     tempo: f64,
     context: &mut CompileContext<'_>,
     sample_rate: u32,
@@ -394,12 +518,49 @@ fn compile_chain(
             let node = if Project::is_plugin_kind(&slot.kind) {
                 plugin(slot, tempo, context, sample_rate)?
             } else {
-                built_in(slot, tempo, context.live_fx, sample_rate)?
+                let automated = automation.iter().any(|e| matches!(&e.target, AutoTarget::Param { fx, .. } if *fx == slot.id));
+                built_in(slot, tempo, context.live_fx, sample_rate, automated)?
             };
             live.insert(node.key);
             Some(node)
         })
         .collect()
+}
+
+/// What of a strip follows automation, if anything. Lags are filled in once
+/// plugin delay is known.
+fn compile_automation(
+    envelopes: &[Envelope],
+    fx: &[FxNode],
+    sends: &[(Option<TrackId>, f32)],
+    knobs: (f32, f32),
+    heard: bool,
+    rate: f64,
+) -> Option<Box<Automation>> {
+    if envelopes.is_empty() {
+        return None;
+    }
+    let mut automation =
+        Automation { volume: None, pan: None, fader_db: knobs.0, pan_knob: knobs.1, heard, fader_lag: 0, sends: Vec::new(), params: Vec::new() };
+    for envelope in envelopes.iter().filter(|e| !e.points.is_empty()) {
+        let curve = Curve::new(envelope, rate);
+        match &envelope.target {
+            AutoTarget::Volume => automation.volume = Some(curve),
+            AutoTarget::Pan => automation.pan = Some(curve),
+            AutoTarget::Send { target } => {
+                if let Some(index) = sends.iter().position(|s| s.0 == Some(*target)) {
+                    automation.sends.push((index, curve, sends[index].1));
+                }
+            }
+            AutoTarget::Param { fx: id, param } => {
+                let Some(place) = fx.iter().position(|n| n.key.0 == *id && n.key.1 & PLUGIN_KEY == 0) else { continue };
+                let Some(spec) = ld_dsp::EFFECTS.get(fx[place].key.1 as usize) else { continue };
+                let Some(index) = spec.params.iter().position(|p| p.id == param && p.continuous()) else { continue };
+                automation.params.push(ParamCurve { fx: place, param: index, spec: &spec.params[index], curve, lag: 0 });
+            }
+        }
+    }
+    Some(Box::new(automation))
 }
 
 /// The tracks in an order where each comes after every track it hears
@@ -469,10 +630,10 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             .clips
             .iter()
             .filter_map(|clip| {
-                let ClipSource::Audio { media } = clip.source;
+                let ClipSource::Audio { media } = clip.source else { return None };
                 let path = &project.media(media)?.path;
-                // Missing or still-loading media is silent.
-                let media = context.library.get(path)?.clone();
+                // Missing, still-loading or still-stretching media is silent.
+                let media = context.library.for_clip(path, clip)?.clone();
                 let stream = match (&mut context.streamer, media.audio.memory()) {
                     (Some(streamer), None) => Some(streamer.stream(&media)),
                     _ => None,
@@ -485,7 +646,8 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                     end: to_samples(clip.end()),
                     // Computed from the difference so both halves of a split
                     // read exactly the same source samples.
-                    source_delta: to_samples(clip.offset - clip.start),
+                    // The stretched copy is `speed` times shorter than the file.
+                    source_delta: to_samples(clip.offset / clip.speed - clip.start),
                     gain: fader_gain(clip.gain_db),
                     fade_in: to_samples(clip.fade_in),
                     fade_out: to_samples(clip.fade_out),
@@ -495,7 +657,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         let heard = audible.contains(&track.id);
         let gain = if heard { fader_gain(track.volume_db) } else { 0.0 };
         let target = pan_gains(gain, track.pan);
-        let fx = compile_chain(&track.fx, tempo, context, sample_rate, &mut live);
+        let fx = compile_chain(&track.fx, &track.automation, tempo, context, sample_rate, &mut live);
         // Routing to a track that runs earlier could only happen through a
         // loop; such a track plays into the master instead.
         let later = |to: TrackId| position.get(&to).is_some_and(|&p| p > place);
@@ -511,14 +673,21 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                 let level = if heard { fader_gain(s.volume_db) } else { 0.0 };
                 SendNode { route: route(Some(s.target)), pre_fader: s.pre_fader, target: [level; 2], gain: [level; 2] }
             })
+            .collect::<Vec<SendNode>>();
+        let send_levels: Vec<(Option<TrackId>, f32)> = sends
+            .iter()
+            .map(|s| (s.route.to, project.send(track.id, s.route.to.unwrap_or_default()).map_or(0.0, |s| s.volume_db)))
             .collect();
+        let automation = compile_automation(&track.automation, &fx, &send_levels, (track.volume_db, track.pan), heard, rate);
         tracks.push(TrackNode {
             id: track.id,
             clips,
+            notes: compile_notes(track, &to_samples),
             monitor: (track.armed && track.monitor).then_some(track.input),
+            midi_monitor: track.armed && track.has_instrument(),
             input: input_bus.get(&track.id).copied(),
             own_delay: Delay::default(),
-            strip: Strip { fx, target, gain: target, meter: context.meters.get(Some(track.id)) },
+            strip: Strip { fx, target, gain: target, meter: context.meters.get(Some(track.id)), automation },
             output: route(track.output),
             sends,
             keys: Vec::new(),
@@ -526,8 +695,9 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     }
 
     let target = [fader_gain(project.master.volume_db); 2];
-    let fx = compile_chain(&project.master.fx, tempo, context, sample_rate, &mut live);
-    let mut master = Strip { fx, target, gain: target, meter: context.meters.get(None) };
+    let fx = compile_chain(&project.master.fx, &project.master.automation, tempo, context, sample_rate, &mut live);
+    let automation = compile_automation(&project.master.automation, &fx, &[], (project.master.volume_db, 0.0), true, rate);
+    let mut master = Strip { fx, target, gain: target, meter: context.meters.get(None), automation };
 
     // Key signals: each keyed effect gets a bus, filled by its source track,
     // which always runs before the effect's own track.
@@ -600,6 +770,21 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     }
     let latency = master_arrives + master.latency();
 
+    // Automation follows the sound: a setting changes when the audio for that
+    // moment reaches it, however late plugin delay makes that.
+    let strips = tracks.iter_mut().map(|t| (t.own_delay.len(), &mut t.strip)).chain(std::iter::once((master_arrives, &mut master)));
+    for (arrives, strip) in strips {
+        let fader_lag = (arrives + strip.latency()) as i64;
+        let before: Vec<usize> = (0..strip.fx.len()).map(|k| strip.latency_before(k)).collect();
+        if let Some(automation) = &mut strip.automation {
+            automation.fader_lag = fader_lag;
+            for param in &mut automation.params {
+                param.lag = (arrives + before[param.fx]) as i64;
+            }
+        }
+    }
+    let automated = tracks.iter().map(|t| &t.strip).chain(std::iter::once(&master)).any(|s| s.automation.is_some());
+
     let loop_samples = project
         .loop_region
         .filter(|_| project.loop_enabled)
@@ -618,6 +803,22 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         time_signature: (project.time_signature.numerator.max(1), project.time_signature.denominator.max(1)),
         latency,
         metronome: context.metronome,
+        automated,
     };
     (graph, live)
+}
+
+/// The note events of a track's MIDI items. At one sample, endings come first,
+/// so a note played again starts again.
+fn compile_notes(track: &ld_core::Track, to_samples: impl Fn(f64) -> i64) -> Vec<NoteEvent> {
+    let mut events = Vec::new();
+    for clip in track.clips.iter().filter(|c| c.is_midi()) {
+        for (note, on, off) in clip.heard_notes() {
+            let (on, off) = (to_samples(on), to_samples(off));
+            events.push(NoteEvent { at: on, pitch: note.pitch, velocity: note.velocity });
+            events.push(NoteEvent { at: off.max(on + 1), pitch: note.pitch, velocity: 0 });
+        }
+    }
+    events.sort_by_key(|e| (e.at, e.velocity != 0));
+    events
 }

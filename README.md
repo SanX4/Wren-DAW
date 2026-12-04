@@ -52,12 +52,15 @@ It is young (still before version 1.0) and does less than a big studio program. 
 
 | Area | What you get |
 |---|---|
-| **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. A file longer than five minutes is played from disk. |
-| **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. Any track can be a bus: play other tracks into it, or send copies to it from before or after their faders. Another track can drive the built-in compressor, or a plugin's sidechain input, for ducking. |
+| **Timeline** | Import by dialog or drag and drop. Move, copy, trim, split and slip items, fades, volume per item. Snap to grid, loop selection, markers, zoom, scrollbars, any number of tracks. A file with more than two channels can have them all mixed to stereo, or play its first two. A file longer than five minutes is played from disk. Stretch an item to play it from a quarter speed to four times as fast at the same pitch, or move its pitch by up to two octaves at the same speed. |
+| **Mixing** | Volume, balance, mute, solo, meters with clip lamps, a master bus. Any track can be a bus: play other tracks into it, or send copies to it from before or after their faders. Folder tracks hold other tracks, which play into the folder, and close to hide them; folders can hold folders. Another track can drive the built-in compressor, or a plugin's sidechain input, for ducking. |
+| **Automation** | Volume, pan and send levels, the master's volume and the settings of the built-in effects can change as the song plays. Draw points in a lane under the track; the fader still turns the whole track up or down. Heard when playing and in export. |
+| **MIDI** | Draw notes in a piano roll, play and record them from a MIDI keyboard, or import `.mid` files. Move, lengthen, copy and paste notes, and set how hard each one plays. The built-in synth plays them, or any VST3 or CLAP instrument. |
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
-| **Plugins** | VST3 and CLAP effects with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. |
+| **Plugins** | VST3 and CLAP effects and instruments with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. Each plugin runs in its own process, so one that crashes goes quiet instead of closing Wren. |
 | **Audio** | Windows audio in shared or exclusive mode, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
-| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Takes are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
+| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
+| **Takes and comping** | Record over a part and both versions are kept as takes, in lanes under the track. With a loop on, each time round the loop is a take. Drag across a take to play that part of it; Wren crossfades the pieces where they meet. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
 | **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
 | **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. When you open Wren, it offers to reopen your last project. |
@@ -145,6 +148,76 @@ control panel** shows its own window, for things like buffer size. Leave Wren's
 panel's. Wren restarts the driver when the driver asks for it. If a change has no
 effect, or sound stops, press **Apply** there.
 
+**A plugin crashed?** Wren keeps running and that plugin goes quiet. Its effect
+window says it stopped; press **Restart** there to load it again with its
+settings. If a plugin misbehaves in its own process, tick **Run inside Wren** in
+its effect window. That applies to every copy of that plugin, and a crash of a
+plugin run that way closes Wren.
+
+### Record several takes and keep the best parts
+
+1. Arm a track and record a part. Record it again over the same place, as often
+   as you like. Or set a loop (drag in the ruler, press **R**) and record: each
+   time round the loop is a take.
+2. The takes show in lanes under the track. The parts that play are drawn in
+   the track's colour.
+3. Drag across a take to play that part of it, or click a take to play all of
+   it there. **Use** plays a take everywhere, **X** deletes it.
+4. When you are happy, right-click the track and choose **Crop to comp** to keep
+   only what plays. **Takes** on the track hides and shows the lanes.
+
+### Group tracks in folders
+
+1. Right-click a track and choose **Folder > Put in a new folder**. Or drag a
+   track's header (an empty part of it, or its name) onto a folder track.
+2. The tracks in a folder are indented under it and play into it, so the
+   folder's fader and effects work on all of them, like a bus.
+3. The arrow beside a folder's name closes it to hide its tracks. Drag a track
+   between other tracks to move it, or use **Folder > Move out of folder**.
+4. **Folder > Make an ordinary track** ends a folder and keeps its tracks.
+
+### Change an item's speed or pitch
+
+1. Hold **Alt** and drag an item's right edge. The same audio plays slower or
+   faster to fill the new length, at the same pitch.
+2. Or right-click the item and open **Speed and pitch** to type a speed (`2x`
+   is twice as fast and half as long) or a pitch in semitones. **Item
+   properties** (F2) has the same fields.
+3. While Wren makes the new version, the item says *stretching...* and is
+   silent for a moment. **Normal speed and pitch** in the same menu puts it
+   back.
+
+### Play notes with an instrument
+
+1. Right-click an empty part of a track's lane and choose **Insert MIDI item**.
+   The track gets the built-in synth, and the piano roll opens.
+2. Click in the piano roll to add a note. Drag a note to move it, or its right
+   end to lengthen it. Drag across empty space to select notes, and press
+   **Delete** to remove them; right-click a note to delete just that one.
+   **Ctrl+C** and **Ctrl+V** copy and paste notes. Drag up and down in the
+   **Velocity** lane to set how hard notes play.
+3. Double-click a MIDI item to open its notes again.
+4. To use a plugin, open the track's menu and choose **Instrument**. The same
+   menu goes back to the synth.
+5. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
+   settings** and arm the track (its **R** button). Recording puts what you play
+   in a new MIDI item.
+6. **File > Insert audio files** also takes `.mid` files: each part of the file
+   becomes a track with the synth.
+
+### Change volume, pan or an effect over time
+
+1. Right-click a track and choose **Automation**, then tick what should change,
+   such as **Volume**. A lane opens under the track. For the master, right-click
+   an empty part of the timeline and choose **Master automation**. In an effect
+   window, **A** beside a setting opens its lane.
+2. Click in the lane to add a point, and drag a point to move it. Hold **Shift**
+   to ignore the grid. Right-click a point to delete it.
+3. The setting follows the line from point to point. The track's fader and pan
+   knob still work: they move the whole line up or down.
+4. **X** on the lane hides it; its points still play. Right-click the lane for
+   **Delete all points**.
+
 ### Practise
 
 1. Press **Ctrl+P** to open Practice.
@@ -176,12 +249,42 @@ are. These are the keys Wren starts with:
 
 ## What it cannot do yet
 
-- **A plugin that crashes while in use closes Wren.** Only the search for plugins
-  runs in separate processes.
+- A plugin that crashes or stops responding stays quiet until **Restart**.
+  Restart gives it the settings last read from it, which are read half a second
+  after a change, so a change made just before the crash is lost. One that stops
+  responding drops out for two seconds before Wren cuts it off.
+- Each plugin in its own process uses a little more CPU than inside Wren, and
+  its window is a window of its own that can go behind Wren's. A plugin set to
+  **Run inside Wren** closes Wren if it crashes. `wren-cli` runs plugins inside
+  itself.
 - Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
   still being recorded is not part of the recovery copy.
-- **No MIDI or virtual instruments.** VST3 and CLAP *effects* only; no VST2.
-- No folder tracks, automation, takes and comping, or time-stretching.
+- MIDI is notes and how hard they are played. There is no sustain pedal, pitch
+  bend, controllers or program changes, from a keyboard or in files. One MIDI
+  input works at a time, and it plays only armed tracks with an instrument.
+  Recording round a loop puts every time round in one item. A `.mid` file's
+  tempo changes set when its notes play; an empty project takes its first
+  tempo. MIDI items are not stretched or faded, and a note that starts before
+  an item's start is not heard.
+- The built-in synth is one simple sound: four wave shapes, an envelope and a
+  brightness control. There is no sampler. No VST2.
+- Speed and pitch are set for a whole item, from 0.25x to 4x and up to 24
+  semitones either way. Items do not follow a change of tempo, and there are no
+  markers to stretch one part of an item. After a change, an item is silent
+  until its new version is made. Comping puts the pieces of takes in at normal
+  speed and pitch.
+- Only one track is dragged at a time. A closed folder does not show the items
+  of the tracks inside it. The mixer lists every track, closed folders' too.
+- Automation is drawn with the mouse. Moving a fader or knob while playing does
+  not record it. Points are joined by straight lines. Plugin settings cannot be
+  automated, nor can the switches and lists of the built-in effects, such as the
+  filter's type. Automation stays where it is when items are moved. A setting
+  glides to a new value over a few milliseconds, as it does when a fader moves.
+- Takes are made only by recording. A take's own lane cannot be edited: its
+  pieces are moved, trimmed and faded once they are in the track. Each track is
+  comped on its own, so two tracks recorded together, such as two microphones on
+  one guitar, are comped one at a time. Deleting a take leaves the parts of it
+  that play.
 - Undo covers the changes a plugin reports, such as turned knobs. What a plugin
   changes without reporting it is saved but not undone. Ctrl+Z works in Wren's
   own window, not in a plugin's.
@@ -215,10 +318,11 @@ are. These are the keys Wren starts with:
 
 ## Testing
 
-288 automated tests run without a sound card: sample-exact checks of editing and
+374 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and test VST3 and CLAP plugins that are loaded, changed,
-saved, reopened and exported.
+saved, reopened and exported, also in their own processes, where one is made to
+crash and is restarted.
 
 On Windows 11, live guitar over ASIO works with a Focusrite Scarlett Solo and
 Neural DSP Archetype Nolly X, and eight installed VST3 effects processed audio in
@@ -227,7 +331,9 @@ command-line export. Found a problem?
 
 ## Build it yourself
 
-You need Rust 1.100 or newer and the MSVC build tools with the Windows SDK.
+You need Rust 1.100 or newer, the MSVC build tools with the Windows SDK, and
+`libclang` from [LLVM](https://llvm.org/), which the time-stretching library
+needs to build.
 
 ```powershell
 cargo run --release --bin wren
@@ -239,8 +345,7 @@ That build uses Windows audio only. ASIO is a build option:
 cargo run --release --bin wren --features asio
 ```
 
-The ASIO build also needs `libclang` from [LLVM](https://llvm.org/) and
-Steinberg's ASIO SDK. If you do not set `CPAL_ASIO_DIR`, the `asio-sys` build
+The ASIO build also needs Steinberg's ASIO SDK. If you do not set `CPAL_ASIO_DIR`, the `asio-sys` build
 script downloads the SDK by itself. If a tool is not found, copy
 [`.cargo/config.toml.example`](.cargo/config.toml.example) to
 `.cargo/config.toml` and set your paths. The SDK has its own licence terms: read

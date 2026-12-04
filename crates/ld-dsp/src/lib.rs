@@ -8,6 +8,7 @@
 mod biquad;
 mod dynamics;
 mod space;
+mod synth;
 mod tone;
 pub mod util;
 
@@ -57,6 +58,14 @@ pub trait Effect: Send {
     /// bypassed, with the same rules. For an effect that has settings changes
     /// waiting to be taken in.
     fn idle_bypassed(&mut self) {}
+
+    /// A note starts (velocity 1 to 127) or ends (velocity 0) `offset` frames
+    /// into the next `process` block. Instruments play notes; effects ignore
+    /// them.
+    fn note(&mut self, _offset: usize, _pitch: u8, _velocity: u8) {}
+
+    /// Ends every note that is sounding, as after a jump in the song.
+    fn notes_off(&mut self) {}
 
     /// How long output stays audible after the input stops, in seconds.
     fn tail_seconds(&self) -> f64 {
@@ -115,6 +124,32 @@ impl ParamSpec {
     pub fn clamp(&self, value: f32) -> f32 {
         if value.is_finite() { value.clamp(self.min, self.max) } else { self.default }
     }
+
+    /// Whether the value moves smoothly, so that it can be automated. Toggles
+    /// and choices cannot.
+    pub fn continuous(&self) -> bool {
+        matches!(self.scale, Scale::Linear | Scale::Logarithmic)
+    }
+
+    /// Where `value` sits along its slider, from 0.0 at `min` to 1.0 at `max`.
+    pub fn normalize(&self, value: f32) -> f32 {
+        let value = self.clamp(value);
+        let position = match self.scale {
+            Scale::Logarithmic => (value / self.min).ln() / (self.max / self.min).ln(),
+            _ => (value - self.min) / (self.max - self.min),
+        };
+        position.clamp(0.0, 1.0)
+    }
+
+    /// The value at a position along its slider, the inverse of [`Self::normalize`].
+    pub fn denormalize(&self, position: f32) -> f32 {
+        let position = if position.is_finite() { position.clamp(0.0, 1.0) } else { 0.0 };
+        let value = match self.scale {
+            Scale::Logarithmic => self.min * (self.max / self.min).powf(position),
+            _ => self.min + (self.max - self.min) * position,
+        };
+        value.clamp(self.min, self.max)
+    }
 }
 
 pub struct EffectSpec {
@@ -124,6 +159,8 @@ pub struct EffectSpec {
     pub params: &'static [ParamSpec],
     /// Whether a key (sidechain) signal can drive it.
     pub keyed: bool,
+    /// Whether it makes sound from notes. Its sound is added to what comes in.
+    pub instrument: bool,
     create: fn(f32) -> Box<dyn Effect>,
 }
 
@@ -148,13 +185,14 @@ impl EffectSpec {
 }
 
 pub static EFFECTS: &[EffectSpec] = &[
-    EffectSpec { kind: "gain", name: "Gain", params: tone::GAIN_PARAMS, keyed: false, create: tone::Gain::boxed },
-    EffectSpec { kind: "eq", name: "Parametric EQ", params: tone::EQ_PARAMS, keyed: false, create: tone::Equalizer::boxed },
-    EffectSpec { kind: "filter", name: "High/Low-pass Filter", params: tone::FILTER_PARAMS, keyed: false, create: tone::Filter::boxed },
-    EffectSpec { kind: "compressor", name: "Compressor", params: dynamics::COMPRESSOR_PARAMS, keyed: true, create: dynamics::Compressor::boxed },
-    EffectSpec { kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, keyed: false, create: dynamics::Limiter::boxed },
-    EffectSpec { kind: "delay", name: "Delay", params: space::DELAY_PARAMS, keyed: false, create: space::Delay::boxed },
-    EffectSpec { kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, keyed: false, create: space::Reverb::boxed },
+    EffectSpec { instrument: false, kind: "gain", name: "Gain", params: tone::GAIN_PARAMS, keyed: false, create: tone::Gain::boxed },
+    EffectSpec { instrument: false, kind: "eq", name: "Parametric EQ", params: tone::EQ_PARAMS, keyed: false, create: tone::Equalizer::boxed },
+    EffectSpec { instrument: false, kind: "filter", name: "High/Low-pass Filter", params: tone::FILTER_PARAMS, keyed: false, create: tone::Filter::boxed },
+    EffectSpec { instrument: false, kind: "compressor", name: "Compressor", params: dynamics::COMPRESSOR_PARAMS, keyed: true, create: dynamics::Compressor::boxed },
+    EffectSpec { instrument: false, kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, keyed: false, create: dynamics::Limiter::boxed },
+    EffectSpec { instrument: false, kind: "delay", name: "Delay", params: space::DELAY_PARAMS, keyed: false, create: space::Delay::boxed },
+    EffectSpec { instrument: false, kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, keyed: false, create: space::Reverb::boxed },
+    EffectSpec { instrument: true, kind: "synth", name: "Synth", params: synth::SYNTH_PARAMS, keyed: false, create: synth::Synth::boxed },
 ];
 
 pub fn find(kind: &str) -> Option<&'static EffectSpec> {
@@ -227,6 +265,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn slider_positions_round_trip() {
+        for spec in EFFECTS {
+            for p in spec.params.iter().filter(|p| p.continuous()) {
+                assert_eq!(p.normalize(p.min), 0.0);
+                assert!((p.normalize(p.max) - 1.0).abs() < 1e-6);
+                let back = p.denormalize(p.normalize(p.default));
+                assert!((back - p.default).abs() <= (p.max - p.min) * 1e-5, "{} {}", spec.kind, p.id);
+            }
+        }
+        let hz = ParamSpec::log("f", "F", 20.0, 20_000.0, 1_000.0, "Hz");
+        assert!((hz.denormalize(0.5) - 632.46).abs() < 0.1, "halfway is the middle of the log scale");
     }
 
     #[test]

@@ -1,0 +1,283 @@
+//! MIDI items: notes that an instrument on the track plays.
+//!
+//! A MIDI item is a clip whose source is [`ClipSource::Midi`]. Its notes are
+//! kept in [`Clip::notes`], timed in the item's own time like the audio of an
+//! audio item: a note at `start` is heard at `clip.start + start - clip.offset`,
+//! and only while it is inside the item. The instrument is the first effect on
+//! the track, marked [`FxSlot::instrument`].
+
+use crate::model::*;
+use serde::{Deserialize, Serialize};
+
+/// Shortest note, in seconds.
+pub const MIN_NOTE_LENGTH: f64 = 0.001;
+/// Length of a new, empty MIDI item: two bars of 4/4 at the project's tempo.
+pub const NEW_MIDI_BEATS: f64 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    /// MIDI note number: 60 is middle C.
+    pub pitch: u8,
+    /// How hard it is played, 1 to 127.
+    pub velocity: u8,
+    /// In the item's own time, in seconds.
+    pub start: f64,
+    pub length: f64,
+}
+
+impl Note {
+    pub fn end(&self) -> f64 {
+        self.start + self.length
+    }
+
+    /// Kept in range: pitch 0 to 127, velocity 1 to 127, times finite.
+    pub fn sanitized(mut self) -> Option<Note> {
+        if !self.start.is_finite() || !self.length.is_finite() {
+            return None;
+        }
+        self.pitch = self.pitch.min(127);
+        self.velocity = self.velocity.clamp(1, 127);
+        self.start = self.start.max(0.0);
+        self.length = self.length.max(MIN_NOTE_LENGTH);
+        Some(self)
+    }
+}
+
+/// Notes in order of start, then pitch, as they are kept.
+pub fn sort_notes(notes: &mut [Note]) {
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+}
+
+/// The name of a MIDI note: 60 is "C4".
+pub fn note_name(pitch: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{}", NAMES[usize::from(pitch % 12)], i32::from(pitch / 12) - 1)
+}
+
+/// Notes from note-on and note-off events in time order, each as `(time,
+/// pitch, velocity)` with velocity 0 for an off. A note still held at `end`,
+/// or let go at an earlier time than it began (round a loop), ends at `end`.
+pub fn pair_notes(events: &[(f64, u8, u8)], end: f64) -> Vec<Note> {
+    let mut held: [Option<(f64, u8)>; 128] = [None; 128];
+    let mut notes = Vec::new();
+    let note = |pitch: usize, on: f64, velocity: u8, off: f64| Note {
+        pitch: pitch as u8,
+        velocity: velocity.clamp(1, 127),
+        start: on,
+        length: (off - on).max(MIN_NOTE_LENGTH),
+    };
+    for &(time, pitch, velocity) in events {
+        let pitch = usize::from(pitch.min(127));
+        // A second note on while one is held ends the first.
+        if let Some((on, v)) = held[pitch].take() {
+            notes.push(note(pitch, on, v, if time >= on { time } else { end }));
+        }
+        if velocity > 0 {
+            held[pitch] = Some((time, velocity));
+        }
+    }
+    for (pitch, held) in held.iter().enumerate() {
+        if let Some((on, v)) = *held {
+            notes.push(note(pitch, on, v, end.max(on)));
+        }
+    }
+    sort_notes(&mut notes);
+    notes
+}
+
+impl Clip {
+    pub fn is_midi(&self) -> bool {
+        matches!(self.source, ClipSource::Midi)
+    }
+
+    /// The notes that are heard, with their start and end on the timeline,
+    /// cut to the item's edges. A note that begins before the item's start is
+    /// not heard.
+    pub fn heard_notes(&self) -> impl Iterator<Item = (Note, f64, f64)> + '_ {
+        let (from, to) = (self.offset, self.offset + self.length);
+        self.notes.iter().filter(move |n| n.start >= from && n.start < to).map(move |n| {
+            let on = self.start + (n.start - self.offset);
+            let off = self.start + (n.end().min(to) - self.offset);
+            (*n, on, off)
+        })
+    }
+}
+
+impl Track {
+    /// Whether the track's first effect is an instrument, which plays its notes.
+    pub fn has_instrument(&self) -> bool {
+        self.fx.first().is_some_and(|f| f.instrument)
+    }
+}
+
+impl Project {
+    /// A new, empty MIDI item on `track`, two bars long.
+    pub fn add_midi_clip(&mut self, track: TrackId, start: f64) -> Option<ClipId> {
+        self.track(track)?;
+        let length = NEW_MIDI_BEATS * 60.0 / self.tempo_bpm.max(1.0);
+        self.add_midi_clip_with(track, start, length, "MIDI".into(), Vec::new())
+    }
+
+    /// A MIDI item holding `notes`, which are sanitized and sorted.
+    pub fn add_midi_clip_with(&mut self, track: TrackId, start: f64, length: f64, name: String, notes: Vec<Note>) -> Option<ClipId> {
+        self.track(track)?;
+        let id = ClipId(self.alloc_id());
+        let mut notes: Vec<Note> = notes.into_iter().filter_map(Note::sanitized).collect();
+        sort_notes(&mut notes);
+        let clip = Clip {
+            id,
+            name,
+            start: start.max(0.0),
+            length: length.max(MIN_CLIP_LENGTH),
+            offset: 0.0,
+            gain_db: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            speed: 1.0,
+            pitch: 0.0,
+            notes,
+            source: ClipSource::Midi,
+        };
+        self.track_mut(track)?.clips.push(clip);
+        Some(id)
+    }
+
+    /// Replaces a MIDI item's notes. They are sanitized and sorted.
+    pub fn set_notes(&mut self, clip: ClipId, notes: Vec<Note>) -> bool {
+        let Some(clip) = self.clip_mut(clip).filter(|c| c.is_midi()) else { return false };
+        let mut notes: Vec<Note> = notes.into_iter().filter_map(Note::sanitized).collect();
+        sort_notes(&mut notes);
+        clip.notes = notes;
+        true
+    }
+
+    pub fn has_midi(&self) -> bool {
+        self.tracks.iter().flat_map(|t| &t.clips).any(Clip::is_midi)
+    }
+
+    /// Makes `kind` the track's instrument: the first effect, replacing the
+    /// instrument it had. `name` is a plugin's display name.
+    pub fn set_instrument(&mut self, track: TrackId, kind: &str, name: Option<String>) -> Option<FxId> {
+        self.track(track)?;
+        let id = FxId(self.alloc_id());
+        let slot = FxSlot {
+            id,
+            kind: kind.to_string(),
+            bypass: false,
+            params: Default::default(),
+            state: None,
+            name,
+            sidechain: None,
+            instrument: true,
+        };
+        let t = self.track_mut(track)?;
+        if t.has_instrument() {
+            t.fx[0] = slot;
+        } else {
+            t.fx.insert(0, slot);
+        }
+        self.drop_stale_automation();
+        Some(id)
+    }
+
+    /// Takes the instrument off a track. Its notes then make no sound.
+    pub fn remove_instrument(&mut self, track: TrackId) {
+        if let Some(t) = self.track_mut(track).filter(|t| t.has_instrument()) {
+            t.fx.remove(0);
+        }
+        self.drop_stale_automation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(pitch: u8, start: f64, length: f64) -> Note {
+        Note { pitch, velocity: 100, start, length }
+    }
+
+    #[test]
+    fn a_new_midi_item_is_two_bars_and_keeps_its_notes_in_order() {
+        let mut p = Project::default();
+        let t = p.add_track("Keys");
+        let c = p.add_midi_clip(t, 1.0).unwrap();
+        let clip = p.clip(c).unwrap();
+        assert!(clip.is_midi() && clip.notes.is_empty());
+        assert_eq!((clip.start, clip.length), (1.0, 4.0), "8 beats at 120 BPM");
+        assert_eq!(clip.source.media(), None);
+
+        let bad = Note { pitch: 200, velocity: 0, start: -1.0, length: 0.0 };
+        assert!(p.set_notes(c, vec![note(64, 1.0, 0.5), note(60, 1.0, 0.5), note(67, 0.0, 1.0), bad]));
+        let notes = &p.clip(c).unwrap().notes;
+        assert_eq!(notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [67, 127, 60, 64]);
+        assert_eq!((notes[1].velocity, notes[1].start, notes[1].length), (1, 0.0, MIN_NOTE_LENGTH));
+        assert!(p.has_midi());
+    }
+
+    #[test]
+    fn only_notes_inside_the_item_are_heard_and_they_are_cut_at_its_end() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let c = p.add_midi_clip_with(t, 10.0, 2.0, "m".into(), vec![note(60, 0.0, 1.0), note(62, 1.5, 3.0), note(64, 2.5, 0.5)]).unwrap();
+        let heard: Vec<(u8, f64, f64)> = p.clip(c).unwrap().heard_notes().map(|(n, on, off)| (n.pitch, on, off)).collect();
+        assert_eq!(heard, [(60, 10.0, 11.0), (62, 11.5, 12.0)]);
+
+        // Splitting keeps every note where it was.
+        let right = p.split_clip(c, 11.0).unwrap();
+        let heard: Vec<(u8, f64, f64)> = p.clip(right).unwrap().heard_notes().map(|(n, on, off)| (n.pitch, on, off)).collect();
+        assert_eq!(heard, [(62, 11.5, 12.0)], "a note begun in the left half is not heard in the right");
+        let left: Vec<f64> = p.clip(c).unwrap().heard_notes().map(|(_, _, off)| off).collect();
+        assert_eq!(left, [11.0]);
+    }
+
+    #[test]
+    fn the_instrument_is_always_the_first_effect() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let reverb = p.add_fx(Some(t), "reverb", Default::default()).unwrap();
+        assert!(!p.track(t).unwrap().has_instrument());
+        let synth = p.set_instrument(t, "synth", None).unwrap();
+        let track = p.track(t).unwrap();
+        assert!(track.has_instrument());
+        assert_eq!(track.fx.iter().map(|f| f.id).collect::<Vec<_>>(), [synth, reverb]);
+
+        let other = p.set_instrument(t, "clap:some.synth", Some("Some Synth".into())).unwrap();
+        assert_eq!(p.track(t).unwrap().fx.len(), 2, "it replaces the old one");
+        p.move_fx(Some(t), reverb, 0);
+        assert_eq!(p.track(t).unwrap().fx[0].id, other, "nothing goes in front of it");
+        p.remove_instrument(t);
+        assert_eq!(p.track(t).unwrap().fx.iter().map(|f| f.id).collect::<Vec<_>>(), [reverb]);
+    }
+
+    #[test]
+    fn midi_items_cannot_be_stretched() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let c = p.add_midi_clip(t, 0.0).unwrap();
+        assert!(!p.set_clip_speed(c, 2.0));
+        assert!(!p.set_clip_pitch(c, 3.0));
+        assert!(!p.clip(c).unwrap().is_stretched());
+    }
+
+    #[test]
+    fn played_notes_are_paired_into_lengths() {
+        let events = [(1.0, 60, 90), (1.5, 64, 80), (2.0, 60, 0), (2.5, 64, 70), (3.0, 64, 0), (3.5, 67, 100), (0.5, 67, 0)];
+        let notes = pair_notes(&events, 4.0);
+        let found: Vec<(u8, u8, f64, f64)> = notes.iter().map(|n| (n.pitch, n.velocity, n.start, n.end())).collect();
+        assert_eq!(
+            found,
+            [(60, 90, 1.0, 2.0), (64, 80, 1.5, 2.5), (64, 70, 2.5, 3.0), (67, 100, 3.5, 4.0)],
+            "a repeated key ends the note before it, and one let go after a loop's wrap ends at the end"
+        );
+        assert_eq!(pair_notes(&[(1.0, 50, 64)], 3.0)[0].end(), 3.0, "still held when recording stopped");
+    }
+
+    #[test]
+    fn note_names() {
+        assert_eq!(note_name(60), "C4");
+        assert_eq!(note_name(69), "A4");
+        assert_eq!(note_name(0), "C-1");
+        assert_eq!(note_name(61), "C#4");
+    }
+}

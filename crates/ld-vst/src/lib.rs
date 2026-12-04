@@ -9,6 +9,8 @@
 //!   process, so one that crashes or hangs cannot take the editor with it.
 //! * [`PluginHost`] creates instances for the engine, keeps their settings in
 //!   the project, and shows their windows.
+//! * [`remote`] runs each instance in a helper process of its own, so that
+//!   one that crashes or freezes goes quiet instead of closing Wren.
 //!
 //! **Threads.** Plugins expect to be created, edited and destroyed on one
 //! thread, the main thread; only audio processing happens elsewhere. A
@@ -21,6 +23,8 @@
 
 mod effect;
 mod host;
+#[cfg(windows)]
+pub mod remote;
 pub mod scan;
 
 pub use host::{Offline, PluginHost, PluginStatus, Polled, UserChange};
@@ -42,6 +46,18 @@ pub fn is_clap(kind: &str) -> bool {
 /// Whether a kind names a plugin of either format.
 pub fn is_plugin(kind: &str) -> bool {
     is_vst3(kind) || is_clap(kind)
+}
+
+/// Runs as a scanner or a plugin's helper process if the program's arguments
+/// (without the program itself) ask for one. Gives the exit code, or `None`
+/// for an ordinary start.
+pub fn run_child_if_asked(args: impl Iterator<Item = std::ffi::OsString>) -> Option<i32> {
+    let args: Vec<std::ffi::OsString> = args.collect();
+    #[cfg(windows)]
+    if let Some(code) = remote::run_child_if_asked(args.clone().into_iter()) {
+        return Some(code);
+    }
+    scan::run_child_if_asked(args.into_iter())
 }
 
 /// "VST3" or "CLAP", for showing beside a plugin's name.

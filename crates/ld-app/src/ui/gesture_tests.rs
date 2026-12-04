@@ -11,7 +11,7 @@ use eframe::egui::{
     self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, TouchPhase,
     Vec2, ViewportCommand, ViewportEvent, ViewportId,
 };
-use ld_core::{ClipId, Project, TrackId};
+use ld_core::{AutoTarget, ClipId, Project, TrackId};
 use ld_engine::{LoadedMedia, Processor, engine};
 use ld_media::AudioData;
 use std::path::PathBuf;
@@ -105,6 +105,14 @@ impl Harness {
 
     fn click(&mut self, at: Pos2) {
         self.click_with(at, Modifiers::NONE);
+    }
+
+    fn right_click(&mut self, at: Pos2) {
+        self.time += 1.0;
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.frame(vec![Self::button(at, PointerButton::Secondary, true, Modifiers::NONE)]);
+        self.frame(vec![Self::button(at, PointerButton::Secondary, false, Modifiers::NONE)]);
+        self.settle();
     }
 
     fn double_click(&mut self, at: Pos2) {
@@ -209,6 +217,158 @@ fn dragging_an_item_moves_it_on_the_grid_as_one_undo_step() {
     close(h.clip(clip).start, 4.0, 1.0e-9);
 }
 
+/// Where the take lanes are drawn: halfway down lane `lane` of track `row`.
+fn take_point(h: &Harness, time: f64, row: usize, lane: usize) -> Pos2 {
+    let view = &h.app.view;
+    Pos2::new(view.x(time), view.lane_top(row, lane) + view.take_height() * 0.5)
+}
+
+/// Whether the comp plays the file aligned as the item from 2 s did (`true`)
+/// or as the take recorded at 3 s, at `time`.
+fn first_take_plays(h: &Harness, time: f64) -> bool {
+    let clips = h.clips_on(0);
+    let playing: Vec<_> = clips.iter().filter(|c| c.start <= time && c.end() > time).collect();
+    assert_eq!(playing.len(), 1, "one clip at {time}: {clips:?}");
+    (playing[0].start - playing[0].offset - 2.0).abs() < 1.0e-9
+}
+
+#[test]
+fn takes_are_comped_by_dragging_or_clicking_in_their_lanes() {
+    let (mut h, first, _, _) = Harness::new();
+    let file = PathBuf::from("C:\\wren-test\\tone.wav");
+    h.app.session.place_take(file, 2.0, 1, RATE, first, 3.0, None).unwrap();
+    assert_eq!(h.app.session.project.tracks[0].takes.len(), 2);
+    assert!(!first_take_plays(&h, 4.0), "the new take plays");
+    h.app.view.takes_open.insert(first);
+    h.settle();
+
+    // Swiping across the first take brings it back there, on the grid.
+    h.drag(take_point(&h, 3.55, 0, 0), take_point(&h, 4.45, 0, 0));
+    assert!(first_take_plays(&h, 2.5) && first_take_plays(&h, 4.0));
+    assert!(!first_take_plays(&h, 3.2) && !first_take_plays(&h, 4.8));
+    assert_eq!(h.app.session.undo_label(), Some("Comp takes"));
+    h.ctrl(Key::Z);
+    assert!(!first_take_plays(&h, 4.0));
+    assert_eq!(h.app.session.undo_label(), Some("Record"), "the swipe was one step");
+
+    // A click plays the whole take under it.
+    h.click(take_point(&h, 4.0, 0, 0));
+    assert_eq!(h.clips_on(0).len(), 1);
+    assert!(first_take_plays(&h, 4.0));
+    // Clicks in an item's own row still do what they did.
+    h.click(h.at(4.0, 0, BODY));
+    assert_eq!(h.app.session.selection.len(), 1);
+
+    // Hidden, the lanes give their room back to the tracks below.
+    let below = h.app.view.row_top(1);
+    h.app.view.takes_open.remove(&first);
+    h.settle();
+    assert!(h.app.view.row_top(1) < below);
+}
+
+/// Height `height` (0 at the bottom, 1 at the top) at `time` in automation
+/// lane `lane` of track `row`.
+fn auto_point(h: &Harness, time: f64, row: usize, lane: usize, height: f32) -> Pos2 {
+    let view = &h.app.view;
+    let (top, size, pad) = (view.auto_top(row, lane), view.take_height(), 5.0);
+    Pos2::new(view.x(time), top + size - pad - height * (size - 2.0 * pad))
+}
+
+#[test]
+fn automation_points_are_added_moved_and_deleted_in_their_lane() {
+    let (mut h, first, _, _) = Harness::new();
+    let below = h.app.view.row_top(1);
+    h.app.view.auto_shown.insert((Some(first), AutoTarget::Pan));
+    h.settle();
+    assert_eq!(h.app.view.auto_lanes(0), [AutoTarget::Pan]);
+    assert!(h.app.view.row_top(1) > below, "the lane makes room under its track");
+    let points = |h: &Harness| -> Vec<(f64, f32)> {
+        let envelope = h.app.session.project.envelope(Some(first), &AutoTarget::Pan);
+        envelope.map(|e| e.points.iter().map(|p| (p.time, p.value)).collect()).unwrap_or_default()
+    };
+
+    // A click adds a point on the grid, at the height clicked: the top is left.
+    h.click(auto_point(&h, 3.05, 0, 0, 1.0));
+    let added = points(&h);
+    assert_eq!(added.len(), 1);
+    close(added[0].0, 3.0, 1e-9);
+    close(f64::from(added[0].1), 1.0, 0.01);
+    assert_eq!(h.app.session.undo_label(), Some("Add automation point"));
+
+    // Dragging a point moves it, as one step.
+    h.drag(auto_point(&h, 3.0, 0, 0, 1.0), auto_point(&h, 4.0, 0, 0, 0.5));
+    let moved = points(&h);
+    assert_eq!(moved.len(), 1);
+    close(moved[0].0, 4.0, 1e-9);
+    close(f64::from(moved[0].1), 0.5, 0.01);
+    assert_eq!(h.app.session.undo_label(), Some("Move automation point"));
+
+    // Dragging where there is none adds one and moves it.
+    h.drag(auto_point(&h, 5.0, 0, 0, 0.2), auto_point(&h, 6.0, 0, 0, 0.0));
+    let two = points(&h);
+    assert_eq!(two.len(), 2);
+    close(two[1].0, 6.0, 1e-9);
+    assert_eq!(two[1].1, 0.0);
+
+    // A right-click on a point deletes it.
+    h.right_click(auto_point(&h, 6.0, 0, 0, 0.0));
+    assert_eq!(points(&h).len(), 1);
+    h.ctrl(Key::Z);
+    assert_eq!(points(&h).len(), 2, "undo brings it back");
+
+    // The pan knob moves the whole line: what is drawn at the top is still left.
+    h.app.session.project.track_mut(first).unwrap().pan = 0.5;
+    h.settle();
+    h.click(auto_point(&h, 2.0, 0, 0, 1.0));
+    close(f64::from(points(&h)[0].1), 1.0, 0.01);
+    h.click(auto_point(&h, 1.0, 0, 0, 0.5));
+    let centre = points(&h)[0].1;
+    assert!((ld_core::lane_to_pan(centre) + 0.5).abs() < 0.02, "centre is the knob's 0.5 taken off: {centre}");
+
+    // Clicks in the item's own row still select it.
+    h.click(h.at(4.0, 0, BODY));
+    assert_eq!(h.app.session.selection.len(), 1);
+
+    // Hidden, the lane gives its room back but its points still play.
+    let with_lane = h.app.view.row_top(1);
+    super::automation::toggle(&mut h.app, Some(first), &AutoTarget::Pan);
+    h.settle();
+    assert!(h.app.view.row_top(1) < with_lane);
+    assert!(!points(&h).is_empty());
+}
+
+#[test]
+fn tracks_are_dragged_into_a_folder_which_closes_over_them() {
+    let (mut h, first, second, clip) = Harness::new();
+    h.app.session.project.set_folder(second, true);
+    h.settle();
+    let panel_left = h.app.view.lanes_rect().left() - super::arrange::PANEL_WIDTH;
+    let height = h.app.view.track_height;
+
+    // A track's header dragged onto the middle of a folder goes into it.
+    let grab = Pos2::new(panel_left + 120.0, h.app.view.row_top(0) + height - 6.0);
+    let onto = Pos2::new(panel_left + 120.0, h.app.view.row_top(1) + height * 0.5);
+    h.drag(grab, onto);
+    let project = &h.app.session.project;
+    assert_eq!(project.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [second, first]);
+    assert_eq!(project.track(first).unwrap().output, Some(second), "it plays into the folder");
+    assert_eq!(h.app.view.depth(1), 1);
+    assert_eq!(h.app.session.undo_label(), Some("Move track"));
+
+    // The arrow closes the folder: the track inside takes no room.
+    h.click(Pos2::new(panel_left + 33.0, h.app.view.row_top(0) + 10.0));
+    assert!(h.app.session.project.track(second).unwrap().collapsed);
+    assert!(h.app.view.is_hidden(1));
+    assert_eq!(h.app.view.row_top(1), h.app.view.row_top(0) + height);
+    assert_eq!(h.app.session.undo_label(), Some("Move track"), "closing a folder is not an undo step");
+    // Nothing is drawn or clicked for the hidden track's item.
+    h.click(Pos2::new(h.app.view.x(4.0), h.app.view.row_top(0) + height + 30.0));
+    assert!(!h.app.session.selection.contains(&clip));
+
+    h.ctrl(Key::Z);
+    assert_eq!(h.app.session.project.tracks[0].id, first, "undo takes the track back out");
+}
+
 #[test]
 fn shift_ignores_snap() {
     let (mut h, _, _, clip) = Harness::new();
@@ -248,6 +408,34 @@ fn dragging_the_edges_trims() {
     close(trimmed.start, 3.0, 1.0e-9);
     close(trimmed.offset, 1.0, 1.0e-9);
     close(trimmed.end(), 5.0, 1.0e-9);
+}
+
+#[test]
+fn alt_dragging_the_right_edge_stretches_and_the_copy_is_made_in_the_background() {
+    let (mut h, _, _, clip) = Harness::new();
+    let right = h.at(6.0, 0, BODY) - Vec2::new(2.0, 0.0);
+    h.drag_with(right, h.at(10.0, 0, BODY), Modifiers::ALT);
+    let stretched = h.clip(clip);
+    close(stretched.end(), 10.0, 1.0e-9);
+    close(stretched.speed, 0.5, 1.0e-9);
+    close(stretched.offset, 0.0, 1.0e-9);
+
+    let path = h.app.session.project.media[0].path.clone();
+    let began = Instant::now();
+    while h.app.audio.library.for_clip(&path, &h.clip(clip)).is_none() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the stretched copy was not made");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+    let copy = h.app.audio.library.for_clip(&path, &h.clip(clip)).unwrap();
+    assert_eq!(copy.audio.frames(), 16 * RATE as usize, "the whole 8 s file at half speed");
+    assert_eq!(h.app.stretcher.busy(), 0);
+
+    h.ctrl(Key::Z);
+    close(h.clip(clip).speed, 1.0, 0.0);
+    close(h.clip(clip).end(), 6.0, 1.0e-9);
+    h.frame(Vec::new());
+    assert_eq!(h.app.audio.library.stretched_count(), 0, "a copy no item plays is let go");
 }
 
 #[test]
@@ -1144,4 +1332,157 @@ fn the_mixer_and_effect_window_set_up_buses_sends_and_sidechains() {
 
     h.ctrl(Key::Z);
     assert_eq!(h.app.session.project.fx_slot(compressor).unwrap().sidechain, None);
+}
+
+fn piano(h: &Harness) -> &super::piano::PianoRoll {
+    h.app.piano.as_ref().expect("the piano roll is open")
+}
+
+fn notes_of(h: &Harness, clip: ClipId) -> Vec<(u8, u8, f64, f64)> {
+    h.clip(clip).notes.iter().map(|n| (n.pitch, n.velocity, n.start, n.length)).collect()
+}
+
+#[test]
+fn notes_are_drawn_moved_lengthened_and_played_in_the_piano_roll() {
+    let (mut h, _, second, _) = Harness::new();
+    h.app.session.selected_track = Some(second);
+    h.app.session.cursor = 0.0;
+    h.app.insert_midi_item();
+    let clip = h.app.session.project.tracks[1].clips[0].id;
+    assert!(h.app.session.project.tracks[1].has_instrument(), "the track was given the synth");
+    assert_eq!(h.app.session.project.tracks[1].fx[0].kind, "synth");
+    h.settle();
+    assert_eq!(piano(&h).clip, clip, "it opens on the new item");
+
+    // A click draws a note one grid step (1/16 at 120 BPM) long, from the step before.
+    let at = piano(&h).point(0.55, 60);
+    h.click(at);
+    assert_eq!(notes_of(&h, clip), [(60, 100, 0.5, 0.125)]);
+
+    let (from, to) = (piano(&h).point(0.53, 60), piano(&h).point(1.03, 62));
+    h.drag(from, to);
+    assert_eq!(notes_of(&h, clip), [(62, 100, 1.0, 0.125)], "moved on the grid, two keys up");
+
+    let (from, to) = (piano(&h).point(1.122, 62), piano(&h).point(1.622, 62));
+    h.drag(from, to);
+    let length = notes_of(&h, clip)[0].3;
+    close(length, 0.625, 1e-9);
+
+    let (from, to) = (piano(&h).velocity_point(1.0, 0.3), piano(&h).velocity_point(1.0, 1.0));
+    h.drag(from, to);
+    assert_eq!(notes_of(&h, clip)[0].1, 127, "dragged to the top of the velocity lane");
+
+    // Copied and pasted at the cursor, which is at the item's start.
+    h.frame(vec![Event::Copy]);
+    h.frame(vec![Event::Paste("Wren notes".to_string())]);
+    h.settle();
+    assert_eq!(notes_of(&h, clip).iter().map(|n| n.2).collect::<Vec<_>>(), [0.0, 1.0]);
+    assert_eq!(h.app.session.project.tracks[0].clips.len(), 1, "no audio item was pasted");
+
+    // A box selects both; Delete takes them away, and undo brings them back.
+    let (from, to) = (piano(&h).point(3.0, 66), piano(&h).point(0.05, 58));
+    h.drag(from, to);
+    assert_eq!(piano(&h).selected.len(), 2);
+    h.key(Key::Delete);
+    assert!(h.clip(clip).notes.is_empty());
+    h.ctrl(Key::Z);
+    assert_eq!(h.clip(clip).notes.len(), 2);
+
+    let at = piano(&h).point(0.05, 62);
+    h.right_click(at);
+    assert_eq!(notes_of(&h, clip).iter().map(|n| n.2).collect::<Vec<_>>(), [1.0], "right-click deletes");
+
+    // The synth plays the note at 1 s.
+    h.app.seek(0.9);
+    h.loudest = 0.0;
+    h.key(Key::Space);
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    assert!(h.loudest > 0.01, "the synth sounded: {}", h.loudest);
+    h.key(Key::Space);
+}
+
+#[test]
+fn double_clicking_a_midi_item_opens_the_piano_roll_which_takes_delete_after_a_click_in_it() {
+    let (mut h, first, second, audio) = Harness::new();
+    h.app.session.selected_track = Some(second);
+    h.app.session.cursor = 8.0;
+    let clip = h.app.session.insert_midi_item().expect("inserted");
+    h.settle();
+    assert!(h.app.piano.is_none());
+    h.double_click(h.at(9.0, 1, BODY));
+    assert_eq!(h.app.piano.as_ref().map(|p| p.clip), Some(clip));
+    assert!(h.app.properties.is_none());
+
+    h.app.session.selected_track = Some(first);
+    h.app.session.select_clip(audio, false);
+    h.key(Key::Delete);
+    assert!(h.app.session.project.clip(audio).is_some(), "Delete went to the piano roll");
+
+    // A click outside the window gives the keys back to the timeline.
+    h.click(Pos2::new(1300.0, 700.0));
+    assert!(!piano(&h).active);
+    h.app.session.select_clip(audio, false);
+    h.key(Key::Delete);
+    assert!(h.app.session.project.clip(audio).is_none());
+}
+
+/// A MIDI file with a tempo track and one part: a bass note held half a second.
+fn bass_midi_file() -> Vec<u8> {
+    let track = |events: &[u8]| {
+        let mut chunk = b"MTrk".to_vec();
+        chunk.extend((events.len() as u32).to_be_bytes());
+        chunk.extend(events);
+        chunk
+    };
+    let mut file = b"MThd".to_vec();
+    file.extend([0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0]);
+    file.extend(track(&[0, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20, 0, 0xFF, 0x2F, 0]));
+    file.extend(track(&[
+        0, 0xFF, 0x03, 4, b'B', b'a', b's', b's', 0, 0x90, 40, 100, 0x83, 0x60, 0x80, 40, 64, 0, 0xFF, 0x2F, 0,
+    ]));
+    file
+}
+
+#[test]
+fn a_midi_file_becomes_a_track_with_the_synth_and_a_midi_item() {
+    let (mut h, ..) = Harness::new();
+    let folder = std::env::temp_dir().join(format!("wren-midi-import-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("groove.mid");
+    std::fs::write(&path, bass_midi_file()).unwrap();
+
+    h.app.import_midi_files(std::slice::from_ref(&path), 2.0);
+    h.settle();
+    let track = h.app.session.project.tracks.last().unwrap().clone();
+    assert_eq!(track.name, "groove", "one part takes the file's name");
+    assert!(track.has_instrument());
+    let clip = &track.clips[0];
+    assert!(clip.is_midi());
+    assert_eq!(clip.start, 2.0);
+    let notes: Vec<(u8, u8, f64, f64)> = clip.notes.iter().map(|n| (n.pitch, n.velocity, n.start, n.length)).collect();
+    assert_eq!(notes, [(40, 100, 0.0, 0.5)]);
+    assert_eq!(h.app.session.undo_label(), Some("Import MIDI file"));
+
+    std::fs::write(&path, b"not midi").unwrap();
+    h.app.import_midi_files(std::slice::from_ref(&path), 0.0);
+    assert!(h.app.status.as_ref().is_some_and(|s| s.2 && s.0.contains("Could not read")));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_effect_menu_leaves_out_instruments_and_the_track_menu_chooses_them() {
+    let (mut h, first, ..) = Harness::new();
+    assert!(h.app.session.set_instrument(first, "synth", None).is_some());
+    let reverb = h.app.session.add_effect(Some(first), "reverb").unwrap();
+    let track = h.app.session.project.track(first).unwrap();
+    assert!(track.has_instrument() && track.fx[1].id == reverb);
+    h.app.session.remove_instrument(first);
+    assert!(!h.app.session.project.track(first).unwrap().has_instrument());
+    assert_eq!(h.app.session.undo_label(), Some("Remove instrument"));
+    // The synth's settings start at its defaults.
+    h.app.session.set_instrument(first, "synth", None);
+    let slot = &h.app.session.project.track(first).unwrap().fx[0];
+    assert_eq!(slot.params.len(), ld_dsp::find("synth").unwrap().params.len());
 }

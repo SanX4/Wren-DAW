@@ -1,5 +1,6 @@
-# Only needed for an ASIO build (`--features asio`), and only for the things
-# your PC does not already find by itself. Copy this file to `config.toml`,
+# Only needed for the things your PC does not already find by itself.
+# LIBCLANG_PATH is used by every build; the rest only by an ASIO build
+# (`--features asio`). Copy this file to `config.toml`,
 # remove the `#` in front of the lines you need and set your own paths.
 # Variables already set in your environment win over these.
 
@@ -8,7 +9,8 @@
 # the SDK by itself.
 # CPAL_ASIO_DIR = "C:\\path\\to\\ASIOSDK"
 
-# The folder holding libclang from LLVM, used to read the SDK's C++ headers.
+# The folder holding libclang from LLVM, used to read C++ headers: those of the
+# time-stretching library and of the ASIO SDK.
 # LIBCLANG_PATH = "C:\\Program Files\\LLVM\\bin"
 
 # Only if the Visual Studio Build Tools are not on drive C. The second path has

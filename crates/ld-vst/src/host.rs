@@ -6,7 +6,7 @@ use crate::scan::{self, Catalog};
 use ld_core::{Blob, FxId, FxSlot, Project};
 use ld_engine::{EffectProvider, MAX_BLOCK, Supplied};
 use soundcraft_dsp::{Plugin, PluginEditor, PluginInfo, PluginStateReader};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -36,6 +36,76 @@ fn mouse_held() -> bool {
 #[cfg(not(windows))]
 fn mouse_held() -> bool {
     false
+}
+
+#[cfg(windows)]
+use crate::remote::Watch;
+
+/// Plugins only run in helper processes on Windows.
+#[cfg(not(windows))]
+#[derive(Clone)]
+struct Watch;
+
+#[cfg(not(windows))]
+impl Watch {
+    fn stopped(&self) -> Option<&'static str> {
+        None
+    }
+    fn end(&self) {}
+    fn process_id(&self) -> u32 {
+        0
+    }
+}
+
+/// A plugin made by [`PluginHost::load`].
+struct Loaded {
+    plugin: Box<dyn Plugin>,
+    warning: Option<&'static str>,
+    sidechain_input: bool,
+    /// Set when it runs in a helper process.
+    watch: Option<Watch>,
+}
+
+const NOT_RESTORED: &str = "Its saved settings could not be restored, so it started with its defaults.";
+
+/// Loads a plugin from its file in this process and prepares it for stereo
+/// blocks. Gives it and whether it has a sidechain input. The helper process
+/// loads its plugin with this too.
+pub(crate) fn instantiate(
+    file: &Path,
+    kind: &str,
+    sample_rate: u32,
+    offline: bool,
+    keyed: bool,
+) -> Result<(Box<dyn Plugin>, bool), String> {
+    let not_stereo = || "It does not work with stereo audio at this sample rate.".to_string();
+    if crate::is_clap(kind) {
+        // Loads this one file and scans nothing else.
+        let mut plugin = soundcraft_clap_host::instantiate_plugin_from(file, kind).map_err(|e| e.to_string())?;
+        plugin.set_offline(offline);
+        plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
+        if !plugin.is_active() {
+            return Err(not_stereo());
+        }
+        let sidechain_input = plugin.has_sidechain_input();
+        Ok((Box::new(plugin), sidechain_input))
+    } else {
+        // Loads this one file. Left to itself, the host library would load
+        // every installed plugin in this process while looking for it.
+        if soundcraft_vst3_host::add_search_dir(file) == 0 {
+            return Err(format!("{} could not be loaded.", file.display()));
+        }
+        let mut plugin = soundcraft_vst3_host::instantiate_plugin(kind).map_err(|e| e.to_string())?;
+        // The host library has prepared it; this sets it up the engine's way.
+        plugin.set_offline(offline);
+        plugin.use_sidechain(keyed);
+        plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
+        if !plugin.is_active() {
+            return Err(not_stereo());
+        }
+        let sidechain_input = plugin.has_sidechain_input();
+        Ok((Box::new(plugin), sidechain_input))
+    }
 }
 
 /// What the host keeps of an instance whose sound is processed by the engine.
@@ -70,9 +140,18 @@ struct Live {
     keyed: bool,
     /// Whether it has a sidechain input at all.
     sidechain_input: bool,
+    /// Set when it runs in a helper process.
+    watch: Option<Watch>,
+    /// Whether its stopping has been reported.
+    told: bool,
 }
 
 impl Live {
+    /// Why it stopped, if it ran in a helper that crashed or froze.
+    fn stopped(&self) -> Option<&'static str> {
+        self.watch.as_ref().and_then(Watch::stopped)
+    }
+
     /// Passes a changed setting on to the half of the plugin that makes the
     /// sound. `false` if the plugin has no such setting or no room for more.
     fn forward(&mut self, setting: &str, value: f32) -> bool {
@@ -165,6 +244,9 @@ pub enum PluginStatus<'a> {
     Waiting,
     Running { latency: usize, has_window: bool, window_open: bool, warning: Option<&'a str> },
     Failed(&'a str),
+    /// It ran in a helper process that crashed or stopped responding. It is
+    /// silent until restarted.
+    Stopped(&'a str),
 }
 
 /// What [`PluginHost::poll`] found.
@@ -192,6 +274,13 @@ pub struct PluginHost {
     revision: u64,
     /// What the user has changed, until the editor asks.
     user_changes: Vec<UserChange>,
+    /// The program that runs plugins in helper processes. Without it they
+    /// run in this one.
+    helper: Option<PathBuf>,
+    /// Plugins, by kind, that run in this process even with a helper.
+    inside: HashSet<String>,
+    /// Plugins that crashed or froze since the editor last asked, and why.
+    stopped: Vec<(FxId, &'static str)>,
 }
 
 impl PluginHost {
@@ -208,6 +297,79 @@ impl PluginHost {
             dead,
             revision: 0,
             user_changes: Vec::new(),
+            helper: None,
+            inside: HashSet::new(),
+            stopped: Vec::new(),
+        }
+    }
+
+    /// Runs each plugin in its own copy of `program`, started with
+    /// [`crate::remote::HOST_FLAG`], so that one that crashes cannot take this
+    /// program with it. Only on Windows.
+    pub fn set_helper(&mut self, program: PathBuf) {
+        if cfg!(windows) {
+            self.helper = Some(program);
+        }
+    }
+
+    /// Whether plugins can run in helper processes at all.
+    pub fn can_run_outside(&self) -> bool {
+        self.helper.is_some()
+    }
+
+    /// Whether plugins of this kind run in this process.
+    pub fn runs_inside(&self, kind: &str) -> bool {
+        self.helper.is_none() || self.inside.contains(kind)
+    }
+
+    /// Chooses the plugins that run in this process although there is a
+    /// helper. Running ones that move are made again, with the settings they
+    /// have now.
+    pub fn set_inside(&mut self, kinds: impl IntoIterator<Item = String>, project: &mut Project) {
+        let kinds: HashSet<String> = kinds.into_iter().collect();
+        if kinds == self.inside {
+            return;
+        }
+        let moved: HashSet<String> = kinds.symmetric_difference(&self.inside).cloned().collect();
+        self.capture(project);
+        self.inside = kinds;
+        let ids: Vec<FxId> = self.live.iter().filter(|(_, l)| moved.contains(&l.kind)).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(mut live) = self.live.remove(&id) {
+                live.close_window();
+            }
+        }
+        self.failed.retain(|_, (kind, _)| !moved.contains(kind));
+        self.revision += 1;
+    }
+
+    /// Makes a plugin that stopped again, with the settings last read from it.
+    pub fn restart(&mut self, id: FxId) {
+        if let Some(mut live) = self.live.remove(&id) {
+            live.close_window();
+            if let Some(watch) = &live.watch {
+                watch.end();
+            }
+        }
+        self.failed.remove(&id);
+        self.revision += 1;
+    }
+
+    /// Plugins that crashed or froze since the last call, and why.
+    pub fn take_stopped(&mut self) -> Vec<(FxId, &'static str)> {
+        std::mem::take(&mut self.stopped)
+    }
+
+    /// The helper process running a plugin, if it runs in one.
+    pub fn helper_process_id(&self, id: FxId) -> Option<u32> {
+        self.live.get(&id)?.watch.as_ref().map(Watch::process_id)
+    }
+
+    /// Ends a plugin's helper process as a crash would. For testing.
+    #[doc(hidden)]
+    pub fn end_helper(&mut self, id: FxId) {
+        if let Some(watch) = self.live.get(&id).and_then(|l| l.watch.as_ref()) {
+            watch.end();
         }
     }
 
@@ -294,8 +456,8 @@ impl PluginHost {
 
     // ---- instances ------------------------------------------------------
 
-    /// Makes an instance. The third value says whether it has a sidechain input.
-    fn load(&self, slot: &FxSlot, sample_rate: u32, offline: bool) -> Result<(Box<dyn Plugin>, Option<&'static str>, bool), String> {
+    /// Makes an instance, in a helper process unless it runs inside.
+    fn load(&self, slot: &FxSlot, sample_rate: u32, offline: bool) -> Result<Loaded, String> {
         let Some(entry) = self.catalog.find(&slot.kind) else {
             return Err(if self.scan.is_some() {
                 "Still looking for plugins.".to_string()
@@ -303,40 +465,27 @@ impl PluginHost {
                 "It is not installed on this computer.".to_string()
             });
         };
-        let not_stereo = || "It does not work with stereo audio at this sample rate.".to_string();
-        let (mut plugin, sidechain_input): (Box<dyn Plugin>, bool) = if crate::is_clap(&slot.kind) {
-            // Loads this one file and scans nothing else.
-            let mut plugin =
-                soundcraft_clap_host::instantiate_plugin_from(&entry.file, &slot.kind).map_err(|e| e.to_string())?;
-            plugin.set_offline(offline);
-            plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
-            if !plugin.is_active() {
-                return Err(not_stereo());
-            }
-            let sidechain_input = plugin.has_sidechain_input();
-            (Box::new(plugin), sidechain_input)
-        } else {
-            // Loads this one file. Left to itself, the host library would load
-            // every installed plugin in this process while looking for it.
-            if soundcraft_vst3_host::add_search_dir(&entry.file) == 0 {
-                return Err(format!("{} could not be loaded.", entry.file.display()));
-            }
-            let mut plugin = soundcraft_vst3_host::instantiate_plugin(&slot.kind).map_err(|e| e.to_string())?;
-            // The host library has prepared it; this sets it up the engine's way.
-            plugin.set_offline(offline);
-            plugin.use_sidechain(slot.sidechain.is_some());
-            plugin.prepare(sample_rate as f32, MAX_BLOCK, 2);
-            if !plugin.is_active() {
-                return Err(not_stereo());
-            }
-            let sidechain_input = plugin.has_sidechain_input();
-            (Box::new(plugin), sidechain_input)
-        };
-        let warning = slot
-            .state
-            .as_ref()
-            .filter(|s| !plugin.load_state(s.bytes()))
-            .map(|_| "Its saved settings could not be restored, so it started with its defaults.");
+        let keyed = slot.sidechain.is_some();
+        #[cfg(windows)]
+        if let Some(helper) = self.helper.as_deref().filter(|_| !self.inside.contains(&slot.kind)) {
+            let started = crate::remote::start(&crate::remote::Request {
+                helper,
+                kind: &slot.kind,
+                file: &entry.file,
+                sample_rate,
+                offline,
+                keyed,
+                state: slot.state.as_ref().map(Blob::bytes),
+            })?;
+            return Ok(Loaded {
+                plugin: Box::new(started.plugin),
+                warning: started.warning.then_some(NOT_RESTORED),
+                sidechain_input: started.sidechain_input,
+                watch: Some(started.watch),
+            });
+        }
+        let (mut plugin, sidechain_input) = instantiate(&entry.file, &slot.kind, sample_rate, offline, keyed)?;
+        let warning = slot.state.as_ref().filter(|s| !plugin.load_state(s.bytes())).map(|_| NOT_RESTORED);
         // A new plugin is given its own first settings, which puts it where one
         // from a saved project is. Without this, Archetype Nolly X does not
         // keep settings that undo gives back to it.
@@ -345,7 +494,7 @@ impl PluginHost {
                 plugin.load_state(&own);
             }
         }
-        Ok((plugin, warning, sidechain_input))
+        Ok(Loaded { plugin, warning, sidechain_input, watch: None })
     }
 
     /// For an export: new instances, set up for rendering, that the editor
@@ -421,6 +570,19 @@ impl PluginHost {
 
         for slot in project.fx_slots_mut() {
             let Some(live) = self.live.get_mut(&slot.id) else { continue };
+            if let Some(reason) = live.stopped() {
+                if !live.told {
+                    live.told = true;
+                    live.window_open = false;
+                    self.stopped.push((slot.id, reason));
+                    // A frozen helper is ended, so that it lets go of the
+                    // sound device's time and its files.
+                    if let Some(watch) = &live.watch {
+                        watch.end();
+                    }
+                }
+                continue;
+            }
             if live.latency.load(Relaxed) != live.reported {
                 self.revision += 1;
                 live.reported = live.latency.load(Relaxed);
@@ -491,6 +653,9 @@ impl PluginHost {
 
     pub fn status(&self, slot: &FxSlot) -> PluginStatus<'_> {
         if let Some(live) = self.live.get(&slot.id).filter(|l| l.kind == slot.kind) {
+            if let Some(reason) = live.stopped() {
+                return PluginStatus::Stopped(reason);
+            }
             return PluginStatus::Running {
                 latency: live.latency.load(Relaxed),
                 has_window: live.editor.is_some(),
@@ -578,7 +743,7 @@ impl EffectProvider for PluginHost {
             }
             None => slot,
         };
-        let (mut plugin, warning, sidechain_input) = match self.load(slot, sample_rate, false) {
+        let Loaded { mut plugin, warning, sidechain_input, watch } = match self.load(slot, sample_rate, false) {
             Ok(loaded) => loaded,
             Err(reason) => {
                 self.failed.insert(slot.id, (slot.kind.clone(), reason));
@@ -614,6 +779,8 @@ impl EffectProvider for PluginHost {
                 warning,
                 keyed,
                 sidechain_input,
+                watch,
+                told: false,
             },
         );
         Some(Supplied { instance, effect: Some(Box::new(effect)), latency: reported })
@@ -637,13 +804,13 @@ impl EffectProvider for Offline<'_> {
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, _running: &dyn Fn(u64) -> bool) -> Option<Supplied> {
         let name = slot.name.as_deref().unwrap_or(&slot.kind);
         match self.host.load(slot, sample_rate, true) {
-            Ok((plugin, None, _)) => {
+            Ok(Loaded { plugin, warning: None, .. }) => {
                 let effect = PluginEffect::new(plugin, sample_rate, self.host.graveyard.clone());
                 let latency = effect.latency().load(Relaxed);
                 Some(Supplied { instance: self.host.new_instance(), effect: Some(Box::new(effect)), latency })
             }
             // Rendering with other settings than the ones heard would be wrong.
-            Ok((_, Some(warning), _)) => {
+            Ok(Loaded { warning: Some(warning), .. }) => {
                 self.problems.push(format!("{name}: {warning}"));
                 None
             }

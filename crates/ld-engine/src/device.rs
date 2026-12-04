@@ -269,6 +269,9 @@ pub struct RecordingResult {
     pub takes: Vec<Take>,
     /// Timeline position of each take's first sample; may be negative.
     pub start: f64,
+    /// Where the playhead was when capture began. A loop that ends after it
+    /// was played round while recording.
+    pub played_from: f64,
     /// Rate of the recorded files.
     pub sample_rate: u32,
     pub dropped_frames: u64,
@@ -816,6 +819,7 @@ impl AudioIo {
         Ok(RecordingResult {
             takes: takes.map_err(DeviceError::Record)?,
             start: compensated_start(position, delay, input_latency, output_latency, manual_offset),
+            played_from: position,
             sample_rate,
             dropped_frames: self.shared.dropped_frames.load(Relaxed),
         })

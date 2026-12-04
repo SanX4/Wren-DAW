@@ -1,7 +1,7 @@
 //! Colours and the small custom widgets shared by the panels.
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
-use ld_core::{MAX_VOLUME_DB, MIN_VOLUME_DB};
+use ld_core::MIN_VOLUME_DB;
 
 /// The colours one screen is drawn in.
 pub struct Palette {
@@ -266,25 +266,8 @@ pub fn format_db(db: f32) -> String {
     }
 }
 
-// Fader travel follows a cube law, which gives the region around 0 dB the most
-// room and still reaches silence at the bottom.
-const FADER_CURVE: f32 = 60.0;
-
-pub fn fader_to_db(position: f32) -> f32 {
-    if position <= 0.0 {
-        MIN_VOLUME_DB
-    } else {
-        (FADER_CURVE * position.min(1.0).log10() + MAX_VOLUME_DB).max(MIN_VOLUME_DB)
-    }
-}
-
-pub fn db_to_fader(db: f32) -> f32 {
-    if db <= MIN_VOLUME_DB {
-        0.0
-    } else {
-        10.0_f32.powf((db.min(MAX_VOLUME_DB) - MAX_VOLUME_DB) / FADER_CURVE)
-    }
-}
+// Fader travel follows a cube law, shared with volume automation.
+pub use ld_core::{db_to_fader, fader_to_db};
 
 /// A volume fader. Double-click returns to 0 dB.
 pub fn fader(ui: &mut Ui, db: &mut f32, size: Vec2) -> Response {
@@ -421,7 +404,7 @@ mod tests {
         }
         assert_eq!(fader_to_db(0.0), MIN_VOLUME_DB);
         assert_eq!(db_to_fader(MIN_VOLUME_DB), 0.0);
-        assert_eq!(fader_to_db(1.0), MAX_VOLUME_DB);
+        assert_eq!(fader_to_db(1.0), ld_core::MAX_VOLUME_DB);
         assert!((0.55..0.75).contains(&db_to_fader(0.0)), "unity sits about two thirds up");
     }
 }

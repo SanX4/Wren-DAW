@@ -1,6 +1,6 @@
 //! The audio-thread half of the engine. Nothing here allocates or frees.
 
-use crate::graph::{ClipNode, Delay, Graph, Stereo, Strip};
+use crate::graph::{ClipNode, Delay, Graph, NoteEvent, SendNode, Stereo, Strip};
 use crate::practice::{PracticeClick, PracticeSettings};
 use crate::shared::Shared;
 use ld_core::InputRouting;
@@ -15,6 +15,9 @@ use std::sync::atomic::Ordering::{Relaxed, Release};
 pub const MAX_BLOCK: usize = 512;
 /// Length of the ramp applied when the transport starts or stops.
 const DECLICK_SAMPLES: f32 = 128.0;
+/// Longest block while anything follows automation, so that settings change
+/// in small enough steps.
+const AUTOMATION_BLOCK: usize = 64;
 /// Fader moves reach their target with this time constant.
 const GAIN_SMOOTHING_SECONDS: f32 = 0.005;
 /// Most input channels a monitor feed can carry.
@@ -25,6 +28,8 @@ const MAX_MONITOR_BACKLOG: usize = MAX_BLOCK * 4;
 const START_SECONDS: f64 = 0.2;
 /// The transport starts after this long even if the disk has not caught up.
 const LONGEST_WAIT_SECONDS: usize = 2;
+/// Notes from a MIDI keyboard taken in one block. More wait for the next.
+const LIVE_NOTES: usize = 256;
 
 pub(crate) enum Command {
     Graph(Box<Graph>),
@@ -34,6 +39,7 @@ pub(crate) enum Command {
     Stop,
     Seek(i64),
     Monitor(Option<MonitorFeed>),
+    Midi(Option<MidiFeed>),
     Practice(PracticeSettings),
     /// Starts the practice click from its first beat.
     PracticeStart,
@@ -51,6 +57,27 @@ struct Waiting {
 pub(crate) enum Garbage {
     Graph(#[allow(dead_code)] Box<Graph>),
     Monitor(#[allow(dead_code)] Option<MonitorFeed>),
+    Midi(#[allow(dead_code)] Option<MidiFeed>),
+}
+
+/// A note from a MIDI keyboard, recorded at the song position it was heard at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecordedMidi {
+    pub position: i64,
+    /// `[0x90, pitch, velocity]` for a note on, `[0x80, pitch, 0]` for a note off.
+    pub message: [u8; 3],
+}
+
+/// Notes from a MIDI keyboard on their way in, and the recording on its way out.
+pub struct MidiFeed {
+    input: Consumer<[u8; 3]>,
+    record: Producer<RecordedMidi>,
+}
+
+impl MidiFeed {
+    pub fn new(input: Consumer<[u8; 3]>, record: Producer<RecordedMidi>) -> Self {
+        Self { input, record }
+    }
 }
 
 /// Live input on its way to the mix, as interleaved frames.
@@ -81,6 +108,10 @@ pub struct Processor {
     garbage: Producer<Garbage>,
     shared: Arc<Shared>,
     monitor: Option<MonitorFeed>,
+    midi: Option<MidiFeed>,
+    /// Notes from the keyboard in the current block.
+    live_notes: [[u8; 3]; LIVE_NOTES],
+    live_count: usize,
     /// Interleaved input for the current block.
     input: Vec<f32>,
     input_frames: usize,
@@ -121,6 +152,9 @@ impl Processor {
             garbage,
             shared,
             monitor: None,
+            midi: None,
+            live_notes: [[0; 3]; LIVE_NOTES],
+            live_count: 0,
             input: vec![0.0; MAX_BLOCK * MAX_INPUT_CHANNELS],
             input_frames: 0,
             playing: false,
@@ -151,7 +185,8 @@ impl Processor {
         let total = left.len().min(right.len());
         let mut done = 0;
         while done < total {
-            let mut frames = (total - done).min(MAX_BLOCK);
+            let longest = if self.graph.automated { AUTOMATION_BLOCK } else { MAX_BLOCK };
+            let mut frames = (total - done).min(longest);
             let loop_samples = self.active_loop();
             if let Some((_, end)) = loop_samples {
                 // Split the block so the jump back lands on the exact sample.
@@ -170,6 +205,7 @@ impl Processor {
                 if let Some((start, end)) = loop_samples {
                     if before < end && self.position >= end {
                         self.position = start;
+                        self.release_notes();
                     }
                 }
                 if self.stopping && self.ramp <= 0.0 {
@@ -218,13 +254,10 @@ impl Processor {
         self.shared.capturing.store(true, Release);
     }
 
-    /// Looping is off while recording, so a take is one continuous file.
+    /// Recording goes on through the jump back, so a take is one continuous
+    /// file, which is cut into one take per time round afterwards.
     fn active_loop(&self) -> Option<(i64, i64)> {
-        if !self.playing || self.shared.capturing.load(Relaxed) {
-            None
-        } else {
-            self.graph.loop_samples
-        }
+        if self.playing { self.graph.loop_samples } else { None }
     }
 
     fn publish(&self) {
@@ -238,7 +271,7 @@ impl Processor {
         loop {
             // Commands that retire something wait until there is room to hand it back.
             match self.commands.peek() {
-                Ok(Command::Graph(_) | Command::Monitor(_)) if self.garbage.is_full() => break,
+                Ok(Command::Graph(_) | Command::Monitor(_) | Command::Midi(_)) if self.garbage.is_full() => break,
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -248,6 +281,14 @@ impl Processor {
                     graph.adopt(&mut self.graph);
                     std::mem::swap(&mut self.graph, &mut graph);
                     self.retire(Garbage::Graph(graph));
+                    // Notes may have moved, so none must be left hanging.
+                    if self.playing {
+                        self.release_notes();
+                    }
+                }
+                Command::Midi(feed) => {
+                    let old = std::mem::replace(&mut self.midi, feed);
+                    self.retire(Garbage::Midi(old));
                 }
                 Command::Monitor(feed) => {
                     let old = std::mem::replace(&mut self.monitor, feed);
@@ -271,6 +312,7 @@ impl Processor {
                 }
                 Command::Stop => {
                     self.shared.capturing.store(false, Release);
+                    self.release_notes();
                     if self.waiting.take().is_some() {
                         // Nothing has been heard, so there is nothing to fade.
                         self.playing = false;
@@ -285,6 +327,7 @@ impl Processor {
                 Command::Seek(position) => {
                     self.position = position.max(0);
                     self.ramp = 0.0;
+                    self.release_notes();
                     // Audio from the old position must not follow the jump.
                     for track in &mut self.graph.tracks {
                         for delay in track.delays() {
@@ -297,6 +340,34 @@ impl Processor {
                         self.waiting = Some(Waiting { frames: 0, record });
                     }
                 }
+            }
+        }
+    }
+
+    /// Ends every note the instruments are playing.
+    fn release_notes(&mut self) {
+        let graph = &mut *self.graph;
+        for strip in graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master)) {
+            for effect in strip.fx.iter_mut().filter_map(|n| n.effect.as_mut()) {
+                effect.notes_off();
+            }
+        }
+    }
+
+    /// Takes the notes played on the keyboard since the last block, and
+    /// records them while capturing.
+    fn read_live_notes(&mut self) {
+        self.live_count = 0;
+        let Some(feed) = &mut self.midi else { return };
+        let capturing = self.shared.capturing.load(Relaxed);
+        // As heard: plugins hold the song back by their delay.
+        let heard = self.position - self.graph.latency as i64;
+        while self.live_count < LIVE_NOTES {
+            let Ok(message) = feed.input.pop() else { break };
+            self.live_notes[self.live_count] = message;
+            self.live_count += 1;
+            if capturing {
+                let _ = feed.record.push(RecordedMidi { position: heard.max(0), message });
             }
         }
     }
@@ -325,6 +396,18 @@ impl Processor {
         self.waiting = None;
         self.offline = true;
         self.ramp = 1.0;
+        // Automated levels start where their lines are, instead of gliding
+        // there from the fader.
+        let graph = &mut *self.graph;
+        for track in &mut graph.tracks {
+            automate(&mut track.strip, &mut track.sends, position);
+            track.strip.gain = track.strip.target;
+            for send in &mut track.sends {
+                send.gain = send.target;
+            }
+        }
+        automate(&mut graph.master, &mut [], position);
+        graph.master.gain = graph.master.target;
     }
 
     /// Whether an offline render could not read a long file.
@@ -369,6 +452,7 @@ impl Processor {
 
     fn render_block(&mut self, frames: usize) {
         self.read_input(frames);
+        self.read_live_notes();
         let rolling = self.rolling();
         if rolling {
             let step = if self.stopping { -1.0 } else { 1.0 } / DECLICK_SAMPLES;
@@ -397,6 +481,7 @@ impl Processor {
             let right = &mut self.track.right[..frames];
             left.fill(0.0);
             right.fill(0.0);
+            automate(&mut track.strip, &mut track.sends, self.position);
             if rolling {
                 for clip in &track.clips {
                     let envelope = &self.envelope[..frames];
@@ -407,6 +492,17 @@ impl Processor {
             }
             if let Some(routing) = track.monitor {
                 add_input(routing, &self.input, channels, self.input_frames, left, right);
+            }
+            if rolling && !track.notes.is_empty() {
+                // Notes are held back as much as the track's own clips.
+                let start = self.position - track.own_delay.len() as i64;
+                play_notes(&mut track.strip, &track.notes, start, frames, self.clip_limit);
+            }
+            if track.midi_monitor {
+                for &[status, pitch, velocity] in &self.live_notes[..self.live_count] {
+                    let velocity = if status & 0xF0 == 0x90 { velocity } else { 0 };
+                    send_note(&mut track.strip, 0, pitch, velocity);
+                }
             }
             track.own_delay.process(left, right);
             if let Some(bus) = track.input {
@@ -443,6 +539,7 @@ impl Processor {
             }
         }
 
+        automate(&mut self.graph.master, &mut [], self.position);
         let left = &mut self.mix.left[..frames];
         let right = &mut self.mix.right[..frames];
         run_effects(&mut self.graph.master, &self.graph.buses, left, right, &transport);
@@ -616,6 +713,66 @@ fn smooth(samples: &mut [f32], gain: &mut f32, target: f32, coefficient: f32) {
         *s *= g;
     }
     *gain = g;
+}
+
+/// Sets what follows automation to its value at `position`, the timeline
+/// sample this block starts at. Fader, pan and send levels glide there like
+/// any fader move.
+fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
+    let Strip { automation, fx, target, .. } = strip;
+    let Some(automation) = automation else { return };
+    if automation.volume.is_some() || automation.pan.is_some() {
+        *target = automation.gains(position);
+    }
+    for (index, curve, level_db) in &automation.sends {
+        if let Some(send) = sends.get_mut(*index) {
+            send.target = [automation.send_gain(curve, *level_db, position); 2];
+        }
+    }
+    // Every value is in place before an effect is given them, so its first
+    // settings are complete.
+    for param in &automation.params {
+        let Some(node) = fx.get_mut(param.fx) else { continue };
+        let value = param.spec.denormalize(param.curve.at(position - param.lag));
+        if node.params[param.param] != value {
+            node.params[param.param] = value;
+            node.pending = true;
+        }
+    }
+    for node in fx.iter_mut().filter(|n| n.pending) {
+        node.pending = false;
+        if let Some(effect) = &mut node.effect {
+            effect.set_params(&node.params, node.tempo);
+        }
+    }
+}
+
+/// Hands a note to the effects of a strip that are switched on. Only
+/// instruments do anything with it.
+fn send_note(strip: &mut Strip, offset: usize, pitch: u8, velocity: u8) {
+    for node in strip.fx.iter_mut().filter(|n| !n.bypass) {
+        if let Some(effect) = &mut node.effect {
+            effect.note(offset, pitch, velocity);
+        }
+    }
+}
+
+/// Hands the notes that fall in the block starting at `start` to the strip.
+/// From `limit` on, no new note starts, and those sounding are let go.
+fn play_notes(strip: &mut Strip, notes: &[NoteEvent], start: i64, frames: usize, limit: i64) {
+    let end = start + frames as i64;
+    let first = notes.partition_point(|e| e.at < start);
+    for event in notes[first..].iter().take_while(|e| e.at < end) {
+        if event.velocity > 0 && event.at >= limit {
+            continue;
+        }
+        send_note(strip, (event.at - start) as usize, event.pitch, event.velocity);
+    }
+    if start < limit && limit <= end {
+        for effect in strip.fx.iter_mut().filter_map(|n| n.effect.as_mut()) {
+            effect.notes_off();
+        }
+    }
 }
 
 fn run_effects(strip: &mut Strip, buses: &[Stereo], left: &mut [f32], right: &mut [f32], transport: &Transport) {

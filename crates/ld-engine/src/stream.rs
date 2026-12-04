@@ -140,7 +140,6 @@ struct Transport {
     position: i64,
     /// The edit cursor, which playing will start from. `None` while playing.
     cursor: Option<i64>,
-    looping: bool,
 }
 
 /// The chunks needed soon, the soonest first, each one once.
@@ -156,7 +155,7 @@ fn wanted(plan: &Plan, now: Transport, sample_rate: u32) -> Vec<(&Arc<Stream>, u
         soon = seconds(CURSOR_SECONDS);
     }
     match plan.loop_samples {
-        Some((start, end)) if now.looping && now.position < end && now.position + ahead > end => {
+        Some((start, end)) if now.position < end && now.position + ahead > end => {
             let before = end - now.position;
             stretches.push((now.position, end, soon));
             stretches.push((start, (start + ahead - before).min(end), soon + before));
@@ -285,8 +284,6 @@ fn transport(shared: &Shared) -> Transport {
     Transport {
         position: shared.position.load(Relaxed),
         cursor: (!playing && cursor >= 0).then_some(cursor),
-        // Looping is off while recording.
-        looping: !shared.capturing.load(Relaxed),
     }
 }
 
@@ -441,7 +438,7 @@ mod tests {
     }
 
     fn at(position: usize) -> Transport {
-        Transport { position: position as i64, cursor: None, looping: true }
+        Transport { position: position as i64, cursor: None }
     }
 
     fn chunks(plan: &Plan, now: Transport) -> Vec<usize> {
@@ -462,9 +459,6 @@ mod tests {
         // Near the end of a loop, what follows the jump is read too.
         plan.loop_samples = Some((CHUNK as i64 * 8, CHUNK as i64 * 12));
         assert_eq!(chunks(&plan, at(CHUNK * 11)), [11, 8, 9, 10]);
-        // Not while recording, which does not loop.
-        let recording = Transport { looping: false, ..at(CHUNK * 11) };
-        assert_eq!(chunks(&plan, recording), [11, 12, 13, 14, 15]);
         // Only what the clip covers, wherever in the file that is.
         plan.loop_samples = None;
         plan.clips[0] = PlanClip { stream: stream.clone(), start: 1_000, end: 2_000, source_delta: CHUNK as i64 * 7 };

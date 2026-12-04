@@ -11,6 +11,7 @@ ld-media.workspace = true
 ld-dsp.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
+midir.workspace = true
 hound.workspace = true
 serde.workspace = true
 

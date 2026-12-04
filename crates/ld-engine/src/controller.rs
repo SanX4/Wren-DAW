@@ -4,7 +4,7 @@ use crate::external::{EffectProvider, NoPlugins};
 use crate::graph::{CompileContext, FxKey, MeterBank, compile};
 use crate::library::MediaLibrary;
 use crate::practice::PracticeSettings;
-use crate::processor::{Command, Garbage, MonitorFeed, Processor};
+use crate::processor::{Command, Garbage, MidiFeed, MonitorFeed, Processor};
 use crate::shared::Shared;
 use crate::stream::Streamer;
 use ld_core::{Project, TrackId};
@@ -144,6 +144,12 @@ impl Controller {
         self.send(Command::Record)
     }
 
+    /// Plays and records notes from the MIDI input, with no audio being
+    /// recorded. [`Controller::stop`] ends it.
+    pub fn record_notes(&mut self) -> bool {
+        self.record()
+    }
+
     pub fn stop(&mut self) -> bool {
         self.send(Command::Stop)
     }
@@ -156,6 +162,11 @@ impl Controller {
             self.shared.position.store(sample, Relaxed);
         }
         sent
+    }
+
+    /// Notes from a MIDI keyboard, or none.
+    pub fn set_midi(&mut self, feed: Option<MidiFeed>) -> bool {
+        self.send(Command::Midi(feed))
     }
 
     pub fn set_monitor(&mut self, feed: Option<MonitorFeed>) -> bool {
@@ -246,6 +257,24 @@ mod tests {
         // What has not been read is silent, and counted.
         assert_eq!(pass(&mut processor, 0.1), 0.0);
         assert!(controller.shared().disk_misses() > 0);
+    }
+
+    #[test]
+    fn recording_goes_round_the_loop_without_stopping() {
+        let mut project = Project::default();
+        project.loop_region = Some(ld_core::Region::new(0.5, 1.0));
+        project.loop_enabled = true;
+        let (mut controller, mut processor) = engine(RATE);
+        assert!(controller.update(&project, &MediaLibrary::new(RATE), LiveOptions::default()));
+        controller.seek(0.25);
+        assert!(controller.record());
+        pass(&mut processor, 0.5);
+        assert!(controller.is_capturing());
+        assert_eq!(controller.shared().capture_start.load(Relaxed), i64::from(RATE) / 4);
+        // A quarter of a second to the end of the loop, then half a second round it twice.
+        pass(&mut processor, 1.0);
+        assert!(controller.is_capturing(), "still recording after jumping back");
+        assert!((controller.position() - 0.75).abs() < 1.0e-9, "at {}", controller.position());
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use ld_engine::PracticeSettings;
 use ld_engine::device::OutputChoice;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,10 @@ pub struct Settings {
     /// Exclusive-mode buffer size in samples; `None` takes the device's usual one.
     pub exclusive_buffer: Option<u32>,
     pub input_device: Option<String>,
+    /// The MIDI keyboard that plays and records armed instrument tracks.
+    pub midi_input: Option<String>,
+    /// Plugins, by kind, that run inside Wren instead of in a helper process.
+    pub plugins_inside: BTreeSet<String>,
     /// Extra correction that moves recordings earlier, in milliseconds.
     pub record_offset_ms: f32,
     /// The Practice screen's metronome and Speed Trainer.

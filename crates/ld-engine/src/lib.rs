@@ -19,6 +19,7 @@ mod external;
 mod graph;
 mod library;
 mod meter;
+pub mod midi_in;
 pub mod practice;
 mod processor;
 pub mod record;
@@ -28,8 +29,8 @@ mod stream;
 
 pub use controller::{Controller, LiveOptions, engine};
 pub use external::{EffectProvider, NoPlugins, Supplied};
-pub use library::{LoadedMedia, MediaLibrary};
+pub use library::{LoadedMedia, MediaLibrary, StretchKey};
 pub use meter::Meter;
 pub use practice::{PracticeSettings, PracticeState};
-pub use processor::{MAX_BLOCK, MonitorFeed, Processor};
+pub use processor::{MAX_BLOCK, MidiFeed, MonitorFeed, Processor, RecordedMidi};
 pub use shared::Shared;

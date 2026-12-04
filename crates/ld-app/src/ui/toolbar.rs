@@ -325,6 +325,10 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
                 if loading > 0 {
                     ui.label(RichText::new(format!("Loading {loading}...")).color(theme::ACCENT));
                 }
+                let stretching = app.stretcher.busy();
+                if stretching > 0 {
+                    ui.label(RichText::new(format!("Stretching {stretching}...")).color(theme::ACCENT));
+                }
                 if let Some((done, total, file)) = app.plugins.scan_progress() {
                     let text = format!("Scanning plugins {}/{total}: {file}", (done + 1).min(total));
                     ui.label(RichText::new(text).color(theme::ACCENT));

@@ -2,7 +2,7 @@
 
 use crate::controller::{Controller, LiveOptions, engine};
 use crate::external::{EffectProvider, NoPlugins};
-use crate::library::MediaLibrary;
+use crate::library::{MediaLibrary, StretchKey};
 use crate::processor::{MAX_BLOCK, Processor};
 use ld_core::{Project, TrackId};
 use ld_media::{AudioData, resample};
@@ -40,6 +40,8 @@ pub enum RenderError {
     Cancelled,
     /// Rendering would silently leave out these files.
     MissingMedia(Vec<String>),
+    /// Clips in the range are still being stretched.
+    Stretching,
     /// Rendering would silently leave out these plugins.
     MissingPlugins(Vec<String>),
     /// The working copy of a long file could not be read.
@@ -53,6 +55,7 @@ impl fmt::Display for RenderError {
             RenderError::TooLong => write!(f, "the range is longer than three hours"),
             RenderError::Cancelled => write!(f, "render cancelled"),
             RenderError::MissingMedia(files) => write!(f, "missing audio: {}", files.join(", ")),
+            RenderError::Stretching => write!(f, "some clips are still being stretched; try again in a moment"),
             RenderError::UnreadableCopy => write!(f, "a long file's working copy could not be read"),
             RenderError::MissingPlugins(names) => write!(
                 f,
@@ -79,6 +82,21 @@ fn missing_media(project: &Project, library: &MediaLibrary, start: f64, end: f64
     missing.sort();
     missing.dedup();
     missing
+}
+
+/// Stretched copies needed in the range that are not made yet.
+pub fn stretching(project: &Project, library: &MediaLibrary, start: f64, end: f64) -> Vec<StretchKey> {
+    let mut waiting: Vec<StretchKey> = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| c.is_stretched() && c.start < end && c.end() > start)
+        .filter_map(|c| Some(StretchKey::of(&project.media(c.source.media()?)?.path, c)))
+        .filter(|key| !library.has_stretched(key))
+        .collect();
+    waiting.sort_by(|a, b| (&a.path, a.speed(), a.pitch()).partial_cmp(&(&b.path, b.speed(), b.pitch())).unwrap());
+    waiting.dedup();
+    waiting
 }
 
 /// Renders a range of the project. `progress` receives 0 to 1 and returns false
@@ -126,6 +144,9 @@ pub fn prepare(
     let missing = missing_media(project, library, start, end);
     if !missing.is_empty() {
         return Err(RenderError::MissingMedia(missing));
+    }
+    if !stretching(project, library, start, end).is_empty() {
+        return Err(RenderError::Stretching);
     }
 
     let first = (start * f64::from(rate)).round() as i64;

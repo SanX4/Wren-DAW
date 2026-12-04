@@ -2,6 +2,7 @@
 
 mod arrange;
 mod audio;
+mod automation;
 mod autosave;
 mod dialogs;
 mod fx;
@@ -9,6 +10,7 @@ mod fx;
 mod gesture_tests;
 mod mixer;
 mod goal;
+mod piano;
 mod metronome;
 mod practice;
 #[cfg(feature = "ui-test")]
@@ -19,6 +21,7 @@ mod toolbar;
 mod tracks;
 
 use crate::loader::{Loader, Purpose, Request};
+use crate::stretcher::Stretcher;
 use crate::session::Session;
 use crate::settings::{Settings, documents_dir, portable_root, recovery_dir};
 use audio::{Audio, Pulse, Restarts};
@@ -26,11 +29,12 @@ use shortcuts::{Action, Keymap};
 use eframe::egui::{self, Key, Modifiers};
 use ld_core::time::Grid;
 use ld_core::{ClipId, FxId, TrackId, persist};
-use ld_engine::LiveOptions;
+use ld_engine::{LiveOptions, StretchKey};
 use ld_engine::record::TakeRequest;
 use ld_vst::{PluginHost, PluginStatus};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Displayed meters fall at this rate.
@@ -77,10 +81,20 @@ pub struct App {
     many_channels: Vec<(PathBuf, u16)>,
     /// Files that could not be loaded, with the reason.
     failed: HashMap<PathBuf, String>,
+    stretcher: Stretcher,
+    /// Stretched copies that could not be made, so they are not tried again.
+    stretch_failed: HashSet<StretchKey>,
 
     view: arrange::View,
     drag: Option<arrange::Drag>,
     menu_clip: Option<ClipId>,
+    /// The take lane a context menu was opened on, and the take clip under
+    /// the pointer there.
+    menu_take: Option<(TrackId, usize, Option<(f64, f64)>)>,
+    /// The automation lane a context menu was opened on.
+    menu_auto: Option<automation::LaneKey>,
+    /// A track being dragged by its header in the track panel.
+    track_drag: Option<TrackId>,
     snap: bool,
     grid: Grid,
     follow: bool,
@@ -93,6 +107,10 @@ pub struct App {
     fx_window: Option<Option<TrackId>>,
     fx_selected: Option<ld_core::FxId>,
     properties: Option<ClipId>,
+    /// The piano roll, open on a MIDI item.
+    piano: Option<piano::PianoRoll>,
+    /// Notes copied in the piano roll.
+    copied_notes: Vec<ld_core::Note>,
     renaming: Option<(TrackId, String)>,
     dialog: Option<dialogs::Dialog>,
 
@@ -100,6 +118,12 @@ pub struct App {
     playing: bool,
     /// Timeline position where the current recording began.
     recording_from: Option<f64>,
+    /// The loop that was on when recording began. Each time round it makes a take.
+    recording_loop: Option<(f64, f64)>,
+    /// Whether audio is being recorded, besides any notes.
+    recording_audio: bool,
+    /// Notes recorded from the MIDI keyboard so far.
+    midi_taken: Vec<ld_engine::RecordedMidi>,
     levels: HashMap<Option<TrackId>, Level>,
     status: Option<(String, Instant, bool)>,
     /// `None` in tests that do not ask for it.
@@ -118,7 +142,12 @@ impl App {
         app.plugins = PluginHost::with_cache(Settings::plugin_cache());
         // Only new and changed plugin files are loaded, in other processes.
         if let Ok(program) = std::env::current_exe() {
-            app.plugins.scan_if_changed(program);
+            app.plugins.scan_if_changed(program.clone());
+            // Each plugin runs in its own copy of Wren, so a crash cannot take
+            // the editor with it.
+            app.plugins.set_helper(program);
+            let inside = app.settings.plugins_inside.clone();
+            app.plugins.set_inside(inside, &mut app.session.project);
         }
         #[cfg(feature = "ui-test")]
         {
@@ -185,9 +214,17 @@ impl App {
             loading: HashSet::new(),
             many_channels: Vec::new(),
             failed: HashMap::new(),
+            stretcher: {
+                let context = ctx.clone();
+                Stretcher::new(move || context.request_repaint())
+            },
+            stretch_failed: HashSet::new(),
             view: arrange::View::default(),
             drag: None,
             menu_clip: None,
+            menu_take: None,
+            menu_auto: None,
+            track_drag: None,
             snap: true,
             grid: Grid::Beat,
             follow: true,
@@ -199,10 +236,15 @@ impl App {
             fx_window: None,
             fx_selected: None,
             properties: None,
+            piano: None,
+            copied_notes: Vec::new(),
             renaming: None,
             dialog: None,
             playing: false,
             recording_from: None,
+            recording_loop: None,
+            recording_audio: false,
+            midi_taken: Vec::new(),
             levels: HashMap::new(),
             status: None,
             autosave: None,
@@ -243,6 +285,7 @@ impl App {
         self.levels.clear();
         self.fx_window = None;
         self.properties = None;
+        self.piano = None;
         self.renaming = None;
         self.drag = None;
         self.view = arrange::View::default();
@@ -291,6 +334,35 @@ impl App {
                 purpose: Purpose::Project,
             });
         }
+    }
+
+    /// Keeps a stretched copy of each file for every speed and pitch the
+    /// project's clips play it at, making new ones in the background.
+    fn stretch_clips(&mut self) {
+        for done in self.stretcher.poll() {
+            let current = self.audio.library.get(&done.key.path).is_some_and(|s| Arc::ptr_eq(s, &done.source));
+            if !current {
+                continue;
+            }
+            match done.result {
+                Ok(made) => self.audio.insert_stretched(done.key, made),
+                Err(e) => {
+                    self.report_error(format!("Could not stretch {}: {e}", done.key.path.display()));
+                    self.stretch_failed.insert(done.key);
+                }
+            }
+        }
+        let project = &self.session.project;
+        let keys: HashSet<StretchKey> = project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.is_stretched())
+            .filter_map(|c| Some(StretchKey::of(&project.media(c.source.media()?)?.path, c)))
+            .filter(|key| !self.stretch_failed.contains(key))
+            .collect();
+        self.audio.keep_stretched(&keys);
+        self.stretcher.want(keys, &self.audio.library);
     }
 
     /// Imports files. With a `track` they are laid end to end on it; without
@@ -352,8 +424,14 @@ impl App {
                         .place_audio(path, duration, channels, source_rate, track, position, "Import audio");
                     self.batch_ends.insert(batch, position + duration);
                 }
-                Purpose::Take { track, start } => {
-                    self.session.place_take(path, duration, channels, source_rate, track, start);
+                Purpose::Take { track, start, looped } => {
+                    let lanes = |s: &Session| s.project.track(track).map_or(0, |t| t.takes.len());
+                    let before = lanes(&self.session);
+                    self.session.place_take(path, duration, channels, source_rate, track, start, looped);
+                    // New takes are shown, to be comped.
+                    if lanes(&self.session) > before {
+                        self.view.takes_open.insert(track);
+                    }
                 }
             }
         }
@@ -468,65 +546,111 @@ impl App {
             .tracks
             .iter()
             .filter(|t| t.armed)
-            .map(|t| (t.id, t.name.clone(), t.input))
+            .map(|t| (t.id, t.name.clone(), t.input, t.has_instrument()))
             .collect();
         if armed.is_empty() {
             self.report_error("Arm a track (its R button) before recording.");
             return;
         }
-        if let Some(error) = self.audio.sync_input(&self.session.project, self.settings.input_device.as_deref()) {
-            self.report_error(error);
-            return;
+        // Tracks with an instrument record notes; the others record audio.
+        let (notes, audio): (Vec<_>, Vec<_>) = armed.into_iter().partition(|a| a.3);
+        if !notes.is_empty() && self.audio.midi_input().is_none() {
+            self.report_error("To record notes, choose a MIDI input in Options > Audio settings.");
+            if audio.is_empty() {
+                return;
+            }
         }
+        let mut takes = Vec::new();
         let folder = self.recordings_dir();
-        if let Err(e) = std::fs::create_dir_all(&folder) {
-            self.report_error(format!("Could not create {}: {e}", folder.display()));
-            return;
+        if !audio.is_empty() {
+            if let Some(error) = self.audio.sync_input(&self.session.project, self.settings.input_device.as_deref()) {
+                self.report_error(error);
+                return;
+            }
+            if let Err(e) = std::fs::create_dir_all(&folder) {
+                self.report_error(format!("Could not create {}: {e}", folder.display()));
+                return;
+            }
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            takes = audio
+                .into_iter()
+                .map(|(track, name, routing, _)| TakeRequest {
+                    track,
+                    routing,
+                    path: folder.join(format!("{}-{}-{stamp}.wav", safe_file_name(&name), track.0)),
+                })
+                .collect();
         }
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        let takes = armed
-            .into_iter()
-            .map(|(track, name, routing)| TakeRequest {
-                track,
-                routing,
-                path: folder.join(format!("{}-{}-{stamp}.wav", safe_file_name(&name), track.0)),
-            })
-            .collect();
+        let with_audio = !takes.is_empty();
         let was_playing = self.playing;
         let cursor = self.session.cursor;
-        let (Some(io), Some(controller)) = (&mut self.audio.io, &mut self.audio.controller) else {
-            self.report_error("No audio device to record from.");
+        // Notes left from before are not part of this take.
+        let mut stale = Vec::new();
+        self.audio.take_recorded_midi(&mut stale);
+        let audio = &mut self.audio;
+        let Some(controller) = &mut audio.controller else {
+            self.report_error("No audio device to record with.");
             return;
         };
         if !was_playing {
             controller.seek(cursor);
         }
         let from = controller.position();
-        match io.start_recording(controller, takes) {
+        let started = match &mut audio.io {
+            Some(io) if with_audio => io.start_recording(controller, takes).map_err(|e| e.to_string()),
+            None if with_audio => Err("No audio device to record from.".to_string()),
+            _ if controller.record_notes() => Ok(()),
+            _ => Err("The audio engine did not respond.".to_string()),
+        };
+        match started {
             Ok(()) => {
+                let project = &self.session.project;
+                self.recording_loop =
+                    project.loop_region.filter(|_| project.loop_enabled).map(|r| (r.start, r.end));
                 self.playing = true;
                 self.recording_from = Some(from);
+                self.recording_audio = with_audio;
+                self.midi_taken.clear();
                 self.view.resume_following();
-                self.info(format!("Recording to {}", folder.display()));
+                if with_audio {
+                    self.info(format!("Recording to {}", folder.display()));
+                } else {
+                    self.info("Recording notes");
+                }
             }
-            Err(e) => self.report_error(e.to_string()),
+            Err(e) => self.report_error(e),
         }
     }
 
     fn stop_recording(&mut self) {
-        self.recording_from = None;
+        let from = self.recording_from.take();
         self.playing = false;
+        let looped = self.recording_loop.take();
+        let stopped_at = self.audio.controller.as_ref().map(|c| c.position());
+        if std::mem::take(&mut self.recording_audio) {
+            self.stop_audio_recording(looped);
+        } else if let Some(controller) = &mut self.audio.controller {
+            controller.stop();
+        }
+        if let Some(from) = from {
+            self.finish_midi_take(from, stopped_at.unwrap_or(from), looped);
+        }
+    }
+
+    fn stop_audio_recording(&mut self, looped: Option<(f64, f64)>) {
         let offset = f64::from(self.settings.record_offset_ms) / 1000.0;
         let (Some(io), Some(controller)) = (&mut self.audio.io, &mut self.audio.controller) else { return };
         match io.stop_recording(controller, offset) {
             Ok(result) => {
+                // Playing only jumps back at the end of a loop it starts before.
+                let looped = looped.filter(|&(_, end)| result.played_from < end);
                 for take in &result.takes {
                     self.loader.request(Request {
                         path: take.path.clone(),
                         sample_rate: self.audio.rate(),
                         mix_down: false,
                         generation: self.generation,
-                        purpose: Purpose::Take { track: take.track, start: result.start },
+                        purpose: Purpose::Take { track: take.track, start: result.start, looped },
                     });
                 }
                 if result.dropped_frames > 0 {
@@ -539,6 +663,36 @@ impl App {
                 }
             }
             Err(e) => self.report_error(e.to_string()),
+        }
+    }
+
+    /// Puts the notes played while recording into a MIDI item on each armed
+    /// track with an instrument. Round a loop, every pass goes in one item.
+    fn finish_midi_take(&mut self, from: f64, stopped_at: f64, looped: Option<(f64, f64)>) {
+        self.audio.take_recorded_midi(&mut self.midi_taken);
+        let taken = std::mem::take(&mut self.midi_taken);
+        let tracks: Vec<TrackId> =
+            self.session.project.tracks.iter().filter(|t| t.armed && t.has_instrument()).map(|t| t.id).collect();
+        if tracks.is_empty() || self.audio.midi_input().is_none() {
+            return;
+        }
+        let rate = f64::from(self.audio.rate());
+        let events: Vec<(f64, u8, u8)> = taken
+            .iter()
+            .map(|r| (r.position as f64 / rate, r.message[1], if r.message[0] == 0x90 { r.message[2] } else { 0 }))
+            .collect();
+        let wrapped = stopped_at < from || events.windows(2).any(|w| w[1].0 < w[0].0);
+        let (start, end) = match looped {
+            Some((loop_start, loop_end)) if from < loop_end && wrapped => (from.min(loop_start), loop_end),
+            _ => (from, stopped_at.max(from)),
+        };
+        let notes = ld_core::midi::pair_notes(&events, end);
+        let count = self.session.add_recorded_notes(&tracks, start, end - start, &notes);
+        if !self.status.as_ref().is_some_and(|s| s.2) {
+            match count {
+                0 => self.info("No notes were played."),
+                n => self.info(format!("Recorded {n} note{}", if n == 1 { "" } else { "s" })),
+            }
         }
     }
 
@@ -572,8 +726,13 @@ impl App {
         self.session.delete_track(id);
     }
 
-    /// Says once why a plugin did not load.
+    /// Says once why a plugin did not load, or that it stopped.
     fn report_plugin_failures(&mut self) {
+        for (id, reason) in self.plugins.take_stopped() {
+            let name = self.session.project.fx_slot(id).map(|s| s.name.clone().unwrap_or_else(|| s.kind.clone()));
+            let name = name.unwrap_or_else(|| "A plugin".to_string());
+            self.report_error(format!("{name}: {reason} Its sound is off. Press Restart in its effect window."));
+        }
         // While scanning, a plugin may simply not have been found yet.
         if self.plugins.scan_progress().is_some() {
             return;
@@ -607,6 +766,53 @@ impl App {
         self.autosave_now();
         self.fx_selected = self.session.add_plugin(track, kind, name);
         self.window_wanted = self.fx_selected;
+    }
+
+    /// Makes a plugin the track's instrument and opens its window.
+    fn set_plugin_instrument(&mut self, track: TrackId, kind: &str, name: &str) {
+        self.autosave_now();
+        // So that undo brings back the instrument it replaces as it is now.
+        self.capture_plugins();
+        self.window_wanted = self.session.set_instrument(track, kind, Some(name.to_string()));
+    }
+
+    fn insert_midi_item(&mut self) {
+        if let Some(clip) = self.session.insert_midi_item() {
+            piano::open(self, clip);
+        }
+    }
+
+    /// Each part of each file becomes a track with the built-in synth and a
+    /// MIDI item at `at`.
+    fn import_midi_files(&mut self, paths: &[PathBuf], at: f64) {
+        for path in paths {
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            match ld_media::read_midi_file(path) {
+                Ok(file) if file.parts.is_empty() => self.report_error(format!("{} has no notes", path.display())),
+                Ok(file) => {
+                    let tracks = self.session.import_midi(&name, &file, at);
+                    self.info(format!("Imported {name}: {tracks} track{}", if tracks == 1 { "" } else { "s" }));
+                }
+                Err(e) => self.report_error(format!("Could not read {}: {e}", path.display())),
+            }
+        }
+    }
+
+    /// Runs a kind of plugin inside Wren, or back in its own helper process.
+    fn set_plugin_inside(&mut self, kind: &str, inside: bool) {
+        if inside {
+            self.settings.plugins_inside.insert(kind.to_string());
+        } else {
+            self.settings.plugins_inside.remove(kind);
+        }
+        let kinds = self.settings.plugins_inside.clone();
+        self.plugins.set_inside(kinds, &mut self.session.project);
+        self.note_plugin_changes();
+        if cfg!(not(test)) {
+            if let Err(e) = self.settings.save() {
+                self.report_error(format!("Could not save settings: {e}"));
+            }
+        }
     }
 
     fn rescan_plugins(&mut self) {
@@ -738,6 +944,11 @@ impl App {
             self.ask_then(dialogs::Pending::Open(Some(project)), ctx);
             return;
         }
+        let (midi, audio): (Vec<_>, Vec<_>) = audio.into_iter().partition(|p| has_extension(p, ld_media::MIDI_EXTENSIONS));
+        if !midi.is_empty() {
+            let at = pointer.and_then(|p| self.view.lane_at(p, &self.session.project)).map(|(_, t)| self.snapped(t, false));
+            self.import_midi_files(&midi, at.unwrap_or(self.session.cursor));
+        }
         let (supported, unsupported): (Vec<_>, Vec<_>) = audio
             .into_iter()
             .partition(|p| has_extension(p, ld_media::IMPORT_EXTENSIONS));
@@ -765,10 +976,12 @@ impl App {
             return;
         }
         let practising = self.screen == practice::Screen::Practice;
+        // Delete, copy and paste go to the piano roll after a click in it.
+        let piano = !practising && piano::handle_keys(self, ctx);
         for action in self.keys.take_pressed(ctx, practising) {
             self.do_shortcut(action, ctx);
         }
-        if self.screen == practice::Screen::Practice {
+        if practising || piano {
             return;
         }
 
@@ -917,6 +1130,7 @@ impl App {
         self.watch_audio();
         self.receive_loaded();
         self.load_missing_media();
+        self.stretch_clips();
         self.handle_dropped_files(&ctx);
         self.handle_close_request(&ctx);
         self.handle_shortcuts(&ctx);
@@ -940,6 +1154,7 @@ impl App {
         self.ask_about_channels();
         fx::show(self, &ctx);
         dialogs::properties(self, &ctx);
+        piano::show(self, &ctx);
         dialogs::show(self, &ctx);
 
         // Destroys finished instances, looks after plugin windows and stores
@@ -966,6 +1181,12 @@ impl App {
             .sync_input(&self.session.project, self.settings.input_device.as_deref())
         {
             self.report_error(error);
+        }
+        if let Some(error) = self.audio.sync_midi(self.settings.midi_input.as_deref()) {
+            self.report_error(error);
+        }
+        if self.recording_from.is_some() {
+            self.audio.take_recorded_midi(&mut self.midi_taken);
         }
         self.audio.sync(&self.session.project, LiveOptions { metronome: self.metronome }, &mut self.plugins);
         // So that long files are ready where playing would start.

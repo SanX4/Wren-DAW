@@ -31,7 +31,7 @@ pub struct PluginEntry {
     pub name: String,
     pub vendor: String,
     pub version: String,
-    /// An instrument makes sound from notes, which Wren cannot send yet.
+    /// An instrument makes sound from notes.
     pub instrument: bool,
     /// The `.vst3` or `.clap` file or folder it is in.
     pub file: PathBuf,
@@ -73,7 +73,16 @@ impl Catalog {
     /// The plugins that process audio, ordered by maker and then name. A plugin
     /// installed in two places is listed once.
     pub fn effects(&self) -> Vec<&PluginEntry> {
-        let mut list: Vec<&PluginEntry> = self.plugins().filter(|p| !p.instrument).collect();
+        self.sorted(false)
+    }
+
+    /// The instruments, in the same order.
+    pub fn instruments(&self) -> Vec<&PluginEntry> {
+        self.sorted(true)
+    }
+
+    fn sorted(&self, instruments: bool) -> Vec<&PluginEntry> {
+        let mut list: Vec<&PluginEntry> = self.plugins().filter(|p| p.instrument == instruments).collect();
         list.sort_by_key(|p| (p.vendor.to_lowercase(), p.name.to_lowercase(), p.kind.clone()));
         list.dedup_by(|a, b| a.kind == b.kind);
         list
@@ -292,6 +301,8 @@ mod tests {
         };
         let names: Vec<&str> = catalog.effects().iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["amp", "Zed"]);
+        let instruments: Vec<&str> = catalog.instruments().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(instruments, ["Keys"]);
         assert_eq!(catalog.find("vst3:3").unwrap().name, "Keys");
         assert!(catalog.find("vst3:9").is_none());
     }

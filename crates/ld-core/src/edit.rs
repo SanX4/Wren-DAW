@@ -41,6 +41,7 @@ impl Project {
         let color = TRACK_COLORS[(id.0 as usize) % TRACK_COLORS.len()];
         let track = Track { id, name, color, ..Track::default() };
         self.tracks.insert(index.min(self.tracks.len()), track);
+        self.arrange_folders();
         id
     }
 
@@ -60,6 +61,8 @@ impl Project {
                 slot.sidechain = None;
             }
         }
+        self.drop_stale_automation();
+        self.arrange_folders();
         Some(removed)
     }
 
@@ -107,6 +110,7 @@ impl Project {
     pub fn source_duration(&self, source: ClipSource) -> Option<f64> {
         match source {
             ClipSource::Audio { media } => self.media(media).map(|m| m.duration),
+            ClipSource::Midi => None,
         }
     }
 
@@ -129,6 +133,9 @@ impl Project {
             gain_db: 0.0,
             fade_in: 0.0,
             fade_out: 0.0,
+            speed: 1.0,
+            pitch: 0.0,
+            notes: Vec::new(),
             source: ClipSource::Audio { media },
         };
         self.track_mut(track)?.clips.push(clip);
@@ -187,10 +194,10 @@ impl Project {
     pub fn trim_clip_start(&mut self, id: ClipId, new_start: f64) -> bool {
         let Some(clip) = self.clip_mut(id) else { return false };
         let end = clip.end();
-        let earliest = (clip.start - clip.offset).max(0.0);
+        let earliest = (clip.start - clip.offset / clip.speed).max(0.0);
         let latest = (end - MIN_CLIP_LENGTH).max(earliest);
         let new_start = new_start.clamp(earliest, latest);
-        clip.offset = (clip.offset + (new_start - clip.start)).max(0.0);
+        clip.offset = clip.source_time(new_start).max(0.0);
         clip.start = new_start;
         clip.length = end - new_start;
         clamp_fades(clip);
@@ -202,7 +209,7 @@ impl Project {
         let Some(source) = self.clip(id).map(|c| c.source) else { return false };
         let duration = self.source_duration(source);
         let Some(clip) = self.clip_mut(id) else { return false };
-        let longest = duration.map_or(f64::MAX, |d| (d - clip.offset).max(MIN_CLIP_LENGTH));
+        let longest = duration.map_or(f64::MAX, |d| ((d - clip.offset) / clip.speed).max(MIN_CLIP_LENGTH));
         clip.length = (new_end - clip.start).clamp(MIN_CLIP_LENGTH, longest);
         clamp_fades(clip);
         true
@@ -222,7 +229,7 @@ impl Project {
         let mut right = original.clone();
         right.id = new_id;
         right.start = at;
-        right.offset = original.offset + (at - original.start);
+        right.offset = original.source_time(at);
         right.length = end - at;
         right.fade_in = 0.0;
         original.length = at - original.start;
@@ -239,6 +246,48 @@ impl Project {
         let template = self.tracks[t].clips[c].clone();
         let track = self.tracks[t].id;
         self.insert_clip_copy(track, &template, template.end())
+    }
+
+    /// Plays a clip faster or slower, keeping its start and the part of the
+    /// file it plays, so it gets shorter or longer. Its fades keep their share
+    /// of it. Speeds are kept to four decimals.
+    pub fn set_clip_speed(&mut self, id: ClipId, speed: f64) -> bool {
+        let Some(clip) = self.clip_mut(id).filter(|c| !c.is_midi()) else { return false };
+        if !speed.is_finite() {
+            return false;
+        }
+        let speed = ((speed * 10_000.0).round() / 10_000.0).clamp(MIN_CLIP_SPEED, MAX_CLIP_SPEED);
+        let scale = clip.speed / speed;
+        clip.length = (clip.length * scale).max(MIN_CLIP_LENGTH);
+        clip.fade_in *= scale;
+        clip.fade_out *= scale;
+        clip.speed = speed;
+        clamp_fades(clip);
+        true
+    }
+
+    /// Drags the right edge to stretch the clip: the same audio plays faster
+    /// or slower to fill the new length.
+    pub fn stretch_clip_end(&mut self, id: ClipId, new_end: f64) -> bool {
+        let Some(clip) = self.clip(id) else { return false };
+        let length = (new_end - clip.start).max(MIN_CLIP_LENGTH);
+        let speed = clip.source_length() / length;
+        self.set_clip_speed(id, speed)
+    }
+
+    /// Moves a clip's pitch by semitones, kept to hundredths.
+    pub fn set_clip_pitch(&mut self, id: ClipId, semitones: f64) -> bool {
+        let Some(clip) = self.clip_mut(id).filter(|c| !c.is_midi()) else { return false };
+        if !semitones.is_finite() {
+            return false;
+        }
+        clip.pitch = ((semitones * 100.0).round() / 100.0).clamp(-MAX_CLIP_PITCH, MAX_CLIP_PITCH);
+        true
+    }
+
+    /// Whether any clip plays stretched or pitch-shifted audio.
+    pub fn has_stretched_clips(&self) -> bool {
+        self.tracks.iter().flat_map(|t| &t.clips).any(Clip::is_stretched)
     }
 
     pub fn set_clip_fades(&mut self, id: ClipId, fade_in: Option<f64>, fade_out: Option<f64>) {
@@ -269,7 +318,7 @@ impl Project {
             self.track(t)?;
         }
         let id = FxId(self.alloc_id());
-        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None, sidechain: None };
+        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None, sidechain: None, instrument: false };
         self.fx_chain_mut(track)?.push(slot);
         Some(id)
     }
@@ -292,12 +341,16 @@ impl Project {
         if let Some(chain) = self.fx_chain_mut(track) {
             chain.retain(|f| f.id != id);
         }
+        self.drop_stale_automation();
     }
 
     pub fn move_fx(&mut self, track: Option<TrackId>, id: FxId, new_index: usize) {
         let Some(chain) = self.fx_chain_mut(track) else { return };
         if let Some(index) = chain.iter().position(|f| f.id == id) {
             let slot = chain.remove(index);
+            // The instrument stays first.
+            let first = usize::from(chain.first().is_some_and(|f| f.instrument) && !slot.instrument);
+            let new_index = if slot.instrument { 0 } else { new_index.max(first) };
             chain.insert(new_index.min(chain.len()), slot);
         }
     }
@@ -350,6 +403,8 @@ impl Project {
         match self.track_mut(id) {
             Some(track) => {
                 track.output = output;
+                // Into or out of a folder: the list follows.
+                self.arrange_folders();
                 true
             }
             None => false,
@@ -371,6 +426,7 @@ impl Project {
         if let Some(track) = self.track_mut(from) {
             track.sends.retain(|s| s.target != to);
         }
+        self.drop_stale_automation();
     }
 
     pub fn send(&self, from: TrackId, to: TrackId) -> Option<&TrackSend> {
@@ -525,6 +581,47 @@ mod tests {
         p.trim_clip_start(c, 3.0);
         let clip = p.clip(c).unwrap();
         assert_eq!((clip.start, clip.offset, clip.length), (3.0, 1.0, 9.0), "trimmed audio comes back");
+    }
+
+    #[test]
+    fn stretching_keeps_the_audio_and_changes_the_length() {
+        let (mut p, _, c) = fixture();
+        p.set_clip_fades(c, Some(1.0), Some(2.0));
+        assert!(p.stretch_clip_end(c, 22.0), "twice as long");
+        let clip = p.clip(c).unwrap();
+        assert_eq!((clip.start, clip.length, clip.speed, clip.offset), (2.0, 20.0, 0.5, 0.0));
+        assert_eq!((clip.fade_in, clip.fade_out), (2.0, 4.0), "fades keep their share");
+        assert!(p.has_stretched_clips());
+
+        // Trimming and splitting count in the file's own time.
+        p.trim_clip_start(c, 6.0);
+        let clip = p.clip(c).unwrap();
+        assert_eq!((clip.offset, clip.length), (2.0, 16.0));
+        p.trim_clip_end(c, 100.0);
+        assert_eq!(p.clip(c).unwrap().end(), 22.0, "the end of the file is twice as far away");
+        let right = p.split_clip(c, 10.0).unwrap();
+        let right = p.clip(right).unwrap();
+        assert_eq!((right.offset, right.speed), (4.0, 0.5));
+        p.trim_clip_start(c, 0.0);
+        assert_eq!(p.clip(c).unwrap().start, 2.0, "nothing before the file starts");
+
+        assert!(p.set_clip_speed(c, 100.0));
+        assert_eq!(p.clip(c).unwrap().speed, MAX_CLIP_SPEED);
+        assert!(p.set_clip_speed(c, 1.0));
+        assert!(!p.set_clip_speed(c, f64::NAN));
+    }
+
+    #[test]
+    fn pitch_is_kept_within_two_octaves() {
+        let (mut p, _, c) = fixture();
+        p.set_clip_pitch(c, 3.456);
+        assert_eq!(p.clip(c).unwrap().pitch, 3.46);
+        assert_eq!(p.clip(c).unwrap().length, 10.0, "the length stays");
+        p.set_clip_pitch(c, -40.0);
+        assert_eq!(p.clip(c).unwrap().pitch, -MAX_CLIP_PITCH);
+        assert!(p.has_stretched_clips());
+        p.set_clip_pitch(c, 0.0);
+        assert!(!p.has_stretched_clips());
     }
 
     #[test]

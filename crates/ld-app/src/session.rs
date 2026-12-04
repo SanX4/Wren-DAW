@@ -1,7 +1,7 @@
 //! What the user is editing: the project plus selection, cursor, clipboard and
 //! undo state. No UI code, so editing behaviour is testable.
 
-use ld_core::{Blob, Clip, ClipId, ClipSource, FxId, History, Media, Project, Region, TrackId};
+use ld_core::{Blob, Clip, ClipId, ClipSource, FxId, History, Media, Note, Project, Region, TrackId};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -12,8 +12,9 @@ struct ClipboardItem {
     /// Seconds after the earliest copied clip.
     time_offset: f64,
     clip: Clip,
-    /// Carried along so clips can be pasted into another project.
-    media: Media,
+    /// Carried along so clips can be pasted into another project. A MIDI
+    /// item has none.
+    media: Option<Media>,
 }
 
 #[derive(Default)]
@@ -49,6 +50,8 @@ fn without_live_state(project: &Project) -> Project {
     for track in &mut copy.tracks {
         track.armed = false;
         track.monitor = false;
+        // Opening and closing a folder is saved, but is not an undo step.
+        track.collapsed = false;
     }
     for slot in copy.fx_slots_mut() {
         slot.state = None;
@@ -308,13 +311,17 @@ impl Session {
 
     /// Returns how many clips were copied.
     pub fn copy_selection(&mut self) -> usize {
-        let mut found: Vec<(usize, Clip, Media)> = self
+        let mut found: Vec<(usize, Clip, Option<Media>)> = self
             .selection
             .iter()
             .filter_map(|&id| {
                 let (t, c) = self.project.locate_clip(id)?;
                 let clip = self.project.tracks[t].clips[c].clone();
-                let media = self.project.media(clip.source.media()?)?.clone();
+                // A MIDI item has no file to bring along.
+                let media = match clip.source.media() {
+                    Some(id) => Some(self.project.media(id)?.clone()),
+                    None => None,
+                };
                 Some((t, clip, media))
             })
             .collect();
@@ -353,15 +360,16 @@ impl Session {
                 self.project.add_track("");
             }
             let track = self.project.tracks[top + item.track_offset].id;
-            let m = &item.media;
-            let new_file = !self.project.media.iter().any(|x| x.path == m.path);
-            let media = self.project.add_media(m.path.clone(), m.duration, m.channels, m.sample_rate);
-            // A file the project already has keeps its own setting.
-            if let Some(added) = self.project.media.iter_mut().find(|x| new_file && x.id == media) {
-                added.mix_down = m.mix_down;
-            }
             let mut clip = item.clip.clone();
-            clip.source = ClipSource::Audio { media };
+            if let Some(m) = &item.media {
+                let new_file = !self.project.media.iter().any(|x| x.path == m.path);
+                let media = self.project.add_media(m.path.clone(), m.duration, m.channels, m.sample_rate);
+                // A file the project already has keeps its own setting.
+                if let Some(added) = self.project.media.iter_mut().find(|x| new_file && x.id == media) {
+                    added.mix_down = m.mix_down;
+                }
+                clip.source = ClipSource::Audio { media };
+            }
             let start = self.cursor + item.time_offset;
             pasted.extend(self.project.insert_clip_copy(track, &clip, start));
             end = end.max(start + clip.length);
@@ -379,6 +387,14 @@ impl Session {
             .and_then(|t| self.project.track_index(t))
             .map_or(self.project.tracks.len(), |i| i + 1);
         let id = self.project.insert_track(index, "");
+        // A track added below one in a folder goes into that folder.
+        if let Some(below) = self.selected_track {
+            if let Some(folder) = self.project.parent(below) {
+                let siblings = self.project.children(Some(folder));
+                let next = siblings.iter().position(|&t| t == below).and_then(|i| siblings.get(i + 1)).copied();
+                self.project.place_track(id, Some(folder), next.filter(|&t| t != id));
+            }
+        }
         self.selected_track = Some(id);
         self.checkpoint();
         id
@@ -402,6 +418,96 @@ impl Session {
         let id = self.project.add_fx(track, spec.kind, spec.default_params());
         self.checkpoint();
         id
+    }
+
+    /// Makes `kind` the track's instrument, in place of the one it had.
+    /// `name` is a plugin's name from the catalog.
+    pub fn set_instrument(&mut self, track: TrackId, kind: &str, name: Option<String>) -> Option<FxId> {
+        self.begin("Choose instrument");
+        let id = self.instrument(track, kind, name);
+        self.checkpoint();
+        id
+    }
+
+    fn instrument(&mut self, track: TrackId, kind: &str, name: Option<String>) -> Option<FxId> {
+        let id = self.project.set_instrument(track, kind, name)?;
+        if let (Some(spec), Some(slot)) = (ld_dsp::find(kind), self.project.fx_slot_mut(id)) {
+            slot.params = spec.default_params();
+        }
+        Some(id)
+    }
+
+    pub fn remove_instrument(&mut self, track: TrackId) {
+        self.begin("Remove instrument");
+        self.project.remove_instrument(track);
+        self.checkpoint();
+    }
+
+    /// An empty MIDI item at the cursor on the selected track, or on a new
+    /// one. A track without an instrument is given the built-in synth.
+    pub fn insert_midi_item(&mut self) -> Option<ClipId> {
+        let track = match self.selected_track.filter(|&t| self.project.track(t).is_some_and(|t| !t.folder)) {
+            Some(track) => track,
+            None => self.add_track(),
+        };
+        self.begin("Insert MIDI item");
+        if !self.project.track(track)?.has_instrument() {
+            self.instrument(track, "synth", None);
+        }
+        let clip = self.project.add_midi_clip(track, self.cursor)?;
+        self.selection = BTreeSet::from([clip]);
+        self.selected_track = Some(track);
+        self.checkpoint();
+        Some(clip)
+    }
+
+    /// A MIDI file's parts, each on a new track with the built-in synth, as
+    /// MIDI items starting at `at`. An empty project takes the file's tempo.
+    /// Gives the number of tracks made.
+    pub fn import_midi(&mut self, name: &str, file: &ld_media::MidiFile, at: f64) -> usize {
+        self.begin("Import MIDI file");
+        if self.project.content_end() == 0.0 {
+            self.project.set_tempo(file.tempo_bpm);
+        }
+        let single = file.parts.len() == 1;
+        let mut made = BTreeSet::new();
+        for part in &file.parts {
+            let title = if single || part.name.is_empty() { name.to_string() } else { part.name.clone() };
+            let track = self.project.add_track(&title);
+            self.instrument(track, "synth", None);
+            let notes = part
+                .notes
+                .iter()
+                .map(|n| Note { pitch: n.pitch, velocity: n.velocity, start: n.start, length: n.length })
+                .collect();
+            let length = part.notes.iter().map(|n| n.start + n.length).fold(file.length, f64::max);
+            made.extend(self.project.add_midi_clip_with(track, at, length, title, notes));
+            self.selected_track = Some(track);
+        }
+        self.selection = made;
+        self.checkpoint();
+        file.parts.len()
+    }
+
+    /// Notes recorded from a MIDI keyboard, timed on the timeline, as a MIDI
+    /// item from `start` on each of `tracks`. Gives how many notes there were.
+    pub fn add_recorded_notes(&mut self, tracks: &[TrackId], start: f64, length: f64, notes: &[Note]) -> usize {
+        let notes: Vec<Note> = notes
+            .iter()
+            .filter(|n| n.start >= start - 0.05 && n.start < start + length)
+            .map(|n| Note { start: (n.start - start).max(0.0), ..*n })
+            .collect();
+        if notes.is_empty() {
+            return 0;
+        }
+        self.begin("Record notes");
+        let mut made = BTreeSet::new();
+        for &track in tracks {
+            made.extend(self.project.add_midi_clip_with(track, start, length, "Recorded".into(), notes.clone()));
+        }
+        self.selection = made;
+        self.checkpoint();
+        notes.len()
     }
 
     /// `kind` and `name` come from the plugin catalog.
@@ -464,7 +570,10 @@ impl Session {
         id
     }
 
-    /// Places a finished recording. A start before zero is trimmed off.
+    /// Places a finished recording. A start before zero is trimmed off. Made
+    /// over audio already on the track, or round a loop (`looped`), it becomes
+    /// takes; see [`Project::record_takes`].
+    #[allow(clippy::too_many_arguments)]
     pub fn place_take(
         &mut self,
         path: PathBuf,
@@ -473,18 +582,48 @@ impl Session {
         sample_rate: u32,
         track: TrackId,
         start: f64,
+        looped: Option<(f64, f64)>,
     ) -> Option<ClipId> {
-        let id = self.place_audio(path, duration, channels, sample_rate, Some(track), start.max(0.0), "Record")?;
-        if start < 0.0 {
-            if let Some(clip) = self.project.clip_mut(id) {
-                let skip = (-start).min(clip.length - ld_core::MIN_CLIP_LENGTH).max(0.0);
-                clip.offset = skip;
-                clip.length -= skip;
-            }
-            // Folded into the "Record" step rather than becoming its own.
-            self.baseline = self.project.clone();
+        if self.project.track(track).is_none() {
+            // The track went while recording: the take gets a track of its own.
+            return self.place_audio(path, duration, channels, sample_rate, None, start.max(0.0), "Record");
         }
-        Some(id)
+        self.begin("Record");
+        let media = self.project.add_media(path, duration, channels, sample_rate);
+        let (passes, play) = ld_core::loop_passes(start, duration, looped);
+        let id = self.project.record_takes(track, media, &passes, play);
+        if let Some(id) = id {
+            self.selection = [id].into();
+            self.selected_track = Some(track);
+        }
+        self.checkpoint();
+        id
+    }
+
+    /// Comps in the whole of each take in a lane.
+    pub fn use_take(&mut self, track: TrackId, lane: usize) {
+        self.begin("Use take");
+        self.project.use_take(track, lane);
+        self.checkpoint();
+    }
+
+    /// Comps in a stretch of one take.
+    pub fn comp(&mut self, track: TrackId, lane: usize, from: f64, to: f64) {
+        self.begin("Comp takes");
+        self.project.comp(track, lane, from, to);
+        self.checkpoint();
+    }
+
+    pub fn delete_take(&mut self, track: TrackId, lane: usize) {
+        self.begin("Delete take");
+        self.project.delete_take_lane(track, lane);
+        self.checkpoint();
+    }
+
+    pub fn crop_to_comp(&mut self, track: TrackId) {
+        self.begin("Crop to comp");
+        self.project.crop_to_comp(track);
+        self.checkpoint();
     }
 }
 
@@ -740,6 +879,43 @@ mod tests {
     }
 
     #[test]
+    fn notes_played_while_recording_become_one_item_per_armed_track() {
+        let mut s = Session::new();
+        let (a, b) = (s.project.add_track("Keys"), s.project.add_track("Pad"));
+        let played = [
+            Note { pitch: 60, velocity: 90, start: 10.5, length: 0.5 },
+            Note { pitch: 64, velocity: 80, start: 13.0, length: 2.0 },
+            Note { pitch: 30, velocity: 80, start: 9.0, length: 0.1 },
+        ];
+        assert_eq!(s.add_recorded_notes(&[a, b], 10.0, 4.0, &played), 2, "the note before the item is left out");
+        for track in [a, b] {
+            let clip = &s.project.track(track).unwrap().clips[0];
+            assert!(clip.is_midi());
+            assert_eq!((clip.start, clip.length), (10.0, 4.0));
+            assert_eq!(clip.notes.iter().map(|n| n.start).collect::<Vec<_>>(), [0.5, 3.0]);
+        }
+        assert_eq!(s.undo_label(), Some("Record notes"));
+        assert_eq!(s.add_recorded_notes(&[a], 20.0, 1.0, &[]), 0);
+        assert_eq!(s.project.track(a).unwrap().clips.len(), 1, "no empty item is made");
+    }
+
+    #[test]
+    fn midi_items_copy_and_paste_without_a_file() {
+        let mut s = Session::new();
+        let track = s.project.add_track("Keys");
+        let clip = s.project.add_midi_clip_with(track, 1.0, 2.0, "m".into(), vec![Note { pitch: 60, velocity: 90, start: 0.0, length: 1.0 }]);
+        s.selection = clip.into_iter().collect();
+        assert_eq!(s.copy_selection(), 1);
+        s.cursor = 5.0;
+        s.selected_track = Some(track);
+        s.paste();
+        let clips = &s.project.track(track).unwrap().clips;
+        assert_eq!(clips.len(), 2);
+        assert!(clips[1].is_midi() && clips[1].start == 5.0 && clips[1].notes.len() == 1);
+        assert!(s.project.media.is_empty());
+    }
+
+    #[test]
     fn clips_paste_into_another_project_with_their_media() {
         let (mut s, _, a) = session_with_clip();
         s.selection = [a].into();
@@ -765,13 +941,42 @@ mod tests {
     fn a_take_that_starts_before_zero_is_trimmed() {
         let mut s = Session::new();
         let track = s.project.tracks[0].id;
-        let id = s.place_take("take.wav".into(), 2.0, 1, 48_000, track, -0.03).unwrap();
+        let id = s.place_take("take.wav".into(), 2.0, 1, 48_000, track, -0.03, None).unwrap();
         let clip = s.project.clip(id).unwrap();
         assert_eq!(clip.start, 0.0);
         assert!((clip.offset - 0.03).abs() < 1e-9 && (clip.length - 1.97).abs() < 1e-9);
         assert_eq!(s.undo_label(), Some("Record"));
         s.undo();
         assert!(s.project.tracks[0].clips.is_empty(), "one step removes the take");
+    }
+
+    #[test]
+    fn recording_over_a_clip_makes_takes_in_one_step() {
+        let (mut s, track, _) = session_with_clip();
+        s.place_take("take.wav".into(), 2.0, 1, 48_000, track, 2.0, None).unwrap();
+        assert_eq!(s.project.tracks[0].takes.len(), 2);
+        assert_eq!(s.undo_label(), Some("Record"));
+        s.comp(track, 0, 2.5, 3.0);
+        assert_eq!(s.undo_label(), Some("Comp takes"));
+        s.undo();
+        s.undo();
+        assert!(s.project.tracks[0].takes.is_empty());
+        assert_eq!(starts(&s, 0), vec![1.0], "the clip is back as it was");
+    }
+
+    #[test]
+    fn a_loop_recording_becomes_one_take_per_time_round() {
+        let mut s = Session::new();
+        let track = s.project.tracks[0].id;
+        s.place_take("loop.wav".into(), 9.0, 1, 48_000, track, 1.0, Some((1.0, 4.0))).unwrap();
+        let t = &s.project.tracks[0];
+        assert_eq!(t.takes.len(), 3);
+        assert_eq!((t.clips.len(), t.clips[0].offset), (1, 6.0), "the last time round plays");
+        s.use_take(track, 0);
+        assert_eq!(s.project.tracks[0].clips[0].offset, 0.0);
+        s.crop_to_comp(track);
+        assert!(s.project.tracks[0].takes.is_empty());
+        assert_eq!(s.undo_label(), Some("Crop to comp"));
     }
 
     #[test]

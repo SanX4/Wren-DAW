@@ -1,9 +1,9 @@
 //! The effect chain window. Controls are generated from each effect's
 //! parameter list, so new effects need no UI code.
 
-use super::{App, theme};
+use super::{App, automation, theme};
 use eframe::egui::{self, RichText, Ui, Vec2};
-use ld_core::{FxId, FxSlot, Project, TrackId};
+use ld_core::{AutoTarget, FxId, FxSlot, Project, TrackId};
 use ld_dsp::{ParamSpec, Scale};
 use ld_vst::{PluginHost, PluginStatus};
 
@@ -104,7 +104,8 @@ fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     }
     ui.add_space(6.0);
     ui.menu_button("+ Add effect", |ui| {
-        for spec in ld_dsp::EFFECTS {
+        // Instruments are chosen from the track's menu.
+        for spec in ld_dsp::EFFECTS.iter().filter(|s| !s.instrument) {
             if ui.button(spec.name).clicked() {
                 app.fx_selected = app.session.add_effect(target, spec.kind);
                 ui.close();
@@ -126,6 +127,7 @@ fn display_name(plugins: &PluginHost, slot: &FxSlot) -> String {
     let name = plugin_name(plugins, slot);
     match plugins.status(slot) {
         PluginStatus::Failed(_) => format!("{name} (not loaded)"),
+        PluginStatus::Stopped(_) => format!("{name} (stopped)"),
         _ => name,
     }
 }
@@ -188,7 +190,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
         ui.label(RichText::new(maker.trim()).color(theme::TEXT_DIM));
     }
     ui.add_space(8.0);
-    let (mut open, mut close) = (false, false);
+    let (mut open, mut close, mut restart) = (false, false, false);
     match app.plugins.status(&slot) {
         PluginStatus::Running { latency, has_window, window_open, warning } => {
             if has_window {
@@ -220,6 +222,21 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
             ui.label(RichText::new(format!("Could not be loaded. {reason}")).color(theme::SOLO));
             ui.label("Audio passes through it, and its settings stay in the project.");
         }
+        PluginStatus::Stopped(reason) => {
+            ui.label(RichText::new(format!("{reason} Its sound is off.")).color(theme::SOLO));
+            ui.label("Restart loads it again with the settings it had when they were last saved.");
+            restart = ui.button("Restart").clicked();
+        }
+    }
+    if app.plugins.can_run_outside() {
+        let was_inside = app.plugins.runs_inside(&slot.kind);
+        let mut inside = was_inside;
+        ui.checkbox(&mut inside, "Run inside Wren").on_hover_text(
+            "Plugins run in their own process, so a crash cannot close Wren.              Tick this for one that misbehaves there. It applies to every copy of this plugin.",
+        );
+        if inside != was_inside {
+            app.set_plugin_inside(&slot.kind, inside);
+        }
     }
     ui.add_space(8.0);
     match app.plugins.has_sidechain_input(id) {
@@ -243,6 +260,10 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
     if close {
         app.plugins.close_window(id, &mut app.session.project);
     }
+    if restart {
+        app.plugin_failures_told.remove(&id);
+        app.plugins.restart(id);
+    }
 }
 
 fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
@@ -254,6 +275,27 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         plugin_panel(app, ui, id);
         return;
     }
+    // Which settings follow automation, with their value at the playhead, and
+    // which have their lane shown.
+    let now = app.position();
+    let lanes: Vec<(String, Option<f32>, bool)> = app
+        .fx_selected
+        .and_then(|id| app.session.project.fx_slot(id).map(|s| (id, s)))
+        .and_then(|(id, slot)| Some((id, ld_dsp::find(&slot.kind)?)))
+        .map(|(id, spec)| {
+            spec.params
+                .iter()
+                .map(|p| {
+                    let key = (target, AutoTarget::Param { fx: id, param: p.id.to_string() });
+                    let project = &app.session.project;
+                    let automated = project.envelope(key.0, &key.1).map(|e| p.denormalize(e.value_at(now)));
+                    let shown = automation::is_shown(&app.view.auto_shown, &app.view.auto_hidden, project, &key);
+                    (p.id.to_string(), automated, shown)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut toggle = None;
     let Some(slot) = app
         .session
         .project
@@ -273,11 +315,22 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     ui.heading(spec.name);
     ui.add_space(4.0);
     let values = spec.resolve_params(&slot.params);
-    egui::Grid::new(("fx-params", slot.id)).num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+    egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([10.0, 5.0]).show(ui, |ui| {
         for (param, current) in spec.params.iter().zip(values) {
+            let (automated, shown) = lanes.iter().find(|l| l.0 == param.id).map_or((None, false), |l| (l.1, l.2));
             ui.label(param.name);
-            if let Some(value) = control(ui, param, current) {
+            // An automated setting follows its lane instead of the slider,
+            // which shows where the lane is at the playhead.
+            let edited = ui.add_enabled_ui(automated.is_none(), |ui| control(ui, param, automated.unwrap_or(current)));
+            edited.response.on_disabled_hover_text("This setting follows its automation lane under the track.");
+            if let Some(value) = edited.inner {
                 slot.params.insert(param.id.to_string(), value);
+            }
+            if param.continuous() {
+                let hint = if shown { "Hide the automation lane" } else { "Show the automation lane, to change this setting over time" };
+                if theme::toggle(ui, automated.is_some() || shown, "A", theme::ACCENT, hint) {
+                    toggle = Some(AutoTarget::Param { fx: slot.id, param: param.id.to_string() });
+                }
             }
             ui.end_row();
         }
@@ -290,6 +343,9 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         let id = slot.id;
         ui.add_space(8.0);
         sidechain(app, ui, target, id);
+    }
+    if let Some(lane) = toggle {
+        automation::toggle(app, target, &lane);
     }
 }
 

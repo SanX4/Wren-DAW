@@ -126,6 +126,17 @@ impl Effect for PluginEffect {
         self.run(left, right, Some((key_left, key_right)));
     }
 
+    fn note(&mut self, offset: usize, pitch: u8, velocity: u8) {
+        let Some(plugin) = &mut self.plugin else { return };
+        if velocity == 0 { plugin.note_off(offset, pitch) } else { plugin.note_on(offset, pitch, velocity) }
+    }
+
+    fn notes_off(&mut self) {
+        if let Some(plugin) = &mut self.plugin {
+            plugin.all_notes_off();
+        }
+    }
+
     fn tail_seconds(&self) -> f64 {
         let samples = self.plugin.as_ref().map_or(0, |p| p.tail_samples());
         // The largest value is how VST3 says "forever".

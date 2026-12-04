@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
-    // Wren runs a copy of itself to look inside each plugin file.
-    if let Some(code) = ld_vst::scan::run_child_if_asked(std::env::args_os().skip(1)) {
+    // Wren runs copies of itself to look inside each plugin file and to run
+    // each plugin.
+    if let Some(code) = ld_vst::run_child_if_asked(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
     // The first argument that is not an option is a project to open, which is

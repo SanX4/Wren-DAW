@@ -86,6 +86,7 @@ pub(super) struct AudioForm {
     settings: Settings,
     outputs: Vec<String>,
     inputs: Vec<String>,
+    midi_inputs: Vec<String>,
     asio_drivers: Vec<String>,
     /// The driver's control panel was shown, so Apply starts the driver again
     /// in case it did not ask for that itself.
@@ -219,11 +220,17 @@ impl App {
 
     /// Imports at the edit cursor onto the selected track.
     pub(super) fn pick_and_import(&mut self) {
+        let both: Vec<&str> = ld_media::IMPORT_EXTENSIONS.iter().chain(ld_media::MIDI_EXTENSIONS).copied().collect();
         let files = rfd::FileDialog::new()
+            .add_filter("Audio and MIDI files", &both)
             .add_filter("Audio files", ld_media::IMPORT_EXTENSIONS)
+            .add_filter("MIDI files", ld_media::MIDI_EXTENSIONS)
             .pick_files();
         if let Some(files) = files {
-            self.import_files(files, self.session.selected_track, self.session.cursor);
+            let (midi, audio): (Vec<_>, Vec<_>) =
+                files.into_iter().partition(|p| super::has_extension(p, ld_media::MIDI_EXTENSIONS));
+            self.import_midi_files(&midi, self.session.cursor);
+            self.import_files(audio, self.session.selected_track, self.session.cursor);
         }
     }
 
@@ -245,6 +252,7 @@ impl App {
             settings: self.settings.clone(),
             outputs: output_device_names(),
             inputs: input_device_names(),
+            midi_inputs: ld_engine::midi_in::midi_inputs(),
             asio_drivers: asio_driver_names(),
             panel_opened: false,
             panel_error: None,
@@ -695,7 +703,7 @@ const SYSTEM_DEFAULT: &str = "System default";
 const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 
 /// `unset` names the choice of no particular device.
-fn device_picker(ui: &mut Ui, id: &str, choice: &mut Option<String>, names: &[String], unset: &str) {
+fn device_picker(ui: &mut Ui, id: &str, choice: &mut Option<String>, names: &[String], unset: &str) -> egui::Response {
     egui::ComboBox::from_id_salt(id)
         .width(300.0)
         .selected_text(choice.as_deref().unwrap_or(unset))
@@ -704,7 +712,8 @@ fn device_picker(ui: &mut Ui, id: &str, choice: &mut Option<String>, names: &[St
             for name in names {
                 ui.selectable_value(choice, Some(name.clone()), name);
             }
-        });
+        })
+        .response
 }
 
 /// Why the control panel button cannot be used, if it cannot. A driver draws
@@ -868,6 +877,10 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
                 ui.end_row();
                 exclusive_rows(ui, settings);
             }
+            ui.label("MIDI input");
+            device_picker(ui, "midi-input", &mut form.settings.midi_input, &form.midi_inputs, "None")
+                .on_hover_text("A keyboard that plays armed tracks with an instrument");
+            ui.end_row();
             ui.label("Recording offset");
             ui.add(
                 egui::DragValue::new(&mut form.settings.record_offset_ms)
@@ -940,9 +953,21 @@ const FIXED_HELP: &[(&str, &str)] = &[
     ("Ctrl+Alt + wheel", "Scroll tracks"),
     ("Drag item", "Move (Ctrl copies, Alt slips the audio inside)"),
     ("Drag item edge", "Trim"),
+    ("Alt + drag item's right edge", "Stretch: same audio, new speed"),
     ("Drag item top corner", "Fade in or out"),
     ("Drag item top edge", "Item volume"),
     ("Drag ruler or empty lane", "Loop selection"),
+    ("Drag across a take", "Play that part of it"),
+    ("Click a take", "Play all of it there"),
+    ("Drag a track's header", "Move it, or drop it on a folder"),
+    ("Click an automation lane", "Add a point"),
+    ("Right-click an automation point", "Delete it"),
+    ("Double-click a MIDI item", "Open the piano roll"),
+    ("Piano roll: click", "Add a note (Ctrl+click selects more)"),
+    ("Piano roll: drag a note", "Move it; its right end lengthens it"),
+    ("Piano roll: drag empty space", "Select notes in a box"),
+    ("Piano roll: right-click a note", "Delete it"),
+    ("Piano roll: drag in the velocity lane", "How hard notes play"),
     ("Shift while dragging", "Ignore snap"),
     ("Practice: drag the tempo", "Change it quickly"),
 ];
@@ -1022,6 +1047,7 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
         egui::DragValue::new(v).speed(0.01).fixed_decimals(3).suffix(" s").range(0.0..=1.0e6)
     }
     let mut changed_end = false;
+    let mut open_piano = false;
     egui::Grid::new("properties-grid").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
         ui.label("Name");
         if ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(240.0)).changed() {
@@ -1040,6 +1066,17 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
         ui.label("End");
         changed_end = ui.add(seconds(&mut end)).changed();
         ui.end_row();
+        if clip.is_midi() {
+            ui.label("Notes");
+            ui.horizontal(|ui| {
+                ui.label(clip.notes.len().to_string());
+                if ui.button("Edit notes...").clicked() {
+                    open_piano = true;
+                }
+            });
+            ui.end_row();
+            return;
+        }
         ui.label("Volume");
         let gain = egui::DragValue::new(&mut clip.gain_db).range(-60.0..=24.0).speed(0.1).suffix(" dB");
         if ui.add(gain).changed() {
@@ -1048,6 +1085,7 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
             }
         }
         ui.end_row();
+        super::arrange::speed_fields(app, ui, id, &clip);
         ui.label("Fade in");
         if ui.add(seconds(&mut fade_in)).changed() {
             app.session.project.set_clip_fades(id, Some(fade_in), None);
@@ -1078,6 +1116,9 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
     });
     if changed_end && end > start {
         app.session.project.trim_clip_end(id, end);
+    }
+    if open_piano {
+        super::piano::open(app, id);
     }
 }
 

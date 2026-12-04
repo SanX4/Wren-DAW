@@ -145,6 +145,14 @@ fn render_command(args: &[String]) -> Result<()> {
             Err(e) => eprintln!("warning: {}: {e}", media.path.display()),
         }
     }
+    for key in ld_engine::render::stretching(&project, &library, 0.0, f64::MAX) {
+        let Some(source) = library.get(&key.path) else { continue };
+        match source.stretched(key.speed(), key.pitch(), &|| true) {
+            Ok(Some(made)) => library.insert_stretched(key, made),
+            Ok(None) => {}
+            Err(e) => eprintln!("warning: could not stretch {}: {e}", key.path.display()),
+        }
+    }
     let options = RenderOptions {
         start: 0.0,
         end: project.content_end(),

@@ -1,7 +1,8 @@
 //! Audio ready to be played at the engine's sample rate: short files in
 //! memory, long ones as working copies on disk.
 
-use ld_media::{AudioData, MediaError, Peaks, Samples, open, resample};
+use ld_core::Clip;
+use ld_media::{AudioData, MediaError, Peaks, Samples, open, resample, stretch};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +46,16 @@ impl LoadedMedia {
         Self::load_with_limit(path, engine_rate, mix_down, MEMORY_SECONDS * engine_rate as usize)
     }
 
+    /// A copy played `speed` times as fast and moved by `pitch` semitones,
+    /// or `None` if `keep_going` stopped it. Slow: call it off the UI thread.
+    pub fn stretched(&self, speed: f64, pitch: f64, keep_going: &dyn Fn() -> bool) -> Result<Option<Self>, MediaError> {
+        let memory_frames = MEMORY_SECONDS * self.audio.sample_rate() as usize;
+        let Some((audio, peaks)) = stretch(&self.audio, speed, pitch, memory_frames, keep_going)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self { audio, peaks, ..*self }))
+    }
+
     /// [`load`](Self::load), keeping at most `memory_frames` frames in memory.
     /// A longer file is played from disk.
     pub fn load_with_limit(path: &Path, engine_rate: u32, mix_down: bool, memory_frames: usize) -> Result<Self, MediaError> {
@@ -67,11 +78,39 @@ impl LoadedMedia {
 pub struct MediaLibrary {
     sample_rate: u32,
     items: HashMap<PathBuf, Arc<LoadedMedia>>,
+    /// Stretched and pitch-shifted copies, made from `items`.
+    stretched: HashMap<StretchKey, Arc<LoadedMedia>>,
+}
+
+/// One stretched copy of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StretchKey {
+    pub path: PathBuf,
+    speed: u64,
+    pitch: u64,
+}
+
+impl StretchKey {
+    pub fn new(path: &Path, speed: f64, pitch: f64) -> Self {
+        Self { path: path.to_path_buf(), speed: speed.to_bits(), pitch: pitch.to_bits() }
+    }
+
+    pub fn of(path: &Path, clip: &Clip) -> Self {
+        Self::new(path, clip.speed, clip.pitch)
+    }
+
+    pub fn speed(&self) -> f64 {
+        f64::from_bits(self.speed)
+    }
+
+    pub fn pitch(&self) -> f64 {
+        f64::from_bits(self.pitch)
+    }
 }
 
 impl MediaLibrary {
     pub fn new(sample_rate: u32) -> Self {
-        Self { sample_rate, items: HashMap::new() }
+        Self { sample_rate, items: HashMap::new(), stretched: HashMap::new() }
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -82,10 +121,36 @@ impl MediaLibrary {
         self.items.get(path)
     }
 
+    /// What `clip`, which plays `path`, plays: the file itself, or its
+    /// stretched copy once that is made.
+    pub fn for_clip(&self, path: &Path, clip: &Clip) -> Option<&Arc<LoadedMedia>> {
+        if clip.is_stretched() { self.stretched.get(&StretchKey::of(path, clip)) } else { self.get(path) }
+    }
+
+    pub fn stretched_count(&self) -> usize {
+        self.stretched.len()
+    }
+
+    pub fn has_stretched(&self, key: &StretchKey) -> bool {
+        self.stretched.contains_key(key)
+    }
+
     /// Lets go of every file `keep` refuses, which frees its memory or deletes
     /// its working copy once nothing is playing it.
     pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
         self.items.retain(|path, _| keep(path));
+        self.stretched.retain(|key, _| keep(&key.path));
+    }
+
+    /// Lets go of every stretched copy `keep` refuses.
+    pub fn retain_stretched(&mut self, keep: impl Fn(&StretchKey) -> bool) {
+        self.stretched.retain(|key, _| keep(key));
+    }
+
+    /// `media` must have been prepared for this library's sample rate.
+    pub fn insert_stretched(&mut self, key: StretchKey, media: LoadedMedia) {
+        debug_assert_eq!(media.audio.sample_rate(), self.sample_rate);
+        self.stretched.insert(key, Arc::new(media));
     }
 
     /// `media` must have been prepared for this library's sample rate.

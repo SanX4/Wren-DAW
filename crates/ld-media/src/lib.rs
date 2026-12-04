@@ -5,24 +5,30 @@ mod decode;
 mod disk;
 mod downmix;
 mod export;
+mod midi_file;
 mod open;
 mod peaks;
 mod resample;
+mod stretch;
 mod wav;
 #[cfg(windows)]
 mod windows_encoder;
 
 pub use decode::{Decoded, decode_channels, decode_file};
 pub use disk::{DiskAudio, DiskWriter};
+pub use midi_file::{FileNote, FilePart, MidiFile, parse_midi, read_midi_file};
 pub use open::{Opened, Samples, open};
 pub use peaks::{Extent, Peaks};
 pub use resample::resample;
+pub use stretch::stretch;
 pub use export::{ExportFormat, FLAC_MAX_RATE, FileType, MP3_BIT_RATES, MP3_RATES, write_audio};
 pub use wav::{WavFormat, write_wav};
 
 use std::fmt;
 
 /// File extensions offered in import dialogs and accepted by drag and drop.
+/// Standard MIDI files, which become MIDI items.
+pub const MIDI_EXTENSIONS: &[&str] = &["mid", "midi", "smf"];
 pub const IMPORT_EXTENSIONS: &[&str] = &["wav", "wave", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "mp4", "aac"];
 
 /// Decoded audio in memory: one `Vec` per channel, at most two channels.

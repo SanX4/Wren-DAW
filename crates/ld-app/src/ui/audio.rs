@@ -2,7 +2,9 @@
 
 use ld_core::{Project, TrackId};
 use ld_engine::device::{AudioIo, OutputChoice};
-use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary};
+use ld_engine::midi_in::{MidiInputPort, open_midi_input};
+use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary, RecordedMidi, StretchKey};
+use std::collections::HashSet;
 use ld_vst::PluginHost;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -88,6 +90,10 @@ pub struct Audio {
     /// Armed tracks for which opening the input failed, so it is not retried
     /// every frame.
     input_failed_for: Option<Vec<TrackId>>,
+    /// The open MIDI keyboard, whose notes go to the engine.
+    midi: Option<MidiInputPort>,
+    /// A MIDI input that could not be opened, so it is not retried every frame.
+    midi_failed_for: Option<String>,
     /// A new device starts with a new one.
     watchdog: Watchdog,
 }
@@ -108,6 +114,8 @@ impl Audio {
             sent: None,
             error,
             input_failed_for: None,
+            midi: None,
+            midi_failed_for: None,
             watchdog: Watchdog::default(),
         }
     }
@@ -123,6 +131,8 @@ impl Audio {
             sent: None,
             error: None,
             input_failed_for: None,
+            midi: None,
+            midi_failed_for: None,
             watchdog: Watchdog::default(),
         }
     }
@@ -145,8 +155,24 @@ impl Audio {
     }
 
     pub fn insert(&mut self, path: PathBuf, media: LoadedMedia) {
+        // Stretched copies of what it replaces are out of date.
+        self.library.retain_stretched(|key| key.path != path);
         self.library.insert(path, media);
         self.revision += 1;
+    }
+
+    pub fn insert_stretched(&mut self, key: StretchKey, media: LoadedMedia) {
+        self.library.insert_stretched(key, media);
+        self.revision += 1;
+    }
+
+    /// Drops the stretched copies no clip plays any more.
+    pub fn keep_stretched(&mut self, keys: &HashSet<StretchKey>) {
+        let before = self.library.stretched_count();
+        self.library.retain_stretched(|key| keys.contains(key));
+        if self.library.stretched_count() != before {
+            self.revision += 1;
+        }
     }
 
     /// Drops the audio of files `project` does not have. For when it replaces
@@ -174,7 +200,9 @@ impl Audio {
     /// error the first time opening fails.
     pub fn sync_input(&mut self, project: &Project, device: Option<&str>) -> Option<String> {
         let (Some(io), Some(controller)) = (&mut self.io, &mut self.controller) else { return None };
-        let armed: Vec<TrackId> = project.tracks.iter().filter(|t| t.armed).map(|t| t.id).collect();
+        // Instrument tracks record notes, not audio.
+        let armed: Vec<TrackId> =
+            project.tracks.iter().filter(|t| t.armed && !t.has_instrument()).map(|t| t.id).collect();
         if armed.is_empty() {
             io.close_input(controller);
             self.input_failed_for = None;
@@ -189,6 +217,53 @@ impl Audio {
                 self.input_failed_for = Some(armed);
                 Some(format!("Could not open the audio input: {e}"))
             }
+        }
+    }
+}
+
+impl Audio {
+    /// Opens the MIDI input called `wanted`, closing any other, and hands its
+    /// notes to the engine. Returns an error the first time opening fails.
+    pub fn sync_midi(&mut self, wanted: Option<&str>) -> Option<String> {
+        let controller = self.controller.as_mut()?;
+        if self.midi.as_ref().map(|m| m.name.as_str()) == wanted {
+            return None;
+        }
+        if self.midi.take().is_some() {
+            controller.set_midi(None);
+        }
+        let Some(name) = wanted else {
+            self.midi_failed_for = None;
+            return None;
+        };
+        if self.midi_failed_for.as_deref() == Some(name) {
+            return None;
+        }
+        match open_midi_input(name) {
+            Ok((port, feed)) => {
+                // Tried again next frame if the engine is too busy to take it.
+                if controller.set_midi(Some(feed)) {
+                    self.midi = Some(port);
+                    self.midi_failed_for = None;
+                }
+                None
+            }
+            Err(e) => {
+                self.midi_failed_for = Some(name.to_string());
+                Some(format!("Could not open the MIDI input {name}: {e}"))
+            }
+        }
+    }
+
+    /// The MIDI input in use.
+    pub fn midi_input(&self) -> Option<&str> {
+        self.midi.as_ref().map(|m| m.name.as_str())
+    }
+
+    /// Moves the notes recorded from the MIDI input into `into`.
+    pub fn take_recorded_midi(&mut self, into: &mut Vec<RecordedMidi>) {
+        if let Some(midi) = &mut self.midi {
+            midi.take_recorded(into);
         }
     }
 }

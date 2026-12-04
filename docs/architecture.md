@@ -123,6 +123,109 @@ connection and is what loop checks and the engine's order are built on.
   file rather than mixing every track into the master and dropping the routing
   when it saves.
 
+## Takes and comping
+
+`ld-core/src/takes.rs`. Each track keeps its takes in `Track::takes`, one
+`TakeLane` of clips per take. Take clips are never played: `Track::clips` is the
+comp, and the engine, export and the item gestures only ever see that.
+
+- **Recording.** `loop_passes` cuts a recording made round a loop into one pass
+  per time round (the file itself stays whole). `Project::record_takes` makes an
+  ordinary clip of a single pass over empty time; otherwise each pass goes into
+  the first lane free at that time, and audio already on the track that no take
+  holds yet is copied into a lane first. Then the pass to play is comped in.
+- **Comping.** `Project::comp` copies the stretch of a take into the comp, cuts
+  what was there, and overlaps the neighbours by `COMP_CROSSFADE` (10 ms) with
+  matching fades, kept inside the take's audio.
+- **What plays.** `Track::heard_parts` finds the stretches of a lane that the
+  comp plays: comp clips with the same source at the same alignment.
+- **Engine.** Looping now carries on while recording, so a loop recording is one
+  continuous file. `RecordingResult::played_from` says whether the loop was
+  reached.
+- **File format.** Takes need format 4, so an earlier build refuses the file
+  rather than dropping the takes when it saves.
+
+## Folder tracks
+
+`ld-core/src/folders.rs`. A folder is a track with `folder` set; the tracks in
+it are the ones whose `output` is that track, so a folder is a bus and the
+engine needs nothing new. `Project::arrange_folders` keeps the list in folder
+order (each folder followed by its tracks, otherwise as they were) after every
+edit that can change a track's folder: `set_track_output`, `place_track`,
+`set_folder`, inserting and removing tracks, and loading. `collapsed` is saved
+but is not an undo step. The view gives tracks in a closed folder no room
+(`Row::hidden`) and indents tracks by `Row::depth`. Older builds ignore the two
+fields and play the project the same.
+
+## Time-stretching
+
+A clip's `speed` and `pitch` (`ld-core/src/model.rs`) say how its file plays.
+`offset` stays in the file's own time; `Clip::source_time` maps a timeline
+position into the file, and trimming, splitting and slipping go through it.
+The engine never stretches while playing. `ld_media::stretch` makes a whole
+stretched copy of the file ahead of time with the Signalsmith Stretch library,
+in memory or, when long, as a working copy on disk. The `MediaLibrary` keeps
+copies by `StretchKey` (file, speed, pitch), and the graph plays a stretched
+clip from its copy, with `source_delta` divided by the speed. A clip whose copy
+is not made yet is silent, and export refuses with `RenderError::Stretching`.
+In the editor, `stretcher.rs` makes copies on two worker threads for every key
+the project uses, and stops work on keys it no longer uses. The library lets go
+of copies no clip plays. Projects with stretched clips are format 4.
+
+## MIDI
+
+A MIDI item is a clip whose source is `ClipSource::Midi`; its notes are in
+`Clip::notes` (`ld-core/src/midi.rs`), timed in the item's own time like
+`offset`, so trimming, splitting and slipping need nothing new. Only notes that
+start inside the item are heard, cut at its end (`Clip::heard_notes`). The
+instrument is the first effect on the track, marked `FxSlot::instrument`;
+`move_fx` keeps it first and loading drops the mark anywhere else. `Effect` has
+`note` and `notes_off`, which the built-in synth (`ld-dsp/src/synth.rs`) and
+`ld-vst`'s plugin wrapper (to the host's note input) implement; other effects
+ignore them.
+
+The graph compiles each track's heard notes to sample-exact `NoteEvent`s. The
+processor sends those in each block to the track's first effect, with their
+offsets in the block. It releases sounding notes on seek, loop wrap, stop, a
+graph swap while playing, and at the end of the song. A keyboard
+(`ld-engine/src/midi_in.rs`, through midir) feeds `MidiFeed`: its notes go to
+armed tracks with an instrument at the start of the next block, and while
+capturing each is written back with the song position it was heard at. The
+editor pairs those into notes when recording stops (`pair_notes`). Projects
+with MIDI items are format 4.
+
+The piano roll is `ld-app/src/ui/piano.rs`. While it has been clicked in, it
+takes Delete, select all, copy, cut, paste and Escape before the timeline does.
+
+## Automation
+
+`ld-core/src/automation.rs`. A track's `automation` (and the master's) is a list
+of `Envelope`s, one per setting (`AutoTarget`: volume, pan, a send, or a
+built-in effect's setting by its id). An envelope always has a point; values
+are heights in the lane from 0 to 1, joined by straight lines.
+
+- **Meaning of a height.** Volume and send levels follow the fader's travel
+  (`db_to_fader`) and are *added* to the fader, so the fader moves the whole
+  line; the bottom is silence. Pan (top is left) is added to the pan knob.
+  Effect settings use `ParamSpec::normalize`, the slider's own scale, and
+  replace the setting.
+- **Engine.** `graph.rs` turns envelopes into `Curve`s in samples and an
+  `Automation` per strip. Each block, `processor::automate` sets the fader, pan
+  and send targets (which glide like any fader move) and gives automated
+  effects their values. Blocks are at most 64 samples while anything is
+  automated. Each value is read `lag` samples behind the playhead, the plugin
+  delay before that point, so it changes with the sound it belongs to. An
+  automated effect gets its first settings from the automation on the audio
+  thread, and an export starts every level where its line is.
+- **UI.** `ui/automation.rs` draws the lanes under a track's take lanes, and the
+  master's below the last track. A lane shows the sum with the fader or knob
+  and turns a height the user picks back into the envelope's value. Which lanes
+  are open is view state (`View::auto_shown`, `auto_hidden`): an envelope's lane
+  shows unless hidden.
+- **Edits.** Removing a send, effect or track removes the automation that named
+  it. Automation does not move with items.
+- **File format.** Automation needs format 4, like takes.
+
 ## The practice click
 
 The Practice screen's metronome (`ld-engine/src/practice.rs`) is separate from
@@ -245,8 +348,44 @@ scanning, which picks the host crate by the file's extension.
   export gives a CLAP plugin the two-second minimum tail.
 - **Scanning** loads each plugin file, VST3 or CLAP, in a copy of the program
   (`--scan-vst3`, a name kept from before CLAP), so a crash or hang costs only
-  that copy. The list is kept in `vst3-plugins.json`, also a name from before. Instances in use are
-  not isolated like this.
+  that copy. The list is kept in `vst3-plugins.json`, also a name from before.
+
+### Plugins in helper processes
+
+The editor calls `PluginHost::set_helper` with its own program, and from then on
+`PluginHost::load` starts every instance, live or for an export, with
+`remote::start` instead of in this process. Kinds listed with
+`PluginHost::set_inside` (the effect window's **Run inside Wren**, kept in the
+settings as `plugins_inside`) still load here. `wren-cli` and the tests that do
+not ask for a helper load everything here.
+
+- **One process per instance**, the program run with `--plugin-host <pipe>`.
+  `ld_vst::run_child_if_asked` at the top of `main` turns it into the helper
+  (`remote/child.rs`). The parent gets back a `RemotePlugin`, which is a
+  `soundcraft_dsp::Plugin` like any other, so the engine, export, undo and delay
+  compensation do not know the difference.
+- **Audio** crosses in a shared memory block (`remote/shared.rs`): the parent
+  writes the input, the setting changes, notes and transport, raises `sequence`
+  and sets the "go" event; the helper's audio thread processes, sets `done` and
+  the "done" event. The parent waits for "done" or the helper's process ending,
+  for twice the block's length (at least 20 ms) while playing and a minute in an
+  export. A block that comes back late is silence, and the next block waits
+  until the helper has caught up. A helper still on one block after two seconds
+  is taken as frozen.
+- **Requests** (settings, windows, value text) are length-prefixed messages
+  (`remote/wire.rs`) on the helper's standard input, and the answers come back on
+  a pipe it inherits, not standard output, which plugins print to. The helper's
+  main thread owns the plugin and takes requests through a hidden window, so
+  they are still answered while a plugin runs a dialog of its own. A timer on
+  that window looks after the plugin's window and sends its edits back.
+- **A crash or freeze** is noticed by `PluginHost::poll`, which reports it once
+  through `take_stopped`, ends a frozen helper, and gives `PluginStatus::Stopped`
+  from then on. The slot keeps the settings last read. `PluginHost::restart`
+  drops the instance, and the engine's next update loads a new one with them.
+- **Windows.** The helper makes the plugin's window, so it belongs to the helper
+  and has no owner in Wren. The parent allows the helper to bring it forward.
+- **A helper whose parent is gone** ends itself: its audio thread waits on the
+  parent's process as well as on "go".
 
 A real plugin may need Windows messages handled before its settings show a
 change (the one tried did not without them, in a helper program). Keep that in
@@ -264,33 +403,12 @@ engine, the menus and the sliders all work from that table.
 Add it in `ld-media/src/decode.rs` and to `IMPORT_EXTENSIONS`. Nothing outside
 that crate depends on the format.
 
-### MIDI
-
-`ClipSource` is where item types are declared. Add a `Midi` variant. The compiler
-then stops at the places that assume audio: `ClipSource::media` in `ld-core` and
-clip compilation in `ld-engine/src/graph.rs`. You will also need:
-
-- a `FORMAT_VERSION` bump, so older builds report a clear message;
-- a note-event path through the graph, with sample-accurate timing;
-- an instrument at the start of a track's chain, which means `Effect` (or a
-  sibling trait) must accept events. For VST3 instruments the borrowed host
-  already has note input, and `ld-vst` has to stop leaving instruments out;
-- a piano roll in the UI.
-
-Tracks have no audio or MIDI type, so one track can hold both.
-
 ### Another plugin format
 
 CLAP was added this way: a host crate that gives plugins as
 `soundcraft_dsp::Plugin`, a branch in `PluginHost::load`, and scanning by file
 extension in `ld-vst/src/scan.rs`. The model, engine, export, undo and delay
 compensation needed no change.
-
-### Running plugins in a separate process
-
-This is what would stop a crashing plugin from taking the editor down. Audio
-would cross processes through shared memory within one callback, and each
-plugin window would have to belong to the other process.
 
 ### Folder tracks
 

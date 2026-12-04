@@ -228,3 +228,270 @@ fn problems_are_reported_instead_of_rendering_silence() {
     let cancelled = render(&f.project, &f.library, options(0.0, 1.0), |_| false).map(|_| ());
     assert_eq!(cancelled, Err(RenderError::Cancelled));
 }
+
+mod automation {
+    use super::*;
+    use ld_core::{AutoTarget, db_to_fader, fader_to_db};
+    use ld_dsp::util::db_to_gain;
+
+    fn near(got: f32, want: f32, what: &str) {
+        assert!((got - want).abs() < 1.0e-4, "{what}: {got} != {want}");
+    }
+
+    #[test]
+    fn volume_follows_its_line_and_the_fader_moves_the_whole_line() {
+        let mut f = Fixture::new();
+        let (track, _) = f.track_with(vec![0.5; 96_000], 0.0);
+        let (top, bottom) = (db_to_fader(0.0), db_to_fader(-6.020_6));
+        f.project.add_auto_point(Some(track), &AutoTarget::Volume, 0.5, top);
+        f.project.add_auto_point(Some(track), &AutoTarget::Volume, 1.5, bottom);
+        let (l, r) = f.render_to(2.0);
+        near(l[100], 0.5, "before the first point its value holds");
+        // Moving settings glide, so they trail the line by a few milliseconds.
+        let halfway = 0.5 * db_to_gain(fader_to_db((top + bottom) / 2.0));
+        assert!((l[48_000] - halfway).abs() < 2.0e-3, "halfway: {} != {halfway}", l[48_000]);
+        near(l[90_000], 0.25, "after the last point");
+        assert_eq!(l, r);
+
+        f.project.track_mut(track).unwrap().volume_db = -6.020_6;
+        let (l, _) = f.render_to(2.0);
+        near(l[100], 0.25, "the fader turns the start down");
+        near(l[90_000], 0.125, "and the end");
+    }
+
+    #[test]
+    fn the_bottom_of_a_volume_lane_is_silence() {
+        let mut f = Fixture::new();
+        let (track, _) = f.track_with(vec![0.5; 48_000], 0.0);
+        f.project.track_mut(track).unwrap().volume_db = 12.0;
+        f.project.add_auto_point(Some(track), &AutoTarget::Volume, 0.0, 0.0);
+        let (l, _) = f.render_to(1.0);
+        assert!(l.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn pan_send_and_master_volume_follow_their_lines() {
+        let mut f = Fixture::new();
+        let (a, _) = f.track_with(vec![0.5; 48_000], 0.0);
+        let bus = f.project.add_track("bus");
+        f.project.add_auto_point(Some(a), &AutoTarget::Pan, 0.0, 1.0);
+        let (l, r) = f.render_to(1.0);
+        near(l[24_000], 0.5, "the top of the pan lane is left");
+        near(r[24_000], 0.0, "and right is silent");
+
+        f.project.clear_envelope(Some(a), &AutoTarget::Pan);
+        f.project.add_send(a, bus);
+        let send = AutoTarget::Send { target: bus };
+        f.project.add_auto_point(Some(a), &send, 0.0, db_to_fader(-6.020_6));
+        let (l, _) = f.render_to(1.0);
+        near(l[24_000], 0.75, "the track and half of it through the send");
+        f.project.send_mut(a, bus).unwrap().volume_db = -6.020_6;
+        let (l, _) = f.render_to(1.0);
+        near(l[24_000], 0.625, "the send's level moves its line");
+
+        f.project.add_auto_point(None, &AutoTarget::Volume, 0.0, db_to_fader(-6.020_6));
+        let (l, _) = f.render_to(1.0);
+        near(l[24_000], 0.3125, "the master turns everything down");
+    }
+
+    #[test]
+    fn an_automated_effect_has_its_value_from_the_first_sample() {
+        let mut f = Fixture::new();
+        let (track, _) = f.track_with(vec![0.4; 96_000], 0.0);
+        let fx = f.project.add_fx(Some(track), "gain", params(&[("gain_db", -30.0)])).unwrap();
+        let spec = ld_dsp::find("gain").unwrap().params[0];
+        let gain = AutoTarget::Param { fx, param: "gain_db".into() };
+        f.project.add_auto_point(Some(track), &gain, 0.0, spec.normalize(12.041_2));
+        f.project.add_auto_point(Some(track), &gain, 1.0, spec.normalize(12.041_2));
+        f.project.add_auto_point(Some(track), &gain, 1.0, spec.normalize(0.0));
+        let (l, _) = f.render_to(2.0);
+        near(l[0], 1.6, "the automation's value, not the knob's, from the start");
+        near(l[47_000], 1.6, "until the jump");
+        near(l[60_000], 0.4, "after it");
+
+        f.project.add_fx(None, "gain", params(&[("gain_db", 0.0)]));
+        let master_fx = f.project.master.fx[0].id;
+        let master_gain = AutoTarget::Param { fx: master_fx, param: "gain_db".into() };
+        f.project.add_auto_point(None, &master_gain, 0.0, spec.normalize(-6.020_6));
+        let (l, _) = f.render_to(2.0);
+        near(l[0], 0.8, "the master's effects follow automation too");
+    }
+}
+
+mod stretching {
+    use super::*;
+
+    fn sine(hz: f64, seconds: f64) -> Vec<f32> {
+        let frames = (seconds * f64::from(SR)) as usize;
+        (0..frames).map(|i| (0.5 * (std::f64::consts::TAU * hz * i as f64 / f64::from(SR)).sin()) as f32).collect()
+    }
+
+    /// Upward zero crossings per second.
+    fn pitch(samples: &[f32]) -> f64 {
+        let ups = samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        ups as f64 / (samples.len() as f64 / f64::from(SR))
+    }
+
+    fn loud(samples: &[f32]) -> bool {
+        samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32 > 0.05
+    }
+
+    fn quiet(samples: &[f32]) -> bool {
+        samples.iter().all(|s| s.abs() < 1e-3)
+    }
+
+    const S: usize = SR as usize;
+
+    #[test]
+    fn a_slowed_clip_fills_its_new_length_at_the_same_pitch() {
+        let mut f = Fixture::new();
+        let (_, clip) = f.track_with(sine(440.0, 1.0), 1.0);
+        assert!(f.project.stretch_clip_end(clip, 3.0), "half speed");
+        f.make_stretched();
+        let (left, _) = f.render_to(4.0);
+        assert!(quiet(&left[..S - 100]), "nothing before the clip");
+        assert!(loud(&left[S + S / 10..3 * S - S / 10]), "sound all the way to the new end");
+        assert!(quiet(&left[3 * S + 100..]), "nothing after it");
+        assert!((pitch(&left[S + S / 4..3 * S - S / 4]) - 440.0).abs() < 5.0);
+    }
+
+    #[test]
+    fn a_pitch_shift_keeps_the_length() {
+        let mut f = Fixture::new();
+        let (_, clip) = f.track_with(sine(440.0, 1.0), 0.0);
+        f.project.set_clip_pitch(clip, 12.0);
+        f.make_stretched();
+        let (left, _) = f.render_to(1.5);
+        assert!((pitch(&left[S / 4..3 * S / 4]) - 880.0).abs() < 10.0);
+        assert!(quiet(&left[S + 100..]));
+    }
+
+    #[test]
+    fn splitting_and_trimming_a_stretched_clip_never_changes_the_sound() {
+        let mut f = Fixture::new();
+        let (_, clip) = f.track_with(noise(96_000, 9), 0.25);
+        f.project.set_clip_speed(clip, 0.8);
+        f.make_stretched();
+        let reference = f.render_to(3.0);
+        let mut current = clip;
+        for i in 1..40 {
+            current = f.project.split_clip(current, 0.25 + f64::from(i) * 0.061_234_5).unwrap();
+        }
+        assert!(f.render_to(3.0) == reference, "the pieces no longer null against the whole");
+
+        f.project.trim_clip_start(clip, 0.2);
+        f.project.trim_clip_end(current, 10.0);
+        assert!(f.render_to(3.0) == reference, "the edges came back to the same place");
+    }
+
+    #[test]
+    fn an_export_waits_for_the_stretched_copy() {
+        let mut f = Fixture::new();
+        let (_, clip) = f.track_with(sine(440.0, 1.0), 0.0);
+        f.project.set_clip_speed(clip, 1.5);
+        assert!(!f.has_stretched(clip));
+        let options = RenderOptions { start: 0.0, end: 1.0, include_tail: false, sample_rate: SR };
+        let result = render(&f.project, &f.library, options, |_| true).map(|_| ());
+        assert_eq!(result, Err(RenderError::Stretching), "it would leave the clip out");
+        f.make_stretched();
+        assert!(f.has_stretched(clip));
+        assert!(render(&f.project, &f.library, options, |_| true).is_ok());
+    }
+
+    #[test]
+    fn a_long_file_played_from_disk_can_be_stretched() {
+        let mut f = Fixture::new();
+        let (_, clip) = f.long_track_with(sine(220.0, 1.0), 0.0);
+        f.project.set_clip_speed(clip, 0.5);
+        f.make_stretched();
+        let (left, _) = f.render_to(2.5);
+        assert!(loud(&left[S / 10..2 * S - S / 10]));
+        assert!((pitch(&left[S / 2..3 * S / 2]) - 220.0).abs() < 4.0);
+        assert!(quiet(&left[2 * S + 100..]));
+    }
+}
+
+mod midi {
+    use super::*;
+    use ld_core::{Note, TrackId};
+
+    const S: usize = SR as usize;
+
+    /// A track with the built-in synth: a sine with a quick start and end.
+    fn synth_track(f: &mut Fixture) -> TrackId {
+        let track = f.project.add_track("keys");
+        let synth = f.project.set_instrument(track, "synth", None).unwrap();
+        let params = params(&[("wave", 3.0), ("attack_ms", 1.0), ("release_ms", 1.0), ("cutoff", 20_000.0)]);
+        f.project.fx_slot_mut(synth).unwrap().params = params;
+        track
+    }
+
+    fn note(pitch: u8, start: f64, length: f64) -> Note {
+        Note { pitch, velocity: 100, start, length }
+    }
+
+    fn silent(samples: &[f32]) -> bool {
+        samples.iter().all(|s| s.abs() < 1e-4)
+    }
+
+    fn pitch(samples: &[f32]) -> f64 {
+        let ups = samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        ups as f64 / (samples.len() as f64 / f64::from(SR))
+    }
+
+    #[test]
+    fn a_note_starts_on_its_exact_sample_and_ends_with_its_length() {
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        f.project.add_midi_clip_with(track, 0.5, 2.0, "m".into(), vec![note(69, 0.25, 0.5)]).unwrap();
+        let (left, right) = f.render_to(2.0);
+        let start = 3 * S / 4;
+        assert!(left[..start].iter().all(|&s| s == 0.0), "nothing before the note");
+        assert!(left[start + 1..start + 100].iter().any(|&s| s != 0.0), "sound from its first samples");
+        assert!((pitch(&left[start + S / 10..start + S / 2 - S / 10]) - 440.0).abs() < 4.0);
+        assert!(silent(&left[5 * S / 4 + S / 50..]), "gone after its end and the release");
+        assert_eq!(left, right);
+    }
+
+    #[test]
+    fn notes_outside_the_item_are_not_heard_and_the_item_end_cuts_them() {
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        let notes = vec![note(60, 0.0, 0.5), note(64, 0.75, 2.0), note(67, 1.5, 0.2)];
+        let clip = f.project.add_midi_clip_with(track, 0.0, 1.0, "m".into(), notes).unwrap();
+        f.project.trim_clip_start(clip, 0.25);
+        let (left, _) = f.render_to(2.0);
+        assert!(silent(&left[..3 * S / 4]), "the first note began before the trimmed start");
+        assert!(!silent(&left[3 * S / 4 + 10..S - 10]));
+        assert!(silent(&left[S + S / 50..]), "the long note stops at the item's end, and the last is past it");
+    }
+
+    #[test]
+    fn an_instrument_needs_notes_and_notes_need_an_instrument() {
+        let mut f = Fixture::new();
+        let track = f.project.add_track("no instrument");
+        f.project.add_midi_clip_with(track, 0.0, 1.0, "m".into(), vec![note(60, 0.0, 1.0)]).unwrap();
+        synth_track(&mut f);
+        let (left, _) = f.render_to(1.0);
+        assert!(left.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn effects_after_the_instrument_shape_its_sound_and_the_tail_rings_out() {
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        f.project.add_midi_clip_with(track, 0.0, 0.5, "m".into(), vec![note(57, 0.0, 0.5)]).unwrap();
+        let (dry, _) = f.render_to(1.0);
+        let gain = f.project.add_fx(Some(track), "gain", params(&[("gain_db", -20.0)])).unwrap();
+        let (quiet, _) = f.render_to(1.0);
+        let peak = |s: &[f32]| s.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+        assert!((peak(&quiet) / peak(&dry) - 0.1).abs() < 0.01, "the gain comes after the synth");
+
+        f.project.remove_fx(Some(track), gain);
+        let slot = f.project.tracks[0].fx[0].id;
+        f.project.fx_slot_mut(slot).unwrap().params.insert("release_ms".into(), 400.0);
+        let options = RenderOptions { start: 0.0, end: 0.5, include_tail: true, sample_rate: SR };
+        let rendered = render(&f.project, &f.library, options, |_| true).unwrap();
+        assert!(rendered.audio.frames() > S * 6 / 10, "the release is part of the tail");
+    }
+}

@@ -57,7 +57,9 @@ impl From<serde_json::Error> for PersistError {
 pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
     let mut stored = project.clone();
     // The oldest format that holds everything, so older builds open what they can.
-    stored.format_version = if project.has_routing() {
+    stored.format_version = if project.has_takes() || project.has_automation() || project.has_stretched_clips() || project.has_midi() {
+        4
+    } else if project.has_routing() {
         3
     } else if project.fx_slots().any(|f| f.state.is_some()) {
         2
@@ -203,19 +205,31 @@ pub(crate) fn sanitize(project: &mut Project) {
         highest = highest.max(track.id.0);
         track.volume_db = volume(track.volume_db);
         track.pan = finite_or_f32(track.pan, 0.0).clamp(-1.0, 1.0);
-        track.clips.retain(|c| {
-            clip_ids.insert(c.id) && c.source.media().is_none_or(|m| media_ids.contains(&m))
-        });
-        for clip in &mut track.clips {
-            highest = highest.max(clip.id.0);
-            clip.start = time(clip.start);
-            clip.offset = time(clip.offset);
-            clip.length = time(clip.length).max(MIN_CLIP_LENGTH);
-            clip.gain_db = volume(clip.gain_db);
-            clip.fade_in = time(clip.fade_in);
-            clip.fade_out = time(clip.fade_out);
-            clamp_fades(clip);
+        let lists = std::iter::once(&mut track.clips).chain(track.takes.iter_mut().map(|l| &mut l.clips));
+        for clips in lists {
+            clips.retain(|c| clip_ids.insert(c.id) && c.source.media().is_none_or(|m| media_ids.contains(&m)));
+            for clip in clips.iter_mut() {
+                highest = highest.max(clip.id.0);
+                clip.start = time(clip.start);
+                clip.offset = time(clip.offset);
+                clip.speed = if clip.speed.is_finite() { clip.speed.clamp(MIN_CLIP_SPEED, MAX_CLIP_SPEED) } else { 1.0 };
+                clip.pitch = if clip.pitch.is_finite() { clip.pitch.clamp(-MAX_CLIP_PITCH, MAX_CLIP_PITCH) } else { 0.0 };
+                if clip.is_midi() {
+                    (clip.speed, clip.pitch) = (1.0, 0.0);
+                    let mut notes: Vec<crate::Note> = clip.notes.drain(..).filter_map(crate::Note::sanitized).collect();
+                    crate::midi::sort_notes(&mut notes);
+                    clip.notes = notes;
+                } else {
+                    clip.notes.clear();
+                }
+                clip.length = time(clip.length).max(MIN_CLIP_LENGTH);
+                clip.gain_db = volume(clip.gain_db);
+                clip.fade_in = time(clip.fade_in);
+                clip.fade_out = time(clip.fade_out);
+                clamp_fades(clip);
+            }
         }
+        track.takes.retain(|l| !l.clips.is_empty());
     }
 
     project.master.volume_db = volume(project.master.volume_db);
@@ -226,10 +240,15 @@ pub(crate) fn sanitize(project: &mut Project) {
         .chain(std::iter::once(&mut project.master.fx));
     for chain in chains {
         chain.retain(|f| fx_ids.insert(f.id));
-        for slot in chain.iter_mut() {
+        for (index, slot) in chain.iter_mut().enumerate() {
             highest = highest.max(slot.id.0);
             slot.params.retain(|_, v| v.is_finite());
+            // Only a track's first effect can be its instrument.
+            slot.instrument &= index == 0;
         }
+    }
+    for slot in &mut project.master.fx {
+        slot.instrument = false;
     }
 
     // Routing is put back one connection at a time, which drops connections
@@ -256,6 +275,28 @@ pub(crate) fn sanitize(project: &mut Project) {
     for (fx, source) in keys {
         project.set_fx_sidechain(fx, Some(source));
     }
+
+    // Automation is checked once the sends and effects it names are known.
+    let owners: Vec<Option<TrackId>> = std::iter::once(None).chain(project.tracks.iter().map(|t| Some(t.id))).collect();
+    for owner in owners {
+        let Some(automation) = project.automation_mut(owner) else { continue };
+        let mut seen = HashSet::new();
+        automation.retain(|e| seen.insert(e.target.clone()));
+        for envelope in automation.iter_mut() {
+            envelope.points.retain(|p| p.time.is_finite() && p.value.is_finite());
+            for point in &mut envelope.points {
+                point.time = time(point.time);
+                point.value = point.value.clamp(0.0, 1.0);
+            }
+            envelope.points.sort_by(|a, b| a.time.total_cmp(&b.time));
+        }
+        automation.retain(|e| !e.points.is_empty());
+    }
+    project.drop_stale_automation();
+    for track in &mut project.tracks {
+        track.collapsed &= track.folder;
+    }
+    project.arrange_folders();
 
     project.loop_region = project
         .loop_region
@@ -408,6 +449,161 @@ mod tests {
         save(&project, &file).unwrap();
         assert_eq!(version(), 3, "an older build would mix it wrongly, so it must refuse it");
         assert_eq!(load(&file).unwrap(), project);
+    }
+
+    #[test]
+    fn takes_are_saved_and_need_the_newest_format() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        let take = project.add_media(dir.0.join("audio").join("take.wav"), 2.0, 1, 44_100);
+        project.record_takes(t, take, &[crate::Pass { start: 1.5, offset: 0.0, length: 2.0 }], 0).unwrap();
+        assert_eq!(project.tracks[0].takes.len(), 2);
+        save(&project, &file).unwrap();
+        let version = serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap()["format_version"].clone();
+        assert_eq!(version, 4, "an older build would drop the takes when saving");
+        assert_eq!(load(&file).unwrap(), project);
+    }
+
+    #[test]
+    fn damaged_takes_are_repaired() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        fs::write(
+            &file,
+            r#"{
+              "format_version": 4,
+              "media": [{"id": 1, "path": "a.wav", "name": "a", "duration": 2, "channels": 1, "sample_rate": 48000}],
+              "tracks": [{
+                "id": 2,
+                "clips": [{"id": 3, "name": "a", "start": 0, "length": 1, "source": {"type": "audio", "media": 1}}],
+                "takes": [
+                  {"clips": [{"id": 3, "name": "same id", "start": 0, "length": 1, "source": {"type": "audio", "media": 1}}]},
+                  {"clips": [{"id": 4, "name": "ok", "start": -5, "length": 1, "fade_in": 9, "source": {"type": "audio", "media": 1}}]}
+                ]
+              }]
+            }"#,
+        )
+        .unwrap();
+        let p = load(&file).unwrap();
+        let takes = &p.tracks[0].takes;
+        assert_eq!(takes.len(), 1, "a lane left empty goes");
+        let clip = &takes[0].clips[0];
+        assert_eq!((clip.id, clip.start, clip.fade_in), (ClipId(4), 0.0, 1.0));
+    }
+
+    #[test]
+    fn automation_is_saved_and_needs_the_newest_format() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        project.add_auto_point(Some(t), &crate::AutoTarget::Pan, 1.25, 0.3).unwrap();
+        project.add_auto_point(None, &crate::AutoTarget::Volume, 2.0, 0.7).unwrap();
+        save(&project, &file).unwrap();
+        let version = serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap()["format_version"].clone();
+        assert_eq!(version, 4, "an older build would drop the automation when saving");
+        assert_eq!(load(&file).unwrap(), project);
+    }
+
+    #[test]
+    fn stretched_clips_are_saved_and_need_the_newest_format() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let clip = project.tracks[0].clips[0].id;
+        save(&project, &file).unwrap();
+        assert!(!fs::read_to_string(&file).unwrap().contains("speed"), "normal clips save as before");
+        project.set_clip_speed(clip, 0.8);
+        project.set_clip_pitch(clip, -2.0);
+        save(&project, &file).unwrap();
+        let version = serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap()["format_version"].clone();
+        assert_eq!(version, 4, "an older build would play the clip at the wrong speed");
+        assert_eq!(load(&file).unwrap(), project);
+
+        let text = fs::read_to_string(&file).unwrap().replace("\"speed\": 0.8", "\"speed\": 900.0");
+        fs::write(&file, text).unwrap();
+        assert_eq!(load(&file).unwrap().tracks[0].clips[0].speed, MAX_CLIP_SPEED, "a damaged speed is kept in range");
+    }
+
+    #[test]
+    fn midi_items_and_instruments_are_saved_and_repaired() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        project.set_instrument(t, "synth", None);
+        let notes = vec![crate::Note { pitch: 60, velocity: 90, start: 0.25, length: 0.5 }];
+        project.add_midi_clip_with(t, 3.0, 2.0, "Keys".into(), notes).unwrap();
+        save(&project, &file).unwrap();
+        let version = serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap()["format_version"].clone();
+        assert_eq!(version, 4, "older builds do not know MIDI items");
+        assert_eq!(load(&file).unwrap(), project);
+
+        let text = fs::read_to_string(&file).unwrap().replace("\"pitch\": 60", "\"pitch\": 250").replace("\"velocity\": 90", "\"velocity\": 0");
+        fs::write(&file, text).unwrap();
+        let loaded = load(&file).unwrap();
+        let note = loaded.tracks[0].clips.iter().find(|c| c.is_midi()).unwrap().notes[0];
+        assert_eq!((note.pitch, note.velocity), (127, 1));
+    }
+
+    #[test]
+    fn folders_are_saved_in_the_routing_format_and_put_in_order_on_load() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        let folder = project.new_folder_around(t).unwrap();
+        project.set_collapsed(folder, true);
+        save(&project, &file).unwrap();
+        let version = serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap()["format_version"].clone();
+        assert_eq!(version, 3, "older builds play a folder as the bus it is");
+        assert_eq!(load(&file).unwrap(), project);
+
+        fs::write(
+            &file,
+            r#"{"tracks": [
+                {"id": 1, "output": 3},
+                {"id": 2, "collapsed": true},
+                {"id": 3, "folder": true}
+            ]}"#,
+        )
+        .unwrap();
+        let p = load(&file).unwrap();
+        let order: Vec<u64> = p.tracks.iter().map(|t| t.id.0).collect();
+        assert_eq!(order, [2, 3, 1], "a folder's tracks come straight after it");
+        assert!(!p.tracks[0].collapsed, "only a folder collapses");
+    }
+
+    #[test]
+    fn damaged_automation_is_repaired() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        fs::write(
+            &file,
+            r#"{
+              "format_version": 4,
+              "tracks": [{
+                "id": 2,
+                "automation": [
+                  {"target": {"type": "volume"}, "points": [{"time": 3, "value": 9}, {"time": -1, "value": 0.5}]},
+                  {"target": {"type": "volume"}, "points": [{"time": 0, "value": 0}]},
+                  {"target": {"type": "send", "target": 7}, "points": [{"time": 0, "value": 0}]},
+                  {"target": {"type": "param", "fx": 8, "param": "gain"}, "points": [{"time": 0, "value": 0}]},
+                  {"target": {"type": "pan"}, "points": []}
+                ]
+              }],
+              "master": {"automation": [{"target": {"type": "pan"}, "points": [{"time": 0, "value": 0}]}]}
+            }"#,
+        )
+        .unwrap();
+        let p = load(&file).unwrap();
+        let automation = &p.tracks[0].automation;
+        assert_eq!(automation.len(), 1, "duplicates, missing sends and effects, and empty envelopes go");
+        let points: Vec<(f64, f32)> = automation[0].points.iter().map(|p| (p.time, p.value)).collect();
+        assert_eq!(points, vec![(0.0, 0.5), (3.0, 1.0)]);
+        assert!(p.master.automation.is_empty(), "the master has no pan");
     }
 
     #[test]

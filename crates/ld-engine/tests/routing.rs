@@ -208,3 +208,18 @@ fn removing_a_bus_sends_its_tracks_to_the_master() {
     assert_near(left[100], 0.25, "heard again");
     let _: TrackId = source;
 }
+
+#[test]
+fn automation_is_lined_up_with_sound_held_back_by_plugin_delay() {
+    use ld_core::{AutoTarget, db_to_fader};
+    let mut f = Fixture::new();
+    let (track, _) = f.track_with(vec![0.5; 48_000], 0.0);
+    f.project.add_fx(Some(track), "test:lag4800", BTreeMap::new());
+    let volume = AutoTarget::Volume;
+    f.project.add_auto_point(Some(track), &volume, 0.5, db_to_fader(0.0));
+    f.project.add_auto_point(Some(track), &volume, 0.5, 0.0);
+    let left = render_with_lags(&f.project, &f.library, 1.0);
+    assert_near(left[24_000 - 600], 0.5, "just before the cut");
+    // The cut glides down over a few milliseconds like any fader move.
+    assert!(left[24_000 + 2_400].abs() < 1.0e-4, "just after it, not 0.1 s late: {}", left[24_000 + 2_400]);
+}

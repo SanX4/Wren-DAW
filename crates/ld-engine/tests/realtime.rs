@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use ld_core::{FxSlot, InputRouting, Region, TrackId};
+use ld_core::{AutoTarget, FxSlot, InputRouting, Region, TrackId};
 use ld_dsp::Effect;
 use ld_engine::practice::{ClickSound, StepUnit, Subdivision, Trainer};
 use ld_engine::{EffectProvider, LiveOptions, MonitorFeed, PracticeSettings, Processor, Supplied, engine};
@@ -120,8 +120,30 @@ fn the_audio_callback_never_allocates_or_frees() {
     assert!(f.project.set_fx_sidechain(compressor(&f.project, ids[3]), Some(ids[5])));
     let master_compressor = f.project.add_fx(None, "compressor", Default::default()).unwrap();
     assert!(f.project.set_fx_sidechain(master_compressor, Some(ids[6])));
+    // An armed instrument track: notes from a MIDI item and from a keyboard.
+    let keys = f.project.add_track("keys");
+    f.project.set_instrument(keys, "synth", None);
+    f.project.track_mut(keys).unwrap().armed = true;
+    let notes = (0..300).map(|i| ld_core::Note { pitch: 30 + (i % 60) as u8, velocity: 100, start: f64::from(i) * 0.0015, length: 0.04 });
+    f.project.add_midi_clip_with(keys, 0.05, 1.0, "keys".into(), notes.collect()).unwrap();
     f.project.loop_region = Some(Region::new(0.1, 0.35));
     f.project.loop_enabled = true;
+    // Automation of volume, pan, a send, the master and effect settings.
+    for (time, value) in [(0.0, 0.2), (0.15, 0.9), (0.3, 0.4)] {
+        for target in [AutoTarget::Volume, AutoTarget::Pan, AutoTarget::Send { target: ids[3] }] {
+            f.project.add_auto_point(Some(ids[0]), &target, time, value).unwrap();
+        }
+        for slot in f.project.tracks[4].fx.clone() {
+            let Some(spec) = ld_dsp::find(&slot.kind) else { continue };
+            for param in spec.params.iter().filter(|p| p.continuous()) {
+                let target = AutoTarget::Param { fx: slot.id, param: param.id.to_string() };
+                f.project.add_auto_point(Some(ids[4]), &target, time, value).unwrap();
+            }
+        }
+        f.project.add_auto_point(None, &AutoTarget::Volume, time, value).unwrap();
+        let limiter = AutoTarget::Param { fx: f.project.master.fx[1].id, param: "ceiling".into() };
+        f.project.add_auto_point(None, &limiter, time, value).unwrap();
+    }
 
     let (mut controller, mut processor) = engine(SR);
     let options = LiveOptions { metronome: true };
@@ -131,6 +153,9 @@ fn the_audio_callback_never_allocates_or_frees() {
     let mut lags = Lags::default();
     controller.update_with_plugins(&f.project, &f.library, options, &mut lags);
     controller.set_monitor(Some(MonitorFeed::new(feed, 2)));
+    let (mut keyboard, keys_in) = rtrb::RingBuffer::new(1_024);
+    let (keys_out, mut recorded) = rtrb::RingBuffer::new(1_024);
+    controller.set_midi(Some(ld_engine::MidiFeed::new(keys_in, keys_out)));
     controller.play();
     // The practice click runs alongside, with the Speed Trainer stepping fast.
     let mut practice = PracticeSettings {
@@ -196,6 +221,10 @@ fn the_audio_callback_never_allocates_or_frees() {
         for _ in 0..if round % 7 == 0 { 6_000 } else { 1_000 } {
             let _ = input.push(0.01);
         }
+        for pitch in 50..70 {
+            let _ = keyboard.push(if round % 2 == 0 { [0x90, pitch, 90] } else { [0x80, pitch, 0] });
+        }
+        while recorded.pop().is_ok() {}
         // Gives the disk thread time to keep up.
         std::thread::sleep(std::time::Duration::from_millis(2));
         let size = [480, 1_900, 1, 513][round % 4];

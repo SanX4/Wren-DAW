@@ -29,24 +29,30 @@ Ordered by what a person using Wren would miss first. See
 
 ## 3. Mixing
 
-- Folder tracks: tracks shown inside the bus they play into.
-- Volume, pan and effect automation.
+- Folder tracks: drag several tracks at once, and show the items of a closed
+  folder's tracks in its lane.
+- Automation: record fader and knob moves while playing, curved lines, select
+  and move several points, and let automation move with items.
 - Render stems (one file per track).
 
 ## 4. MIDI
 
-- MIDI items, a piano roll and MIDI recording.
-- A simple built-in synth and sampler, so MIDI makes sound without plugins.
+MIDI items, a piano roll, MIDI keyboard recording, `.mid` import, a built-in
+synth and VST3 and CLAP instruments work today. Next:
+
+- Sustain pedal, pitch bend and controllers, from a keyboard and in files.
+- A sampler, and more sounds in the synth.
+- Quantize, and drawing several notes in one drag.
+- Export MIDI items as `.mid` files.
 
 ## 5. Plugins
 
-VST3 and CLAP effects work today. Next:
+VST3 and CLAP effects and instruments work today, each in its own process.
+Next:
 
 - Check each commonly used plugin's window.
-- Run plugins in a separate process, so that one crashing cannot take the song
-  with it. Until then, autosave limits what a crash can lose.
-- Automation of plugin settings.
-- VST3 and CLAP instruments, once MIDI exists.
+- Keep a plugin's window above Wren's while it runs in its own process.
+- Automation of plugin settings (built-in effects can be automated today).
 - Restart a CLAP plugin when it asks to be, and ask CLAP plugins how long
   they ring out.
 - Follow fixes to the borrowed host code (see
@@ -56,5 +62,8 @@ VST3 and CLAP effects work today. Next:
 
 - Export a long mix without holding all of it in memory.
 - Process independent tracks on several CPU cores.
-- Takes and comping, time-stretch and pitch shift.
+- Time-stretching: items that follow a change of tempo, markers to stretch one
+  part of an item, and a quicker first version while the full one is made.
+- Takes: comp tracks recorded together as a group, turn imported files into
+  takes, and edit takes in their lanes.
 - Import of REAPER `.rpp` project files, which are plain text.

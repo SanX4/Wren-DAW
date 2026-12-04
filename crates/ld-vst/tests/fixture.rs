@@ -515,3 +515,40 @@ fn a_plugin_without_a_sidechain_input_says_so() {
     live_gain(&song, &mut host);
     assert_eq!(host.has_sidechain_input(song.plugin), Some(false));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_vst3_plugin_in_a_helper_exports_and_plays_like_one_inside() {
+    let helper = helper_program();
+    assert!(helper.exists(), "the helper is built with the tests: {}", helper.display());
+    let mut host = PluginHost::new(catalog());
+    host.set_helper(helper);
+    assert_gain(&export(&song(Some(settings(0.25))), &mut host), 0.5);
+
+    let mut song = song(None);
+    let (mut controller, _processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!(host.helper_process_id(song.plugin).is_some());
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(
+        matches!(host.status(slot), PluginStatus::Running { latency: 3, has_window: true, window_open: false, warning: None }),
+        "{:?}",
+        host.status(slot)
+    );
+    // A new plugin's own settings reach the project from the helper.
+    wait_for_settings();
+    host.poll(&mut song.project);
+    let stored = song.project.fx_slot(song.plugin).unwrap().state.clone().expect("settings were stored");
+    assert!(stored.bytes().starts_with(b"SCV3"));
+    let before = song.project.clone();
+    host.capture(&mut song.project);
+    host.poll(&mut song.project);
+    assert!(song.project.same_content(&before), "reading them again changes nothing");
+}
+
+/// The example program built with the tests, which runs plugins for them.
+#[cfg(windows)]
+fn helper_program() -> PathBuf {
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap().join(profile).join("examples").join("plugin_host.exe")
+}

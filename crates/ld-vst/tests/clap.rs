@@ -308,3 +308,195 @@ fn both_formats_are_told_apart() {
     assert_eq!(ld_vst::format_name("vst3:00000000000000000000000000000000"), "VST3");
     assert!(!ld_vst::is_plugin("compressor"));
 }
+
+/// A host that runs each plugin in its own helper process: the example
+/// program built beside the tests.
+#[cfg(windows)]
+fn outside() -> PluginHost {
+    let helper = helper_program();
+    assert!(helper.exists(), "the helper is built with the tests: {}", helper.display());
+    let mut host = PluginHost::new(catalog());
+    host.set_helper(helper);
+    host
+}
+
+/// The gain the live engine applies, once a block comes back in time. A
+/// helper that is slow to start gives silence for a block or two.
+#[cfg(windows)]
+fn steady_gain(processor: &mut ld_engine::Processor, controller: &mut ld_engine::Controller) -> f32 {
+    for _ in 0..50 {
+        let gain = gain_now(processor, controller);
+        if gain != 0.0 {
+            return gain;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    0.0
+}
+
+#[cfg(windows)]
+#[test]
+fn a_clap_plugin_in_a_helper_exports_plays_and_keeps_its_settings() {
+    let mut host = outside();
+    assert_gain(&export(&song(Some(settings(0.5))), &mut host), 0.5);
+
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!(host.helper_process_id(song.plugin).is_some(), "it runs in a helper");
+    assert_ne!(host.helper_process_id(song.plugin), Some(std::process::id()));
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(
+        matches!(host.status(slot), PluginStatus::Running { latency: 3, has_window: true, window_open: false, warning: None }),
+        "{:?}",
+        host.status(slot)
+    );
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    assert_eq!(controller.shared().plugin_latency(), REPORTED_LATENCY as u64);
+
+    // A change made as its window would reaches the sound, then the project.
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+    assert!((steady_gain(&mut processor, &mut controller) - 1.5).abs() < 1.0e-6);
+    wait_for_settings();
+    host.poll(&mut song.project);
+    assert_eq!(stored_gain(&song.project.fx_slot(song.plugin).unwrap().state), 1.5);
+    assert_eq!(host.take_user_changes().len(), 1);
+
+    // Undo gives it earlier settings; settings it refuses are reported.
+    song.project.fx_slot_mut(song.plugin).unwrap().state = Some(settings(1.25));
+    host.restore(&song.project, song.plugin).unwrap();
+    assert!((steady_gain(&mut processor, &mut controller) - 1.25).abs() < 1.0e-6);
+    song.project.fx_slot_mut(song.plugin).unwrap().state = Some(settings(7.0));
+    assert!(host.restore(&song.project, song.plugin).is_err());
+    assert!((steady_gain(&mut processor, &mut controller) - 1.25).abs() < 1.0e-6);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_crashed_helper_goes_quiet_and_restarts_with_its_settings() {
+    let mut host = outside();
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    let first = host.helper_process_id(song.plugin).unwrap();
+
+    // Stands for a crash inside the plugin.
+    host.end_helper(song.plugin);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(gain_now(&mut processor, &mut controller), 0.0, "its sound is off");
+    host.poll(&mut song.project);
+    assert_eq!(host.take_stopped(), vec![(song.plugin, "It crashed.")]);
+    host.poll(&mut song.project);
+    assert!(host.take_stopped().is_empty(), "said once");
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(matches!(host.status(slot), PluginStatus::Stopped(_)), "{:?}", host.status(slot));
+    assert_eq!(stored_gain(&slot.state), 0.5, "the project keeps its settings");
+
+    host.restart(song.plugin);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    let second = host.helper_process_id(song.plugin).expect("a new helper");
+    assert_ne!(first, second);
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_plugin_can_be_set_to_run_inside_and_back() {
+    let mut host = outside();
+    let mut song = song(Some(settings(0.5)));
+    let kind = kind_of("Fixture Gain");
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!(host.helper_process_id(song.plugin).is_some());
+    assert!(!host.runs_inside(&kind));
+
+    host.set_inside([kind.clone()], &mut song.project);
+    assert!(host.runs_inside(&kind));
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert_eq!(host.helper_process_id(song.plugin), None, "it runs in this process");
+    assert!((gain_now(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    assert!(host.take_stopped().is_empty(), "moving it is not a crash");
+
+    host.set_inside([], &mut song.project);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!(host.helper_process_id(song.plugin).is_some());
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    host.poll(&mut song.project);
+    assert!(host.take_stopped().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_sidechain_reaches_a_plugin_in_a_helper() {
+    let mut host = outside();
+    let (mut project, library, plugin, kick) = key_song();
+    assert!(project.set_fx_sidechain(plugin, Some(kick)));
+    let prepared = prepare(&project, &library, options(), &mut host.offline()).unwrap();
+    let left = prepared.run(|_| true).unwrap().audio.left().to_vec();
+    host.collect();
+    assert!((left[100] - 0.375).abs() < 1.0e-6, "{}", left[100]);
+}
+
+/// The example program built with the tests, which runs plugins for them.
+#[cfg(windows)]
+fn helper_program() -> PathBuf {
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap().join(profile).join("examples").join("plugin_host.exe")
+}
+
+/// The test plugin's window makes no window on screen: showing it edits the
+/// gain to 0.25, which its next block reports as a change made by the user.
+#[cfg(windows)]
+#[test]
+fn edits_in_a_plugin_window_in_a_helper_reach_the_project() {
+    let mut host = outside();
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    wait_for_settings();
+    host.poll(&mut song.project);
+
+    host.open_window(song.plugin).unwrap();
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(matches!(host.status(slot), PluginStatus::Running { window_open: true, .. }), "{:?}", host.status(slot));
+    let mut stored = 0.5;
+    for _ in 0..100 {
+        gain_now(&mut processor, &mut controller);
+        host.poll(&mut song.project);
+        stored = stored_gain(&song.project.fx_slot(song.plugin).unwrap().state);
+        if stored == 0.25 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert_eq!(stored, 0.25);
+    assert!((steady_gain(&mut processor, &mut controller) - 0.25).abs() < 1.0e-6);
+    assert_eq!(host.take_user_changes().len(), 1, "one undo step");
+    host.close_window(song.plugin, &mut song.project);
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(matches!(host.status(slot), PluginStatus::Running { window_open: false, .. }), "{:?}", host.status(slot));
+}
+
+/// "Fixture Synth" plays the velocity of the held note as a constant.
+#[cfg(windows)]
+#[test]
+fn an_instrument_in_a_helper_plays_notes_on_their_samples() {
+    let mut host = outside();
+    let mut project = Project::default();
+    let library = MediaLibrary::new(SR);
+    let track = project.add_track("Keys");
+    project.set_instrument(track, &kind_of("Fixture Synth"), None).unwrap();
+    let note = ld_core::Note { pitch: 60, velocity: 100, start: 0.025, length: 0.05 };
+    project.add_midi_clip_with(track, 0.0, 0.1, "m".into(), vec![note]).unwrap();
+    let prepared = prepare(&project, &library, options(), &mut host.offline()).unwrap();
+    let left = prepared.run(|_| true).unwrap().audio.left().to_vec();
+    host.collect();
+    let (start, end) = (1_200, 3_600);
+    assert!(left[..start].iter().all(|&s| s == 0.0), "nothing before the note");
+    let level = left[start + 10];
+    assert!((level - 100.0 / 127.0).abs() < 0.01, "{level}");
+    assert!(left[start..end].iter().all(|&s| s == level), "held to its end");
+    assert!(left[end..].iter().all(|&s| s == 0.0), "and let go on its last sample");
+}

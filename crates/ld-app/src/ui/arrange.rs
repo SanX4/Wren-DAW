@@ -1,14 +1,16 @@
 //! The timeline: ruler, track lanes, clips and the gestures that edit them.
 
+use super::automation::{self, LaneKey};
 use super::{Action, App, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use ld_core::time::format_clock;
-use ld_core::{Clip, ClipId, MarkerId, Project, TrackId};
+use ld_core::{AutoTarget, Clip, ClipId, MarkerId, Project, TrackId};
 use ld_dsp::util::db_to_gain;
 use ld_engine::LoadedMedia;
+use std::collections::HashSet;
 
 pub const PANEL_WIDTH: f32 = 236.0;
 const RULER_HEIGHT: f32 = 36.0;
@@ -47,6 +49,29 @@ pub struct View {
     /// Where the scrollbars were drawn last frame.
     horizontal_bar: Rect,
     vertical_bar: Rect,
+    /// Tracks whose take lanes are shown.
+    pub takes_open: HashSet<TrackId>,
+    /// Automation lanes asked for, and lanes with points that were hidden.
+    /// See [`automation::is_shown`].
+    pub auto_shown: HashSet<LaneKey>,
+    pub auto_hidden: HashSet<LaneKey>,
+    /// Each track's place and the lanes under it. Worked out at the start of
+    /// each frame.
+    rows: Vec<Row>,
+    /// The master's automation lanes, below the tracks.
+    master: Vec<AutoTarget>,
+}
+
+/// One track in the list: its top, from the top of the list, how many take
+/// lanes it shows and which automation lanes, below them.
+struct Row {
+    top: f32,
+    takes: usize,
+    autos: Vec<AutoTarget>,
+    /// Inside a collapsed folder: the row takes no room and is not drawn.
+    hidden: bool,
+    /// How many folders the track is in.
+    depth: usize,
 }
 
 impl Default for View {
@@ -63,6 +88,11 @@ impl Default for View {
             vertical_hold: None,
             horizontal_bar: Rect::NOTHING,
             vertical_bar: Rect::NOTHING,
+            takes_open: HashSet::new(),
+            auto_shown: HashSet::new(),
+            auto_hidden: HashSet::new(),
+            rows: Vec::new(),
+            master: Vec::new(),
         }
     }
 }
@@ -83,13 +113,134 @@ impl View {
         f64::from(self.lanes.width().max(1.0)) / self.zoom
     }
 
-    fn row_top(&self, index: usize) -> f32 {
-        self.lanes.top() + index as f32 * self.track_height - self.scroll_y
+    /// Height of one take lane.
+    pub fn take_height(&self) -> f32 {
+        (self.track_height * 0.6).round().max(40.0)
     }
 
-    /// The row under `y`, which may be outside the track list.
+    /// Lays the tracks out for this frame, with the take and automation lanes
+    /// that are open.
+    pub fn layout(&mut self, project: &Project) {
+        self.takes_open.retain(|id| project.track(*id).is_some_and(|t| !t.takes.is_empty()));
+        let exists = |key: &LaneKey| project.can_automate(key.0, &key.1);
+        self.auto_shown.retain(exists);
+        self.auto_hidden.retain(exists);
+        let mut top = 0.0;
+        self.rows.clear();
+        for track in &project.tracks {
+            let hidden = project.is_hidden(track.id);
+            let takes = if self.takes_open.contains(&track.id) && !hidden { track.takes.len() } else { 0 };
+            let autos =
+                if hidden { Vec::new() } else { automation::visible(&self.auto_shown, &self.auto_hidden, project, Some(track.id)) };
+            let row = Row { top, takes, autos, hidden, depth: project.depth(track.id) };
+            top += self.row_height(&row);
+            self.rows.push(row);
+        }
+        self.master = automation::visible(&self.auto_shown, &self.auto_hidden, project, None);
+    }
+
+    fn row_height(&self, row: &Row) -> f32 {
+        if row.hidden {
+            return 0.0;
+        }
+        self.track_height + (row.takes + row.autos.len()) as f32 * self.take_height()
+    }
+
+    /// Whether a track is inside a collapsed folder, and so not shown.
+    pub fn is_hidden(&self, index: usize) -> bool {
+        self.rows.get(index).is_some_and(|r| r.hidden)
+    }
+
+    /// How many folders a track is in, for indenting it.
+    pub fn depth(&self, index: usize) -> usize {
+        self.rows.get(index).map_or(0, |r| r.depth)
+    }
+
+    /// Height of the laid-out tracks with their lanes.
+    fn tracks_end(&self) -> f32 {
+        self.rows.last().map_or(0.0, |row| row.top + self.row_height(row))
+    }
+
+    /// Height of the whole list: the tracks and the master's lanes.
+    fn list_height(&self) -> f32 {
+        self.tracks_end() + self.master.len() as f32 * self.take_height()
+    }
+
+    /// Distance of track row `index` from the top of the list. Rows past the
+    /// last track, below the master's lanes, are a track high.
+    fn row_offset(&self, index: usize) -> f32 {
+        match self.rows.get(index) {
+            Some(row) => row.top,
+            None => self.list_height() + (index - self.rows.len()) as f32 * self.track_height,
+        }
+    }
+
+    /// Top of a track's own row on screen.
+    pub fn row_top(&self, index: usize) -> f32 {
+        self.lanes.top() + self.row_offset(index) - self.scroll_y
+    }
+
+    /// How many take lanes a track shows.
+    pub fn open_lanes(&self, index: usize) -> usize {
+        self.rows.get(index).map_or(0, |r| r.takes)
+    }
+
+    /// The automation lanes a track shows, below its take lanes.
+    pub fn auto_lanes(&self, index: usize) -> &[AutoTarget] {
+        self.rows.get(index).map_or(&[], |r| &r.autos)
+    }
+
+    /// Top of one of a track's automation lanes on screen.
+    pub fn auto_top(&self, index: usize, lane: usize) -> f32 {
+        self.lane_top(index, self.open_lanes(index) + lane)
+    }
+
+    /// The master's automation lanes, below the tracks.
+    pub fn master_lanes(&self) -> &[AutoTarget] {
+        &self.master
+    }
+
+    pub fn master_top(&self, lane: usize) -> f32 {
+        self.lanes.top() + self.tracks_end() - self.scroll_y + lane as f32 * self.take_height()
+    }
+
+    /// Bottom of a track and all its lanes on screen.
+    pub fn row_bottom(&self, index: usize) -> f32 {
+        let height = self.rows.get(index).map_or(self.track_height, |r| self.row_height(r));
+        self.row_top(index) + height
+    }
+
+    /// Where the timeline's lanes are drawn.
+    pub fn lanes_rect(&self) -> Rect {
+        self.lanes
+    }
+
+    /// Top of one of a track's take lanes on screen.
+    pub fn lane_top(&self, index: usize, lane: usize) -> f32 {
+        self.row_top(index) + self.track_height + lane as f32 * self.take_height()
+    }
+
+    /// The track row under `y`, lanes counted as part of their track. It may
+    /// be outside the track list; the master's lanes are past its end.
     fn row_at(&self, y: f32) -> isize {
-        ((y - self.lanes.top() + self.scroll_y) / self.track_height).floor() as isize
+        let offset = y - self.lanes.top() + self.scroll_y;
+        if offset < 0.0 {
+            return (offset / self.track_height).floor() as isize;
+        }
+        if offset >= self.tracks_end() {
+            let below = (offset - self.list_height()).max(0.0);
+            return self.rows.len() as isize + (below / self.track_height).floor() as isize;
+        }
+        self.rows.iter().rposition(|row| !row.hidden && row.top <= offset).unwrap_or(0) as isize
+    }
+
+    /// The track row and take lane under `y`, if it is in a take lane.
+    fn take_lane_at(&self, y: f32) -> Option<(usize, usize)> {
+        let row = usize::try_from(self.row_at(y)).ok()?;
+        let lanes = self.open_lanes(row);
+        let into = y - self.row_top(row) - self.track_height;
+        let lane = (into / self.take_height()).floor();
+        (into >= 0.0 && lane < lanes as f32).then_some((row, lane as usize))
     }
 
     /// The screen position of `time` on a track row; `fraction` runs from the
@@ -177,12 +328,19 @@ pub enum Drag {
     },
     TrimStart(ClipId),
     TrimEnd(ClipId),
+    /// Alt+drag of the right edge: the same audio plays faster or slower.
+    Stretch(ClipId),
     FadeIn(ClipId),
     FadeOut(ClipId),
     Gain { clip: ClipId, from_y: f32, from_db: f32 },
     /// Moves the audio inside a clip that stays where it is.
     Slip { clip: ClipId, anchor_time: f64, from_offset: f64 },
     Select { anchor: f64 },
+    /// Swipes across a take lane, comping in what it passes over. `before` is
+    /// the comp as it was, so each step of the swipe starts from it.
+    Comp { track: TrackId, lane: usize, anchor: f64, to: f64, before: Vec<Clip> },
+    /// Moves a point of an automation lane.
+    Point { owner: Option<TrackId>, target: AutoTarget, index: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,9 +400,24 @@ fn hit_test(view: &View, project: &Project, pointer: Pos2) -> Option<(ClipId, Zo
                 (clip.fade_in * view.zoom) as f32,
                 (clip.fade_out * view.zoom) as f32,
             );
+            // A MIDI item has no fades or volume to drag.
+            let zone = match zone {
+                Zone::FadeIn | Zone::FadeOut | Zone::Gain if clip.is_midi() => Zone::Body,
+                zone => zone,
+            };
             (clip.id, zone)
         })
     })
+}
+
+/// The take lane under the pointer: its track, its index, and the extent of
+/// the take clip there, if any.
+fn take_hit(view: &View, project: &Project, pointer: Pos2) -> Option<(TrackId, usize, Option<(f64, f64)>)> {
+    let (row, lane) = view.take_lane_at(pointer.y)?;
+    let track = project.tracks.get(row)?;
+    let time = view.time(pointer.x);
+    let clip = track.takes.get(lane)?.clips.iter().rev().find(|c| time >= c.start && time < c.end());
+    Some((track.id, lane, clip.map(|c| (c.start, c.end()))))
 }
 
 fn cursor_for(zone: Zone) -> CursorIcon {
@@ -269,6 +442,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
             return;
         }
         app.view.lanes = lanes;
+        app.view.layout(&app.session.project);
         let ruler = Rect::from_min_max(Pos2::new(split_x, area.top()), Pos2::new(lanes.right(), lanes.top()));
         let panel = Rect::from_min_max(Pos2::new(area.left(), lanes.top()), Pos2::new(split_x, lanes.bottom()));
         app.view.horizontal_bar =
@@ -291,7 +465,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         paint_ruler(app, ui, ruler);
         paint_cursors(app, ui, ruler.union(lanes));
 
-        tracks::show(app, ui, panel, app.view.track_height, app.view.scroll_y);
+        tracks::show(app, ui, panel);
         tracks::header(app, ui, Rect::from_min_max(area.min, Pos2::new(split_x, lanes.top())));
         horizontal_scrollbar(app, ui);
         vertical_scrollbar(app, ui);
@@ -374,7 +548,7 @@ fn timeline_length(app: &App) -> f64 {
 
 /// The tracks and one spare row below them, for dropping and double-clicking.
 fn tracks_height(app: &App) -> f32 {
-    (app.session.project.tracks.len() + 1) as f32 * app.view.track_height
+    app.view.list_height() + app.view.track_height
 }
 
 fn clamp_scroll(app: &mut App) {
@@ -572,6 +746,8 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
         if let Some(p) = response.hover_pos() {
             if let Some((_, zone)) = hit_test(&app.view, &app.session.project, p) {
                 ui.ctx().set_cursor_icon(cursor_for(zone));
+            } else if take_hit(&app.view, &app.session.project, p).is_some_and(|h| h.2.is_some()) {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
         }
     }
@@ -593,14 +769,44 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
         app.drag = None;
     }
 
+    if automation::input(app, ui, &response, modifiers.shift) {
+        response.context_menu(|ui| lane_menu(app, ui));
+        return;
+    }
     let hit = pointer.and_then(|p| hit_test(&app.view, &app.session.project, p));
+    let take = pointer.and_then(|p| take_hit(&app.view, &app.session.project, p));
     let row_track = pointer
         .and_then(|p| usize::try_from(app.view.row_at(p.y)).ok())
         .and_then(|i| app.session.project.tracks.get(i))
         .map(|t| t.id);
 
+    if let Some((track, lane, clip)) = take {
+        // A click in a take lane plays that take there, and moves the cursor.
+        if response.clicked() {
+            app.session.selected_track = Some(track);
+            if let Some((from, to)) = clip {
+                app.session.comp(track, lane, from, to);
+            }
+            if let Some(p) = pointer {
+                let time = app.snapped(app.view.time(p.x), modifiers.shift);
+                app.seek(time);
+            }
+        }
+        if response.secondary_clicked() {
+            app.session.selected_track = Some(track);
+            app.menu_clip = None;
+            app.menu_auto = None;
+            app.menu_take = Some((track, lane, clip));
+        }
+        response.context_menu(|ui| lane_menu(app, ui));
+        return;
+    }
+
     if response.double_clicked() {
         match hit {
+            Some((clip, _)) if app.session.project.clip(clip).is_some_and(|c| c.is_midi()) => {
+                super::piano::open(app, clip);
+            }
             Some((clip, _)) => app.properties = Some(clip),
             None if row_track.is_none() => {
                 app.session.add_track();
@@ -626,6 +832,8 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
     }
 
     if response.secondary_clicked() {
+        app.menu_take = None;
+        app.menu_auto = None;
         app.menu_clip = hit.map(|h| h.0);
         match app.menu_clip {
             Some(clip) => app.session.select_clip(clip, false),
@@ -651,6 +859,14 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         clicked
     };
     let hint = |app: &App, words, action| app.keys.hint(words, action);
+    if let Some((track, lane, clip)) = app.menu_take {
+        take_menu(app, ui, track, lane, clip);
+        return;
+    }
+    if let Some((owner, target)) = app.menu_auto.clone() {
+        automation::lane_menu(app, ui, owner, &target);
+        return;
+    }
     if let Some(clip) = app.menu_clip.filter(|&c| app.session.project.clip(c).is_some()) {
         if item(ui, &hint(app, "Split at cursor", Action::Split)) {
             app.session.split_at_cursor();
@@ -675,6 +891,14 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
             app.session.begin("Remove fades");
             app.session.project.set_clip_fades(clip, Some(0.0), Some(0.0));
         }
+        let midi = app.session.project.clip(clip).is_some_and(|c| c.is_midi());
+        if midi {
+            if item(ui, "Edit notes...") {
+                super::piano::open(app, clip);
+            }
+        } else {
+            ui.menu_button("Speed and pitch", |ui| speed_menu(app, ui, clip));
+        }
         if item(ui, &hint(app, "Item properties", Action::Properties)) {
             app.properties = Some(clip);
         }
@@ -682,17 +906,119 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         if item(ui, "Insert audio file...") {
             app.pick_and_import();
         }
+        if item(ui, "Insert MIDI item") {
+            app.insert_midi_item();
+        }
         if item(ui, &hint(app, "Add track", Action::NewTrack)) {
             app.session.add_track();
         }
         if item(ui, "Paste at cursor (Ctrl+V)") {
             app.session.paste();
         }
+        ui.separator();
+        ui.menu_button("Master automation", |ui| automation::choose_menu(app, ui, None));
+    }
+}
+
+/// Typed speed and pitch for a clip. Alt+drag of its right edge stretches it
+/// by hand.
+fn speed_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
+    let Some(current) = app.session.project.clip(clip).cloned() else { return };
+    egui::Grid::new("speed-menu").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+        speed_fields(app, ui, clip, &current);
+    });
+    ui.label(egui::RichText::new("Alt+drag an item's right edge to stretch it.").size(11.0).color(theme::TEXT_DIM));
+    ui.separator();
+    let normal = !current.is_stretched();
+    if ui.add_enabled(!normal, egui::Button::new("Normal speed and pitch")).clicked() {
+        app.session.begin("Reset speed and pitch");
+        app.session.project.set_clip_speed(clip, 1.0);
+        app.session.project.set_clip_pitch(clip, 0.0);
+        ui.close();
+    }
+}
+
+/// Speed and pitch rows for a two-column grid.
+pub(super) fn speed_fields(app: &mut App, ui: &mut Ui, clip: ClipId, current: &Clip) {
+    let (mut speed, mut pitch) = (current.speed, current.pitch);
+    ui.label("Speed");
+    let field = egui::DragValue::new(&mut speed)
+        .range(ld_core::MIN_CLIP_SPEED..=ld_core::MAX_CLIP_SPEED)
+        .speed(0.005)
+        .max_decimals(4)
+        .suffix("x");
+    let response = ui.add(field).on_hover_text("2x plays twice as fast and is half as long. The pitch stays.");
+    // One undo step for a whole drag or typed value.
+    if response.drag_started() || response.gained_focus() {
+        app.session.begin("Item speed");
+    }
+    if response.changed() {
+        app.session.project.set_clip_speed(clip, speed);
+    }
+    ui.end_row();
+    ui.label("Pitch");
+    let field = egui::DragValue::new(&mut pitch)
+        .range(-ld_core::MAX_CLIP_PITCH..=ld_core::MAX_CLIP_PITCH)
+        .speed(0.05)
+        .max_decimals(2)
+        .suffix(" st");
+    let response = ui.add(field).on_hover_text("Semitones up or down. The speed stays.");
+    if response.drag_started() || response.gained_focus() {
+        app.session.begin("Item pitch");
+    }
+    if response.changed() {
+        app.session.project.set_clip_pitch(clip, pitch);
+    }
+    ui.end_row();
+}
+
+/// The menu of a take lane. Also used by the lane's header in the track panel.
+pub(super) fn take_menu(app: &mut App, ui: &mut Ui, track: TrackId, lane: usize, clip: Option<(f64, f64)>) {
+    let item = |ui: &mut Ui, text: &str| {
+        let clicked = ui.button(text).clicked();
+        if clicked {
+            ui.close();
+        }
+        clicked
+    };
+    if app.session.project.track(track).is_none_or(|t| lane >= t.takes.len()) {
+        ui.label("This take is gone.");
+        return;
+    }
+    if let Some((from, to)) = clip {
+        if item(ui, "Play this take here") {
+            app.session.comp(track, lane, from, to);
+        }
+    }
+    if item(ui, "Play this take everywhere") {
+        app.session.use_take(track, lane);
+    }
+    ui.separator();
+    if item(ui, "Delete this take") {
+        app.session.delete_take(track, lane);
+    }
+    if item(ui, "Crop to comp (keep only what plays)") {
+        app.session.crop_to_comp(track);
+    }
+    if item(ui, "Hide takes") {
+        app.view.takes_open.remove(&track);
     }
 }
 
 fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
+    if automation::start_drag(app, origin, modifiers.shift) {
+        return;
+    }
     let anchor_time = app.view.time(origin.x);
+    if let Some((track, lane, _)) = take_hit(&app.view, &app.session.project, origin) {
+        let Some(before) = app.session.project.track(track).map(|t| t.clips.clone()) else { return };
+        let anchor = app.snapped(anchor_time, modifiers.shift);
+        app.session.selection.clear();
+        app.session.selected_track = Some(track);
+        app.session.begin("Comp takes");
+        app.drag = Some(Drag::Comp { track, lane, anchor, to: anchor, before });
+        return;
+    }
     let Some((clip, zone)) = hit_test(&app.view, &app.session.project, origin) else {
         let anchor = app.snapped(anchor_time, modifiers.shift);
         app.session.selection.clear();
@@ -708,6 +1034,10 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
         Zone::Left => {
             app.session.begin("Trim item start");
             Drag::TrimStart(clip)
+        }
+        Zone::Right if modifiers.alt && !snapshot.is_midi() => {
+            app.session.begin("Stretch item");
+            Drag::Stretch(clip)
         }
         Zone::Right => {
             app.session.begin("Trim item end");
@@ -779,7 +1109,21 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
     let time = app.view.time(pointer.x);
     let snapped = app.snapped(time, free);
     let row = app.view.row_at(pointer.y);
-    let Some(drag) = app.drag.take() else { return };
+    if matches!(app.drag, Some(Drag::Point { .. })) {
+        automation::update_drag(app, pointer, free);
+        return;
+    }
+    let Some(mut drag) = app.drag.take() else { return };
+    if let Drag::Comp { track, lane, anchor, to, before } = &mut drag {
+        // Each step starts again from the comp as it was, so swiping back undoes.
+        if let Some(t) = app.session.project.track_mut(*track) {
+            t.clips = before.clone();
+        }
+        *to = snapped;
+        app.session.project.comp(*track, *lane, *anchor, snapped);
+        app.drag = Some(drag);
+        return;
+    }
     match &drag {
         Drag::Move { anchor_time, anchor_row, primary, origins } => {
             if let Some(&(_, _, primary_start)) = origins.iter().find(|o| o.0 == *primary) {
@@ -793,6 +1137,8 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
                 let move_rows = (row - anchor_row).clamp(-top, (rows - 1 - bottom).max(-top));
                 for &(id, from_row, start) in origins {
                     let to = (from_row as isize + move_rows) as usize;
+                    // Items do not land on tracks hidden in a closed folder.
+                    let to = if app.view.is_hidden(to) { from_row } else { to };
                     if let Some(track) = app.session.project.tracks.get(to).map(|t| t.id) {
                         app.session.project.move_clip(id, track, start + shift);
                     }
@@ -805,6 +1151,9 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         }
         Drag::TrimEnd(clip) => {
             app.session.project.trim_clip_end(*clip, snapped);
+        }
+        Drag::Stretch(clip) => {
+            app.session.project.stretch_clip_end(*clip, snapped);
         }
         Drag::FadeIn(clip) => {
             if let Some(start) = app.session.project.clip(*clip).map(|c| c.start) {
@@ -826,14 +1175,15 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
             }
         }
         Drag::Slip { clip, anchor_time, from_offset } => {
-            if let Some((source, length)) = app.session.project.clip(*clip).map(|c| (c.source, c.length)) {
+            if let Some((source, length)) = app.session.project.clip(*clip).map(|c| (c.source, c.source_length())) {
                 let longest = app.session.project.source_duration(source).map_or(0.0, |d| (d - length).max(0.0));
                 if let Some(c) = app.session.project.clip_mut(*clip) {
-                    c.offset = (from_offset - (time - anchor_time)).clamp(0.0, longest);
+                    c.offset = (from_offset - (time - anchor_time) * c.speed).clamp(0.0, longest);
                 }
             }
         }
         Drag::Select { anchor } => app.session.set_loop(*anchor, snapped),
+        Drag::Comp { .. } | Drag::Point { .. } => {}
     }
     app.drag = Some(drag);
 }
@@ -936,7 +1286,7 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
     for (row, track) in project.tracks.iter().enumerate() {
         let top = view.row_top(row);
         let lane = Rect::from_x_y_ranges(rect.x_range(), top..=top + view.track_height);
-        if !lane.intersects(rect) {
+        if top > rect.bottom() || view.row_bottom(row) < rect.top() || view.is_hidden(row) {
             continue;
         }
         let mut fill = if row % 2 == 0 { theme::LANE } else { theme::LANE_ALT };
@@ -944,6 +1294,16 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
             fill = theme::shade(fill, 1.2);
         }
         painter.rect_filled(lane, CornerRadius::ZERO, fill);
+        let below = top + view.track_height;
+        if view.row_bottom(row) > below {
+            let lanes = Rect::from_x_y_ranges(rect.x_range(), below..=view.row_bottom(row));
+            painter.rect_filled(lanes, CornerRadius::ZERO, theme::shade(fill, 0.78));
+        }
+    }
+    if !view.master_lanes().is_empty() {
+        let (top, bottom) = (view.master_top(0), view.master_top(view.master_lanes().len()));
+        let lanes = Rect::from_x_y_ranges(rect.x_range(), top..=bottom);
+        painter.rect_filled(lanes, CornerRadius::ZERO, theme::shade(theme::LANE_ALT, 0.78));
     }
 
     for_grid_lines(app, |time, is_bar, _| {
@@ -960,12 +1320,13 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
     let moving = matches!(app.drag, Some(Drag::Move { .. }));
     for (row, track) in project.tracks.iter().enumerate() {
         let top = view.row_top(row);
-        if top > rect.bottom() || top + view.track_height < rect.top() {
+        if top > rect.bottom() || view.row_bottom(row) < rect.top() || view.is_hidden(row) {
             continue;
         }
         painter.hline(rect.x_range(), top + view.track_height, Stroke::new(1.0, theme::BORDER));
         let base = theme::color(track.color);
         let base = if track.mute { theme::mix(theme::MUTED, base, 0.15) } else { base };
+        paint_takes(app, &painter, rect, row, track, base);
         for clip in &track.clips {
             let bounds = clip_rect(view, row, clip);
             if !bounds.intersects(rect) {
@@ -987,18 +1348,27 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
                 painter.rect_filled(shadow, CornerRadius::same(3), theme::BACKGROUND);
             }
             let bounds = bounds.translate(Vec2::new(0.0, -1.5 * lift));
-            paint_clip(&painter, view, bounds, base, selected, lit, clip, media.map(|m| &**m), note);
+            // Silent until its stretched copy is made.
+            let waiting = media.is_some() && path.is_some_and(|p| app.audio.library.for_clip(p, clip).is_none());
+            paint_clip(&painter, view, bounds, base, selected, lit, clip, media.map(|m| &**m), note, waiting);
         }
 
         if let (Some(from), true) = (app.recording_from, track.armed) {
+            // Round a loop, the whole loop is being recorded.
+            let (from, to) = match app.recording_loop {
+                Some((start, end)) if from < end => (from.min(start), end),
+                _ => (from, app.position()),
+            };
             let area = Rect::from_min_max(
                 Pos2::new(view.x(from), top + 2.0),
-                Pos2::new(view.x(app.position()), top + view.track_height - 2.0),
+                Pos2::new(view.x(to), top + view.track_height - 2.0),
             );
             painter.rect_filled(area, CornerRadius::same(2), Color32::from_rgba_unmultiplied(222, 74, 74, 70));
             painter.rect_stroke(area, CornerRadius::same(2), Stroke::new(1.0, theme::RECORD), StrokeKind::Inside);
         }
     }
+
+    automation::paint(app, &painter, rect);
 
     if project.content_end() == 0.0 && app.recording_from.is_none() {
         let (import, record) = (app.keys.text(Action::Import), app.keys.text(Action::Record));
@@ -1011,6 +1381,60 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
             FontId::proportional(14.0),
             theme::TEXT_DIM,
         );
+    }
+}
+
+/// A track's open take lanes: the takes greyed, with the stretches that play
+/// lit in the track's colour, and the swipe in progress.
+fn paint_takes(app: &App, painter: &egui::Painter, rect: Rect, row: usize, track: &ld_core::Track, base: Color32) {
+    let view = &app.view;
+    let project = &app.session.project;
+    let height = view.take_height();
+    let dim = theme::mix(theme::MUTED, base, 0.35);
+    for lane in 0..view.open_lanes(row).min(track.takes.len()) {
+        let top = view.lane_top(row, lane);
+        if top > rect.bottom() || top + height < rect.top() {
+            continue;
+        }
+        painter.hline(rect.x_range(), top + height, Stroke::new(1.0, theme::shade(theme::BORDER, 0.8)));
+        let heard: Vec<Rect> = track
+            .heard_parts(lane)
+            .into_iter()
+            .map(|(from, to)| Rect::from_min_max(Pos2::new(view.x(from), top + 2.0), Pos2::new(view.x(to), top + height - 2.0)))
+            .collect();
+        for clip in &track.takes[lane].clips {
+            let bounds = Rect::from_min_max(
+                Pos2::new(view.x(clip.start), top + 2.0),
+                Pos2::new(view.x(clip.end()).max(view.x(clip.start) + 1.0), top + height - 2.0),
+            );
+            if !bounds.intersects(rect) {
+                continue;
+            }
+            let path = clip.source.media().and_then(|id| project.media(id)).map(|m| &m.path);
+            let media = path.and_then(|p| app.audio.library.get(p));
+            let note = match path {
+                Some(p) if app.failed.contains_key(p) => "file missing or unreadable",
+                _ => "loading...",
+            };
+            let media = media.map(|m| &**m);
+            paint_clip(painter, view, bounds, dim, false, 0.0, clip, media, note, false);
+            // What plays is drawn again in the track's own colour.
+            for lit in heard.iter().filter(|lit| lit.intersects(bounds)) {
+                let lit_painter = painter.with_clip_rect(lit.intersect(painter.clip_rect()));
+                paint_clip(&lit_painter, view, bounds, base, false, 0.0, clip, media, note, false);
+            }
+        }
+        for lit in &heard {
+            let bar = Rect::from_min_max(lit.min, Pos2::new(lit.right(), lit.top() + 2.0));
+            painter.rect_filled(bar, CornerRadius::ZERO, theme::shade(base, 1.5));
+        }
+        if let Some(Drag::Comp { track: id, lane: swiped, anchor, to, .. }) = &app.drag {
+            if *id == track.id && *swiped == lane {
+                let (a, b) = (anchor.min(*to), anchor.max(*to));
+                let area = Rect::from_min_max(Pos2::new(view.x(a), top + 1.0), Pos2::new(view.x(b), top + height - 1.0));
+                painter.rect_stroke(area, CornerRadius::same(2), Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+            }
+        }
     }
 }
 
@@ -1039,6 +1463,8 @@ fn paint_clip(
     clip: &Clip,
     media: Option<&LoadedMedia>,
     note: &str,
+    // Stretched, and its copy is still being made.
+    waiting: bool,
 ) {
     let radius = CornerRadius::same(3);
     let body = theme::shade(base, 0.38 + 0.14 * lit);
@@ -1049,6 +1475,7 @@ fn paint_clip(
     let wave = Rect::from_min_max(Pos2::new(bounds.left(), header.bottom() + 1.0), bounds.max - Vec2::new(0.0, 1.0));
     let visible = bounds.intersect(painter.clip_rect());
     match media {
+        _ if clip.is_midi() => paint_notes(painter, view, wave, visible, base, clip),
         Some(media) => {
             let rate = f64::from(media.audio.sample_rate());
             let channels = media.audio.channel_count();
@@ -1065,8 +1492,8 @@ fn paint_clip(
                         let (low, high) = media.peaks.range(
                             &media.audio,
                             channel,
-                            (clip.offset + from) * rate,
-                            (clip.offset + to) * rate,
+                            (clip.offset + from * clip.speed) * rate,
+                            (clip.offset + to * clip.speed) * rate,
                         );
                         let middle = wave.top() + lane * (channel as f32 + 0.5);
                         let half = lane * 0.47;
@@ -1099,7 +1526,7 @@ fn paint_clip(
     if clip.fade_out > 0.0 {
         painter.line_segment([Pos2::new(out_x, wave.top()), Pos2::new(bounds.right(), wave.bottom())], stroke);
     }
-    if selected && bounds.width() >= 18.0 {
+    if selected && bounds.width() >= 18.0 && !clip.is_midi() {
         for x in [in_x.max(bounds.left() + 4.0), out_x.min(bounds.right() - 4.0)] {
             let handle = Rect::from_center_size(Pos2::new(x, bounds.top() + 4.0), Vec2::splat(7.0));
             painter.rect_filled(handle, CornerRadius::same(1), theme::TEXT);
@@ -1109,6 +1536,15 @@ fn paint_clip(
     let mut label = clip.name.clone();
     if clip.gain_db != 0.0 {
         label = format!("{label}  {}", theme::format_db(clip.gain_db));
+    }
+    if clip.speed != 1.0 {
+        label = format!("{label}  {}", speed_text(clip.speed));
+    }
+    if clip.pitch != 0.0 {
+        label = format!("{label}  {}", pitch_text(clip.pitch));
+    }
+    if waiting {
+        label = format!("{label}  (stretching...)");
     }
     // The name stays readable when the clip starts off-screen.
     let text_x = visible.left().max(bounds.left()) + 9.0;
@@ -1122,6 +1558,47 @@ fn paint_clip(
 
     let edge = Stroke::new(1.0 + 0.5 * lit, theme::mix(theme::shade(base, 0.9), Color32::WHITE, lit));
     painter.rect_stroke(bounds, radius, edge, StrokeKind::Inside);
+}
+
+/// A MIDI item's notes as small bars, spread over the pitches it uses.
+fn paint_notes(painter: &egui::Painter, view: &View, area: Rect, visible: Rect, base: Color32, clip: &Clip) {
+    let painter = painter.with_clip_rect(visible.intersect(area));
+    let heard: Vec<_> = clip.heard_notes().collect();
+    if heard.is_empty() {
+        return;
+    }
+    let low = heard.iter().map(|(n, ..)| n.pitch).min().unwrap_or(60);
+    let high = heard.iter().map(|(n, ..)| n.pitch).max().unwrap_or(60);
+    // At least an octave tall, so a few notes do not fill the item.
+    let (low, high) = (low.min(high.saturating_sub(12)), high.max(low.saturating_add(12)).min(127));
+    let rows = f32::from(high - low + 1);
+    let row = ((area.height() - 4.0) / rows).clamp(1.0, 6.0);
+    let used = row * rows;
+    let top = area.top() + (area.height() - used) / 2.0;
+    let color = theme::shade(base, 1.6);
+    for (note, on, off) in heard {
+        let y = top + f32::from(high - note.pitch) * row;
+        let rect = Rect::from_min_max(
+            Pos2::new(view.x(on), y),
+            Pos2::new(view.x(off).max(view.x(on) + 2.0), y + (row - 1.0).max(1.0)),
+        );
+        if rect.intersects(visible) {
+            painter.rect_filled(rect, CornerRadius::ZERO, color);
+        }
+    }
+}
+
+/// A clip's speed as shown: "0.8x".
+pub(super) fn speed_text(speed: f64) -> String {
+    let text = format!("{speed:.4}");
+    format!("{}x", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// A clip's pitch as shown: "+2 st".
+pub(super) fn pitch_text(pitch: f64) -> String {
+    let text = format!("{:.2}", pitch.abs());
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{}{text} st", if pitch < 0.0 { "-" } else { "+" })
 }
 
 /// The edit cursor, and the playhead while playing.

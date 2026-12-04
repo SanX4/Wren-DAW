@@ -1,3 +1,4 @@
+use crate::automation::Envelope;
 use crate::blob::Blob;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -5,10 +6,11 @@ use std::path::PathBuf;
 
 /// Bumped only when an older build could no longer read a newer file correctly.
 /// Version 2 added plugin settings ([`FxSlot::state`]), version 3 routing
-/// between tracks ([`Track::output`], [`Track::sends`], [`FxSlot::sidechain`]).
+/// between tracks ([`Track::output`], [`Track::sends`], [`FxSlot::sidechain`]),
+/// version 4 takes ([`Track::takes`]) and automation ([`Track::automation`]).
 /// A project is written in the oldest version that holds what it uses, so
 /// older builds can open it when nothing would be lost.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// Faders at or below this level are treated as silent.
 pub const MIN_VOLUME_DB: f32 = -90.0;
@@ -16,6 +18,12 @@ pub const MAX_VOLUME_DB: f32 = 12.0;
 
 /// Shortest clip an edit can produce, in seconds.
 pub const MIN_CLIP_LENGTH: f64 = 0.001;
+
+/// How much slower or faster a clip can play than its file.
+pub const MIN_CLIP_SPEED: f64 = 0.25;
+pub const MAX_CLIP_SPEED: f64 = 4.0;
+/// How far a clip's pitch can be moved, in semitones either way.
+pub const MAX_CLIP_PITCH: f64 = 24.0;
 
 pub const MIN_TEMPO_BPM: f64 = 20.0;
 pub const MAX_TEMPO_BPM: f64 = 400.0;
@@ -116,6 +124,28 @@ pub struct Track {
     /// Copies of this track's sound sent to other tracks as well.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sends: Vec<TrackSend>,
+    /// Recordings kept beside what plays, one lane per take. They are never
+    /// heard themselves: [`Track::clips`] holds the comp, built from pieces of
+    /// them. See [`Project::comp`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<TakeLane>,
+    /// Settings that change as the song plays. See [`crate::automation`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<Envelope>,
+    /// A folder: the tracks that play into it are shown under it. See
+    /// [`crate::folders`]. Older versions ignore it and play the same.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+    /// A folder whose tracks are hidden in the track list.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+}
+
+/// One lane of takes under a track. Clips in it do not overlap.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TakeLane {
+    pub clips: Vec<Clip>,
 }
 
 /// A copy of a track's sound, at its own level, played into another track.
@@ -147,6 +177,10 @@ impl Default for Track {
             clips: Vec::new(),
             output: None,
             sends: Vec::new(),
+            takes: Vec::new(),
+            automation: Vec::new(),
+            folder: false,
+            collapsed: false,
         }
     }
 }
@@ -183,6 +217,9 @@ impl Default for InputRouting {
 pub struct Bus {
     pub volume_db: f32,
     pub fx: Vec<FxSlot>,
+    /// The master's volume and effect settings that change as the song plays.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<Envelope>,
 }
 
 /// A window onto a source, placed on the timeline. Editing a clip never touches
@@ -203,26 +240,65 @@ pub struct Clip {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
+    /// How fast the file plays: 2 is twice as fast. The pitch stays the same.
+    #[serde(default = "normal_speed", skip_serializing_if = "is_normal_speed")]
+    pub speed: f64,
+    /// Semitones the pitch is moved by, without changing the speed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch: f64,
+    /// A MIDI item's notes, in order of start. Empty for audio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<crate::midi::Note>,
     pub source: ClipSource,
+}
+
+fn normal_speed() -> f64 {
+    1.0
+}
+
+fn is_normal_speed(speed: &f64) -> bool {
+    *speed == 1.0
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl Clip {
     pub fn end(&self) -> f64 {
         self.start + self.length
     }
+
+    /// Whether the clip plays a stretched or pitch-shifted copy of its file.
+    pub fn is_stretched(&self) -> bool {
+        self.speed != 1.0 || self.pitch != 0.0
+    }
+
+    /// The place in the file heard at timeline position `time`.
+    pub fn source_time(&self, time: f64) -> f64 {
+        self.offset + (time - self.start) * self.speed
+    }
+
+    /// How much of the file the clip plays.
+    pub fn source_length(&self) -> f64 {
+        self.length * self.speed
+    }
 }
 
-/// What a clip plays. New material types (MIDI first) become new variants.
+/// What a clip plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClipSource {
     Audio { media: MediaId },
+    /// The clip's own notes, played by the track's instrument.
+    Midi,
 }
 
 impl ClipSource {
     pub fn media(&self) -> Option<MediaId> {
         match self {
             ClipSource::Audio { media } => Some(*media),
+            ClipSource::Midi => None,
         }
     }
 }
@@ -251,6 +327,14 @@ pub struct FxSlot {
     /// mute and solo, so a muted track can still drive it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain: Option<TrackId>,
+    /// An instrument, which plays the track's notes. Only ever the first
+    /// effect on a track.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub instrument: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Project {

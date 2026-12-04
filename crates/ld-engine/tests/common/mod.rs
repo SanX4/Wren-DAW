@@ -4,7 +4,7 @@
 
 use ld_core::{ClipId, Project, TrackId};
 use ld_engine::render::{RenderOptions, render};
-use ld_engine::{LoadedMedia, MediaLibrary};
+use ld_engine::{LoadedMedia, MediaLibrary, StretchKey};
 use ld_media::{AudioData, WavFormat, write_wav};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,6 +53,22 @@ impl Fixture {
         self.library.insert(path, loaded);
         let track = self.project.add_track("");
         (track, self.project.add_audio_clip(track, media, start).unwrap())
+    }
+
+    /// Makes the stretched copy every stretched clip needs, as the editor
+    /// does in the background.
+    pub fn make_stretched(&mut self) {
+        for key in ld_engine::render::stretching(&self.project, &self.library, 0.0, f64::MAX) {
+            let made = self.library.get(&key.path).unwrap().stretched(key.speed(), key.pitch(), &|| true).unwrap().unwrap();
+            self.library.insert_stretched(key, made);
+        }
+    }
+
+    /// The stretched copy a clip plays, if it is made.
+    pub fn has_stretched(&self, clip: ClipId) -> bool {
+        let clip = self.project.clip(clip).unwrap();
+        let path = &self.project.media(clip.source.media().unwrap()).unwrap().path;
+        self.library.has_stretched(&StretchKey::of(path, clip))
     }
 
     /// Renders `0..end` without a tail and returns both channels.
