@@ -7,6 +7,8 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - Takes and comping. Recording over audio that is already on a track keeps both
@@ -157,7 +159,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/SanX4/Wren-DAW/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SanX4/Wren-DAW/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SanX4/Wren-DAW/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/SanX4/Wren-DAW/compare/v0.1.0...v0.1.1
