@@ -5,6 +5,7 @@ mod decode;
 mod disk;
 mod downmix;
 mod export;
+mod flac;
 mod midi_file;
 mod open;
 mod peaks;
@@ -14,7 +15,7 @@ mod wav;
 #[cfg(windows)]
 mod windows_encoder;
 
-pub use decode::{Decoded, decode_channels, decode_file};
+pub use decode::{Decoded, Probe, decode_channels, decode_file, probe};
 pub use disk::{DiskAudio, DiskWriter};
 pub use midi_file::{FileNote, FilePart, MidiFile, parse_midi, read_midi_file};
 pub use open::{Opened, Samples, open};

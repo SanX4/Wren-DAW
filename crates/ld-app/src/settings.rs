@@ -31,8 +31,16 @@ pub struct Settings {
     pub midi_input: Option<String>,
     /// Plugins, by kind, that run inside Wren instead of in a helper process.
     pub plugins_inside: BTreeSet<String>,
-    /// Extra correction that moves recordings earlier, in milliseconds.
+    /// Extra correction that moves recordings earlier, in milliseconds, for an
+    /// audio setup with no figure of its own in `record_offsets`. Wren 0.4.0
+    /// and older had this one figure for everything.
     pub record_offset_ms: f32,
+    /// The same for each audio setup, by its name: measured with a loopback
+    /// cable, or set by hand.
+    pub record_offsets: BTreeMap<String, f32>,
+    /// Leave imported audio where it is, instead of copying it into the
+    /// project's folder.
+    pub link_imports: bool,
     /// The Practice screen's metronome and Speed Trainer.
     pub practice: PracticeSettings,
     /// The project file last opened or saved, offered again at the next start.
@@ -119,6 +127,11 @@ impl Settings {
         }
     }
 
+    /// How many milliseconds earlier recordings are moved on this setup.
+    pub fn record_offset(&self, setup: &str) -> f32 {
+        self.record_offsets.get(setup).copied().unwrap_or(self.record_offset_ms)
+    }
+
     /// Where the list of installed plugins is kept.
     pub fn plugin_cache() -> Option<PathBuf> {
         Some(data_dir()?.join("vst3-plugins.json"))
@@ -172,6 +185,18 @@ mod tests {
         assert_eq!(settings.output_choice(), OutputChoice::Windows(Some("Speakers")));
         assert_eq!(settings.record_offset_ms, 2.5);
         assert_eq!(settings.practice, PracticeSettings::default(), "files from before Practice still load");
+    }
+
+    #[test]
+    fn each_audio_setup_keeps_its_own_recording_delay() {
+        // Wren 0.4.0 had one figure, which still holds for setups not measured.
+        let old = r#"{"record_offset_ms":2.5}"#;
+        let mut settings: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.record_offset("ASIO: a"), 2.5);
+        settings.record_offsets.insert("ASIO: a".into(), 7.0);
+        assert_eq!((settings.record_offset("ASIO: a"), settings.record_offset("ASIO: b")), (7.0, 2.5));
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
     }
 
     #[test]

@@ -59,11 +59,11 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 and CLAP effects and instruments with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. Each plugin runs in its own process, so one that crashes goes quiet instead of closing Wren. |
 | **Audio** | Windows audio in shared or exclusive mode, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
-| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports; if they land late, set **Recording offset** in Audio settings. |
+| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports, and you can measure what that leaves out with a loopback cable. |
 | **Takes and comping** | Record over a part and both versions are kept as takes, in lanes under the track. With a loop on, each time round the loop is a take. Drag across a take to play that part of it; Wren crossfades the pieces where they meet. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
 | **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
-| **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. When you open Wren, it offers to reopen your last project. |
+| **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. Imported audio is copied into the song's folder, **Collect files** gathers audio from elsewhere, and files that have gone missing can be found again. When you open Wren, it offers to reopen your last project. |
 | **Autosave** | Every 30 seconds Wren keeps a recovery copy of unsaved work, apart from your project file. If Wren closes without warning, it offers the work back the next time it starts. |
 | **Shortcuts** | Give actions your own keys in **Options > Keyboard shortcuts**. Menus and hints show the keys you chose. |
 
@@ -115,8 +115,24 @@ If the result matches and you choose to run it, click **More info**, then
    a fade. Press **S** to split at the edit cursor.
 4. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
 
-Wren points at your audio files where they are and does not copy them. To keep a
-song in one folder, put the audio there before you import it.
+### Keep a song's audio with the song
+
+A saved song keeps its audio in the `audio` folder beside its `.wren` file. Give
+each song a folder of its own, and moving that folder moves the whole song.
+
+- **Imports are copied** there. In a song you have not saved yet, they are copied
+  when you first save it, and so are takes recorded before then. **Save as** into
+  another folder copies the audio there too. Your original files stay where they
+  are.
+- To use files where they are instead, untick **Options > Copy imported audio into
+  the project folder**.
+- **File > Collect files** copies in all the audio the song plays from elsewhere,
+  including takes, and saves.
+- **Missing files** are listed when you open a song. **Find...** picks a file for
+  one of them, and also takes any others beside it that match. **Search a
+  folder...** looks by name in a folder and the folders in it, and takes a file
+  only if its length and format match. **File > Missing files...** brings the
+  list back, and Undo takes a choice back.
 
 ### Play your guitar through an amp sim
 
@@ -133,9 +149,22 @@ You need an audio interface, headphones and a VST3 or CLAP effect plugin.
 6. Switch on **Mon**. Use headphones, so the microphone or speakers do not feed
    back.
 
-**No sound?** Check that **R** and **Mon** are on, that the **M** button on the
-track is *off* (M means mute), and try the other inputs under **In**. Check the
-gain knob on your interface too.
+**No sound?** Once a track is armed, Wren writes beside its name what is in the
+way, such as **Mon off**, **Muted** or **Rates differ**; point at the words for
+more. The **Practice** screen says the same in full. If the input and output run
+at different sample rates (say 44.1 kHz and 48 kHz), set both to one rate in
+Windows sound settings and press **Apply** in Audio settings. If Wren shows
+nothing, open **Options > Input levels**.
+
+**Input levels** shows a meter for every input, with or without a track armed.
+Pluck a string and click the input that moves to give it to your track. It also
+says when the signal arrives very low, or so loud that it hits full scale and
+distorts: set that with the gain knob on your interface.
+
+**The delay figure** at the bottom right is what the drivers report, not a
+measurement: from input to output once an input is open (**delay**), and the
+output alone before that (**out**). Wireless headphones add delay that Wren
+cannot see, so play live through wired headphones on your interface.
 
 Windows audio also works, but in its usual shared mode the delay is noticeable
 when you play live. Without an ASIO driver, tick **Exclusive (less delay)** under
@@ -153,6 +182,24 @@ window says it stopped; press **Restart** there to load it again with its
 settings. If a plugin misbehaves in its own process, tick **Run inside Wren** in
 its effect window. That applies to every copy of that plugin, and a crash of a
 plugin run that way closes Wren.
+
+### Line up your recordings
+
+Wren places a take using the delay your audio driver reports. If takes still land
+late or early, measure the difference once for your setup. You need a cable from
+an output of your interface to one of its inputs; a guitar cable works.
+
+1. Open **Options > Audio settings** and press **Calibrate...**. Check that the
+   **Setup** shown plays through your interface.
+2. Switch your speakers off, take your headphones off, and switch off the
+   interface's direct monitoring. Leave its output volume up.
+3. Plug the cable in, say which input it goes into, and press **Start**. Wren
+   plays short clicks three times over, which takes about ten seconds.
+4. Press **Use it**, then unplug the cable before you close the window.
+
+The figure is kept for that setup: its driver type, devices and sample rate, and
+with ASIO or exclusive mode its buffer size. You can also type it there by hand.
+Your song is not heard while the window is open.
 
 ### Record several takes and keep the best parts
 
@@ -259,6 +306,17 @@ are. These are the keys Wren starts with:
   itself.
 - Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
   still being recorded is not part of the recovery copy.
+- Wren never removes a file from a song's `audio` folder, so copies and takes the
+  song no longer plays stay there. Songs saved in one folder share its `audio`
+  folder. There is no single-file package of a song.
+- A missing file that has been renamed is found only by picking it yourself.
+  A found file stays where it is until **Collect files**. Files that a plugin
+  loads itself, such as a sampler's sounds, are not collected.
+- Calibration is started by hand, once for each audio setup; changing the setup
+  does not start it. It does not move takes already recorded, and it does not
+  apply to notes recorded from a MIDI keyboard. A setting changed on the
+  interface or in its driver that is not part of the setup's name keeps the old
+  figure.
 - MIDI is notes and how hard they are played. There is no sustain pedal, pitch
   bend, controllers or program changes, from a keyboard or in files. One MIDI
   input works at a time, and it plays only armed tracks with an instrument.
@@ -318,7 +376,7 @@ are. These are the keys Wren starts with:
 
 ## Testing
 
-374 automated tests run without a sound card: sample-exact checks of editing and
+394 automated tests run without a sound card: sample-exact checks of editing and
 mixing, the real editor driven by simulated mouse and keyboard, the recorder fed
 with generated audio, and test VST3 and CLAP plugins that are loaded, changed,
 saved, reopened and exported, also in their own processes, where one is made to

@@ -3,7 +3,7 @@
 //! to play through.
 
 use super::goal::{Beat, Goal};
-use super::{Action, App, metronome, theme, tracks};
+use super::{Action, App, hearing, metronome, theme, tracks};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, Vec2,
@@ -978,20 +978,28 @@ fn guitar_card(app: &mut App, ui: &mut Ui) {
             let peak = level.map_or(0.0, |l| l.peak[0].max(l.peak[1]));
             let hold = level.map_or(0.0, |l| l.hold[0].max(l.hold[1]));
             level_bar(ui, peak, hold);
+            ui.add_space(8.0);
+            let find = ui
+                .add_enabled(app.recording_from.is_none(), egui::Button::new("Input levels...").small())
+                .on_hover_text("See which input your guitar is on, and how loud it arrives.");
+            if find.clicked() {
+                app.open_input_levels(Some(chosen));
+            }
         });
     });
     ui.add_space(6.0);
-    let armed = app.session.project.track(chosen).is_some_and(|t| t.armed && t.monitor);
-    let hint = if armed {
-        "You hear your guitar through this track's effects, with the click. Use headphones to avoid feedback."
-    } else {
-        "Press R to arm the track, then Mon to hear your guitar through its effects. Use headphones."
+    let (hint, color) = match hearing::why_silent(&app.session.project, chosen, hearing::device(app)) {
+        None => (
+            "Monitoring is on: your input plays through this track's effects, with the click. Use headphones.".to_string(),
+            P.text_dim,
+        ),
+        Some(why) => (why.explain(), if why.is_fault() { theme::SOLO } else { P.text_dim }),
     };
-    ui.label(RichText::new(hint).size(12.0).color(P.text_dim));
+    ui.label(RichText::new(hint).size(12.0).color(color));
 }
 
 /// A wide, thin level bar with a peak-hold tick.
-fn level_bar(ui: &mut Ui, peak: f32, hold: f32) {
+pub(super) fn level_bar(ui: &mut Ui, peak: f32, hold: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 10.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(5), P.background);

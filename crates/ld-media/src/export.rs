@@ -53,9 +53,9 @@ impl FileType {
         FileType::ALL.into_iter().find(|t| t.extension().eq_ignore_ascii_case(extension))
     }
 
-    /// Whether this computer can write the type. MP3 and FLAC need Windows.
+    /// Whether this computer can write the type. MP3 needs Windows.
     pub fn available(self) -> bool {
-        self == FileType::Wav || cfg!(windows)
+        self != FileType::Mp3 || cfg!(windows)
     }
 }
 
@@ -130,6 +130,18 @@ fn pcm(audio: &AudioData, bits: u16) -> Vec<u8> {
     data
 }
 
+/// The integer samples of each channel, as [`pcm`] has them.
+fn integers(audio: &AudioData, bits: u16) -> Vec<Vec<i32>> {
+    let mut channels: Vec<Vec<i32>> = (0..audio.channel_count()).map(|_| Vec::with_capacity(audio.frames())).collect();
+    let mut dither = Dither::new();
+    for frame in 0..audio.frames() {
+        for (channel, out) in channels.iter_mut().enumerate() {
+            out.push(to_integer(audio.channel(channel)[frame], bits, &mut dither));
+        }
+    }
+    channels
+}
+
 fn encode(path: &Path, audio: &AudioData, bits: u16, format: ExportFormat) -> Result<(), MediaError> {
     if audio.frames() == 0 {
         return Err(MediaError::Write("there is no audio to write".into()));
@@ -137,6 +149,15 @@ fn encode(path: &Path, audio: &AudioData, bits: u16, format: ExportFormat) -> Re
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
+    if matches!(format, ExportFormat::Flac { .. }) && audio.channel_count() <= 8 {
+        // Written here, with every frame encoded at the same time.
+        let written = crate::flac::write(&temp, &integers(audio, bits), audio.sample_rate(), bits);
+        let result = written.and_then(|()| std::fs::rename(&temp, path).map_err(MediaError::from));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        return result;
+    }
     let data = pcm(audio, bits);
     let layout = Layout { channels: audio.channel_count() as u16, sample_rate: audio.sample_rate(), bits };
     #[cfg(windows)]
@@ -209,6 +230,54 @@ mod tests {
         }
     }
 
+    /// Hard cases for the predictor: silence, a constant, a square wave at full
+    /// scale, loud noise that clips, quiet noise, a ramp and sudden jumps.
+    #[cfg(windows)]
+    #[test]
+    fn flac_keeps_every_sample_of_hard_signals() {
+        let dir = TempDir::new();
+        let mut seed = 99_u32;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 - 0.5
+        };
+        let make = |kind: usize, frames: usize, noise: &mut dyn FnMut() -> f32| -> Vec<f32> {
+            (0..frames)
+                .map(|i| match kind {
+                    0 => 0.0,
+                    1 => 0.25,
+                    2 => if (i / 37) % 2 == 0 { 1.5 } else { -1.5 },
+                    3 => noise() * 6.0,
+                    4 => noise() * 0.0004,
+                    5 => (i as f32 / 5000.0 % 2.0) - 1.0,
+                    _ => if i % 701 < 3 { 0.9 } else { 0.001 * (i as f32).sin() },
+                })
+                .collect()
+        };
+        for bits in [16, 24] {
+            for frames in [1, 2, 31, 32, 100, 4095, 4096, 4097, 9000] {
+                for kind in 0..7 {
+                    for channels in [1, 2] {
+                        let data: Vec<Vec<f32>> = (0..channels).map(|_| make(kind, frames, &mut noise)).collect();
+                        let audio = AudioData::new(data, 44_100);
+                        let path = dir.0.join("hard.flac");
+                        write_audio(&path, &audio, ExportFormat::Flac { bits }).unwrap();
+                        let read = decode_file(&path).unwrap();
+                        assert_eq!((read.frames(), read.channel_count()), (frames, channels), "{bits}-bit, kind {kind}");
+                        let given = integers(&audio, bits);
+                        let full = (1_u32 << (bits - 1)) as f32;
+                        for c in 0..channels {
+                            let got: Vec<i32> = read.channel(c).iter().map(|s| (s * full) as i32).collect();
+                            assert!(given[c] == got, "{bits}-bit, kind {kind}, {frames} frames, {channels} channels, channel {c}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn mp3_sounds_like_the_original() {
@@ -275,5 +344,43 @@ mod tests {
         assert_eq!(ExportFormat::Wav(WavFormat::Pcm16).sample_rate_for(384_000), 384_000);
         assert_eq!(FileType::from_path(Path::new("a/B.FLAC")), Some(FileType::Flac));
         assert_eq!(FileType::from_path(Path::new("a.ogg")), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod speed {
+    use super::*;
+
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn how_long_each_format_takes() {
+        let rate = 44_100;
+        let frames = rate as usize * 240;
+        let mut seed = 5_u32;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 - 0.5
+        };
+        let channel = |shift: f32, noise: &mut dyn FnMut() -> f32| -> Vec<f32> {
+            (0..frames)
+                .map(|i| 0.4 * (i as f32 * (220.0 + shift) * std::f32::consts::TAU / rate as f32).sin() + 0.1 * noise())
+                .collect()
+        };
+        let audio = AudioData::new(vec![channel(0.0, &mut noise), channel(3.0, &mut noise)], rate);
+        let dir = std::env::temp_dir().join(format!("wren-media-speed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let began = std::time::Instant::now();
+        let data = pcm(&audio, 16);
+        println!("pcm 16-bit: {:.2} s ({} MB)", began.elapsed().as_secs_f64(), data.len() / 1_000_000);
+        for format in [ExportFormat::Mp3 { kbps: 320 }, ExportFormat::Mp3 { kbps: 128 }, ExportFormat::Flac { bits: 16 }, ExportFormat::Flac { bits: 24 }] {
+            let path = dir.join(format!("out.{}", format.file_type().extension()));
+            let began = std::time::Instant::now();
+            write_audio(&path, &audio, format).unwrap();
+            let size = std::fs::metadata(&path).unwrap().len();
+            println!("{}: {:.2} s, {:.1} MB", format.label(), began.elapsed().as_secs_f64(), size as f64 / 1e6);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

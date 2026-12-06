@@ -32,11 +32,16 @@ pub struct Request {
     /// Results from before the project was replaced are discarded.
     pub generation: u64,
     pub purpose: Purpose,
+    /// The project folder to copy the file into, once it has been read. The
+    /// result then names the copy.
+    pub copy_to: Option<PathBuf>,
 }
 
 pub struct Loaded {
     pub request: Request,
     pub result: Result<LoadedMedia, String>,
+    /// Why the file could not be copied, if it was to be.
+    pub copy_error: Option<String>,
 }
 
 /// Each request and result carries its place in the queue.
@@ -64,12 +69,20 @@ impl Loader {
                 loop {
                     // The queue is only locked while taking from it.
                     let next = requests.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                    let Ok((place, request)) = next else { break };
+                    let Ok((place, mut request)) = next else { break };
                     let load = || LoadedMedia::load(&request.path, request.sample_rate, request.mix_down);
                     let result = std::panic::catch_unwind(load)
                         .map_err(|_| "the decoder crashed on this file".to_string())
                         .and_then(|r| r.map_err(|e| e.to_string()));
-                    if results.send((place, Loaded { request, result })).is_err() {
+                    // Only a file that can be read is worth keeping.
+                    let mut copy_error = None;
+                    if let (Ok(_), Some(folder)) = (&result, &request.copy_to) {
+                        match ld_core::files::bring_in(&request.path, folder, &mut |_| true) {
+                            Ok(copy) => request.path = copy,
+                            Err(e) => copy_error = Some(e.to_string()),
+                        }
+                    }
+                    if results.send((place, Loaded { request, result, copy_error })).is_err() {
                         break;
                     }
                     wake();
@@ -122,7 +135,8 @@ mod tests {
         paths.insert(3, folder.join("missing.wav"));
         for path in &paths {
             let (sample_rate, mix_down, generation) = (48_000, false, 0);
-            loader.request(Request { path: path.clone(), sample_rate, mix_down, generation, purpose: Purpose::Project });
+            let (purpose, copy_to) = (Purpose::Project, None);
+            loader.request(Request { path: path.clone(), sample_rate, mix_down, generation, purpose, copy_to });
         }
         assert_eq!(loader.pending(), paths.len());
 

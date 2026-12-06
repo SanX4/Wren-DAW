@@ -5,7 +5,7 @@ use std::path::Path;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
@@ -42,6 +42,45 @@ pub fn decode_channels(path: &Path, mix_down: bool) -> Result<Decoded, MediaErro
     Ok(Decoded { audio: AudioData::new(channels, sample_rate), file_channels })
 }
 
+/// What a file's header says about it, read without decoding it. Some files do
+/// not say everything.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Probe {
+    /// Length in seconds.
+    pub duration: Option<f64>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+}
+
+/// Reads a file's header. An error means this is not audio Wren can play.
+pub fn probe(path: &Path) -> Result<Probe, MediaError> {
+    let format = open_format(path)?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| MediaError::Unsupported("no audio track".into()))?;
+    let parameters = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| MediaError::Unsupported("unknown codec".into()))?;
+    let sample_rate = parameters.sample_rate.filter(|&r| r > 0);
+    let duration = track.num_frames.zip(sample_rate).map(|(frames, rate)| frames as f64 / f64::from(rate));
+    let channels = parameters.channels.as_ref().map(|c| u16::try_from(c.count()).unwrap_or(u16::MAX));
+    Ok(Probe { duration, sample_rate, channels: channels.filter(|&c| c > 0) })
+}
+
+fn open_format(path: &Path) -> Result<Box<dyn FormatReader>, MediaError> {
+    let file = File::open(path)?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(extension);
+    }
+    symphonia::default::get_probe()
+        .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| MediaError::Unsupported(e.to_string()))
+}
+
 /// Decodes a file a piece at a time, as one or two channels of equal length,
 /// each piece with the file's sample rate. Returns that rate and how many
 /// channels the file has.
@@ -50,15 +89,7 @@ pub(crate) fn decode_pieces(
     mix_down: bool,
     take: &mut dyn FnMut(&[Vec<f32>], u32) -> Result<(), MediaError>,
 ) -> Result<(u32, u16), MediaError> {
-    let file = File::open(path)?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(extension);
-    }
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| MediaError::Unsupported(e.to_string()))?;
+    let mut format = open_format(path)?;
     let track = format
         .default_track(TrackType::Audio)
         .ok_or_else(|| MediaError::Unsupported("no audio track".into()))?;
@@ -245,6 +276,17 @@ mod tests {
         let decoded = decode_channels(&path, true).unwrap();
         assert_eq!(decoded.file_channels, 2);
         assert_eq!((decoded.audio.left(), decoded.audio.right()), (&[0.9, 0.5][..], &[-0.9, 0.25][..]));
+    }
+
+    #[test]
+    fn a_header_tells_the_length_without_decoding() {
+        let dir = TempDir::new();
+        let path = dir.0.join("a.wav");
+        write_hound(&path, 2, 16, hound::SampleFormat::Int, &[0_i16; 22_050]);
+        let found = probe(&path).unwrap();
+        assert_eq!(found, Probe { duration: Some(0.5), sample_rate: Some(22_050), channels: Some(2) });
+        std::fs::write(&path, b"not audio").unwrap();
+        assert!(probe(&path).is_err());
     }
 
     #[test]

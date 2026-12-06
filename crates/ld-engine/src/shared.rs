@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*};
 use crate::practice::{PracticeClick, PracticeState};
+use crate::processor::MAX_INPUT_CHANNELS;
 use std::time::Instant;
 
 /// State the audio callbacks publish for the UI and recorder to read.
@@ -27,7 +28,13 @@ pub struct Shared {
     pub(crate) dropped_frames: AtomicU64,
     pub(crate) load_permille: AtomicU32,
     pub(crate) buffer_frames: AtomicU32,
+    /// Frames of live input waiting between two devices with their own clocks.
+    pub(crate) monitor_queue: AtomicU32,
     pub(crate) callbacks: AtomicU64,
+    /// The loudest sample of each input channel since it was last asked for,
+    /// as `f32` bits. These are never negative, so the bits order as the
+    /// values do.
+    input_peaks: [AtomicU32; MAX_INPUT_CHANNELS],
     practice_running: AtomicBool,
     practice_at_target: AtomicBool,
     /// `f64` bits.
@@ -59,7 +66,9 @@ impl Default for Shared {
             dropped_frames: AtomicU64::new(0),
             load_permille: AtomicU32::new(0),
             buffer_frames: AtomicU32::new(0),
+            monitor_queue: AtomicU32::new(0),
             callbacks: AtomicU64::new(0),
+            input_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             practice_running: AtomicBool::new(false),
             practice_at_target: AtomicBool::new(false),
             practice_bpm: AtomicU64::new(100.0_f64.to_bits()),
@@ -86,6 +95,26 @@ impl Shared {
     /// Frames in the most recent output callback.
     pub fn buffer_frames(&self) -> u32 {
         self.buffer_frames.load(Relaxed)
+    }
+
+    /// Frames by which live input waits for an output that runs on another
+    /// clock; zero with one clock or no input.
+    pub fn monitor_queue(&self) -> u32 {
+        self.monitor_queue.load(Relaxed)
+    }
+
+    /// Notes a sample level that has arrived on an input channel. Real-time
+    /// safe.
+    pub(crate) fn note_input_peak(&self, channel: usize, level: f32) {
+        if let Some(peak) = self.input_peaks.get(channel) {
+            peak.fetch_max(level.abs().to_bits(), Relaxed);
+        }
+    }
+
+    /// The loudest an input channel has been since the last call, 1.0 being
+    /// full scale. Zero while no input is open.
+    pub fn take_input_peak(&self, channel: usize) -> f32 {
+        self.input_peaks.get(channel).map_or(0.0, |p| f32::from_bits(p.swap(0, Relaxed)))
     }
 
     /// How often a part of a long file was not read from disk in time to be

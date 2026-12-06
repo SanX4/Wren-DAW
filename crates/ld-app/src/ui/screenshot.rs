@@ -2,7 +2,7 @@
 //! It captures only this window's own pixels, never the rest of the screen.
 //!
 //! `wren project.wren --screenshot out.png
-//! [--show fx|plugin|mixer|takes|render|audio|help|shortcuts|practice|practice-running|practice-quote]
+//! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|practice|practice-running|practice-quote]
 //! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -141,6 +141,14 @@ impl App {
                 }
                 Some("render") => self.open_render_dialog(),
                 Some("audio") => self.open_audio_settings(),
+                // Made-up levels, so no input is opened for the picture.
+                Some("levels") => {
+                    self.open_input_levels(None);
+                    if let Some(dialogs::Dialog::Levels(form)) = &mut self.dialog {
+                        form.pretend = Some(&[0.25, 0.01, 1.0, 0.0]);
+                    }
+                }
+                Some("calibrate") => self.dialog = Some(self.begin_calibration()),
                 Some("help") => self.dialog = Some(dialogs::Dialog::Help),
                 Some("about") => self.dialog = Some(dialogs::Dialog::About),
                 Some("shortcuts") => self.dialog = Some(dialogs::Dialog::Shortcuts(Default::default())),

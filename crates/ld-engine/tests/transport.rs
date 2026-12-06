@@ -209,13 +209,13 @@ fn armed_tracks_monitor_their_input() {
     let (mut controller, mut processor) = start(&f);
     let (mut tx, rx) = rtrb::RingBuffer::new(8_192);
     controller.set_monitor(Some(MonitorFeed::new(rx, 2)));
-    for _ in 0..512 {
+    for _ in 0..1_024 {
         tx.push(0.9).unwrap();
         tx.push(0.3).unwrap();
     }
     // Input is heard even while the transport is stopped.
     let out = pull(&mut processor, 441);
-    assert!(out.iter().all(|&s| s == 0.3));
+    assert!(out.iter().all(|&s| (s - 0.3).abs() < 1.0e-6));
     pull(&mut processor, 1_000);
     assert!(pull(&mut processor, 441).iter().all(|&s| s == 0.0), "no input, no sound");
     controller.set_monitor(None);
@@ -245,7 +245,7 @@ fn monitoring_on_one_clock_drops_input_that_piled_up() {
         left[0]
     };
     let source = ramp(1_000);
-    assert_eq!(first_heard(false), source[0], "separate clocks keep some slack");
+    assert_eq!(first_heard(false), source[1_000 - 128], "separate clocks keep a small margin too");
     assert_eq!(first_heard(true), source[1_000 - 64], "only the newest buffer is kept");
 }
 

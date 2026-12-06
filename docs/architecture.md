@@ -61,8 +61,9 @@ cannot detect locks or I/O, so check those in review.
 - **Writing a user-named file** goes through `persist::uses_file` first, so source
   audio cannot be overwritten. It compares files on disk, not path text, because
   Windows ignores letter case.
-- **The microphone is open only while a track is armed**, and opening a project
-  never arms one.
+- **The microphone is open only while a track is armed** or the Input levels
+  window is, which the user opens and which only measures. Opening a project
+  never arms a track.
 - **Routing never loops.** `Project::can_route` refuses an output, send or
   sidechain that would close one, and loading a file puts routing back one
   connection at a time through the same checks.
@@ -122,6 +123,26 @@ connection and is what loop checks and the engine's order are built on.
 - **File format.** Routing needs format 3, so that an earlier build refuses the
   file rather than mixing every track into the master and dropping the routing
   when it saves.
+
+## A project's audio
+
+`ld-core/src/files.rs`. A file counts as kept with a project only if it is under
+`audio` in the project's folder, so that a project saved straight into a broad
+folder does not count everything beside it. `bring_in` copies a file there, uses
+an identical one again and never replaces another. Nothing moves or deletes
+audio.
+
+- **Import.** A loader thread reads the file, then copies it, and the clip names
+  the copy. A file that loads after a project has got its folder is sent round
+  again to be copied.
+- **Saving** into a folder the project was not in, or **Collect files**, copies
+  on a thread behind a progress window and saves when done (`ui/files.rs`).
+  `Session::move_media` then points the project and every undo snapshot at the
+  copies: it is not an edit, and undo must not go back to the originals.
+- **Relinking** a lost file is an ordinary undo step (`Session::relink`). A
+  folder search takes only a file whose header matches the length, rate and
+  channels the project remembers; a file the user picks is taken as it is, with
+  a warning if it differs.
 
 ## Takes and comping
 
@@ -279,6 +300,15 @@ WASAPI itself through the `windows` crate.
   stream and is shown, with no reopening and no fall back to shared mode.
 - ASIO is behind the `asio` feature because building it needs Steinberg's SDK,
   and `asio-sys` downloads that by itself if `CPAL_ASIO_DIR` is unset.
+- **Calibration** (`ld-engine/src/calibrate.rs`). A take is placed from the
+  driver's reported latencies and the time its first buffer arrived
+  (`record::compensated_start`). What that leaves out is measured with a cable:
+  in calibration mode the `Processor` renders only a few short chirps, so
+  neither the song nor monitoring can feed back, and one input is recorded
+  through the ordinary recorder. The chirps are unevenly spaced, so only one
+  delay lines them all up; each must then match, be loud enough not to be
+  crosstalk, and agree with the others. The editor makes three tries, offers
+  the middle one and keeps it under a name for the setup (`setup_name`).
 
 ## Undo
 

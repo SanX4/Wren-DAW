@@ -7,6 +7,63 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- A song's audio stays with the song. Imported files are copied into the `audio`
+  folder beside the project file; in a song not saved yet they are copied at the
+  first save, as are takes recorded before it. Originals are not moved or
+  changed. **Options > Copy imported audio into the project folder** turns this
+  off.
+- **File > Collect files** copies all the audio the song plays from elsewhere
+  into its `audio` folder and saves.
+- Missing files are listed when a song is opened, and in **File > Missing
+  files...**. Pick a file for each, or search a folder for them by name.
+- Recording calibration. **Calibrate...** in Audio settings plays test clicks
+  through a loopback cable and measures how late or early recordings land. The
+  figure is kept for each audio setup.
+- Wren says why you cannot hear your input. An armed track shows **Mon off**,
+  **Muted**, **Rates differ** and the like beside its name, the Practice screen
+  explains it in full, and Audio settings warns when the input and output run at
+  different sample rates.
+- **Input levels**, under **Options**, on the Practice screen and in a track's
+  **In** menu: a meter for every input, to find the one your guitar is on and to
+  see whether it arrives very low or hits full scale. Click an input to give it to
+  the track. The input is opened for it only while the window is.
+
+### Changed
+
+- Copying imports is on by default. Before, Wren always used files where they
+  were.
+- **Save as** into another folder copies the song's audio there, unless copying
+  imports is off.
+- **Recording offset** is now set in the **Calibrate...** window, for each audio
+  setup by itself. A figure set before is used for setups that have none.
+- Less delay when playing live with the input and the output on two different
+  devices, such as a guitar interface in and headphones on the computer out.
+  Before, up to about 40 ms of input could wait between them. Now only a small
+  margin does, and the difference between the devices' clocks is made up as it
+  arises. Audio settings shows the wait. ASIO is not affected.
+- The delay figure in the transport bar now counts the way in as well: the
+  input, the output and any wait between two devices, as the drivers report
+  them. Before an input is open it shows the output alone, marked **out**.
+- **Apply** in Audio settings reopens the devices when their sample rates
+  differ, which picks up a rate changed in Windows.
+- Exporting is much faster. Tracks that do not hear each other are rendered side
+  by side on all the computer's threads, and the plugins of an export are
+  started together. The audio is exactly the same, to the last bit, as before:
+  a test renders a song with buses, sends, sidechains, plugin delay and
+  automation on one thread and on several, and compares every sample. WAV files
+  are also written in big pieces, about twice as fast, with the same bytes as
+  before. FLAC files are now made by Wren itself, with every frame encoded at the
+  same time: about three times faster, with the same samples and about the same
+  size. The message after an export says how long it took.
+
+### Fixed
+
+- The greyed **Mon** button now explains itself when pointed at.
+- The Practice screen no longer says you hear your guitar when you cannot, and no
+  longer says to press the R key, which switches looping.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

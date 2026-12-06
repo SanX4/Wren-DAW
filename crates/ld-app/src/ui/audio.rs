@@ -6,7 +6,7 @@ use ld_engine::midi_in::{MidiInputPort, open_midi_input};
 use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary, RecordedMidi, StretchKey};
 use std::collections::HashSet;
 use ld_vst::PluginHost;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Rate used when no output device can be opened, so editing and export work.
@@ -161,6 +161,12 @@ impl Audio {
         self.revision += 1;
     }
 
+    /// `to` is a copy of `from`, so plays from the same audio.
+    pub fn alias(&mut self, from: &Path, to: &Path) {
+        self.library.alias(from, to);
+        self.revision += 1;
+    }
+
     pub fn insert_stretched(&mut self, key: StretchKey, media: LoadedMedia) {
         self.library.insert_stretched(key, media);
         self.revision += 1;
@@ -195,15 +201,22 @@ impl Audio {
         }
     }
 
-    /// Opens the input while any track is armed and releases it otherwise, so
-    /// the microphone is only in use when recording is possible. Returns an
-    /// error the first time opening fails.
-    pub fn sync_input(&mut self, project: &Project, device: Option<&str>) -> Option<String> {
+    /// Lets the next [`sync_input`](Self::sync_input) try an input that failed
+    /// to open.
+    pub fn retry_input(&mut self) {
+        self.input_failed_for = None;
+    }
+
+    /// Opens the input while any track is armed, or while `listening` for the
+    /// Input levels window, and releases it otherwise, so the microphone is
+    /// only in use when recording is possible or its levels are asked for.
+    /// Returns an error the first time opening fails.
+    pub fn sync_input(&mut self, project: &Project, device: Option<&str>, listening: bool) -> Option<String> {
         let (Some(io), Some(controller)) = (&mut self.io, &mut self.controller) else { return None };
         // Instrument tracks record notes, not audio.
         let armed: Vec<TrackId> =
             project.tracks.iter().filter(|t| t.armed && !t.has_instrument()).map(|t| t.id).collect();
-        if armed.is_empty() {
+        if armed.is_empty() && !listening {
             io.close_input(controller);
             self.input_failed_for = None;
             return None;

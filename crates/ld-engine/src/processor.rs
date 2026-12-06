@@ -1,8 +1,12 @@
 //! The audio-thread half of the engine. Nothing here allocates or frees.
 
+use crate::calibrate;
+use crate::follow::Follower;
 use crate::graph::{ClipNode, Delay, Graph, NoteEvent, SendNode, Stereo, Strip};
 use crate::practice::{PracticeClick, PracticeSettings};
 use crate::shared::Shared;
+mod parallel;
+
 use ld_core::InputRouting;
 use ld_dsp::Transport;
 use ld_dsp::util::smoothing_coefficient;
@@ -22,8 +26,6 @@ const AUTOMATION_BLOCK: usize = 64;
 const GAIN_SMOOTHING_SECONDS: f32 = 0.005;
 /// Most input channels a monitor feed can carry.
 pub const MAX_INPUT_CHANNELS: usize = 64;
-/// Monitoring never lags further behind the input than this many frames.
-const MAX_MONITOR_BACKLOG: usize = MAX_BLOCK * 4;
 /// How much of a long file must be read before the transport starts moving.
 const START_SECONDS: f64 = 0.2;
 /// The transport starts after this long even if the disk has not caught up.
@@ -41,6 +43,9 @@ pub(crate) enum Command {
     Monitor(Option<MonitorFeed>),
     Midi(Option<MidiFeed>),
     Practice(PracticeSettings),
+    /// Plays the calibration clicks in place of everything else, or stops
+    /// doing so.
+    Calibrating(bool),
     /// Starts the practice click from its first beat.
     PracticeStart,
     PracticeStop,
@@ -84,19 +89,21 @@ impl MidiFeed {
 pub struct MonitorFeed {
     pub(crate) ring: Consumer<f32>,
     pub(crate) channels: usize,
-    same_clock: bool,
+    /// Keeps up with an input that has its own clock; `None` with one clock.
+    follower: Option<Follower>,
 }
 
 impl MonitorFeed {
     pub fn new(ring: Consumer<f32>, channels: usize) -> Self {
-        Self { ring, channels: channels.clamp(1, MAX_INPUT_CHANNELS), same_clock: false }
+        let channels = channels.clamp(1, MAX_INPUT_CHANNELS);
+        Self { ring, channels, follower: Some(Follower::new(channels)) }
     }
 
     /// For an input and output run by one clock, as with an ASIO driver. They
     /// cannot drift apart, so no more than one device buffer is ever left
     /// waiting: anything older would only be heard late.
     pub fn same_clock(mut self) -> Self {
-        self.same_clock = true;
+        self.follower = None;
         self
     }
 }
@@ -135,7 +142,13 @@ pub struct Processor {
     from_disk: Stereo,
     /// Rendering offline: long files are read here and now.
     offline: bool,
+    /// The output carries only the calibration clicks, and is silent while
+    /// stopped: neither the song nor live input is heard, so a cable from
+    /// output to input cannot feed back.
+    calibrating: bool,
     read_failed: bool,
+    /// What an offline render on several threads works with.
+    lanes: Option<Box<parallel::Lanes>>,
 }
 
 impl Processor {
@@ -171,7 +184,9 @@ impl Processor {
             practice: PracticeClick::new(sample_rate),
             from_disk: Stereo::new(),
             offline: false,
+            calibrating: false,
             read_failed: false,
+            lanes: None,
         }
     }
 
@@ -195,7 +210,11 @@ impl Processor {
                 }
             }
             self.wait_for_disk(frames);
-            self.render_block(frames);
+            if self.calibrating {
+                self.render_calibration(frames);
+            } else {
+                self.render_block(frames);
+            }
             left[done..done + frames].copy_from_slice(&self.mix.left[..frames]);
             right[done..done + frames].copy_from_slice(&self.mix.right[..frames]);
             done += frames;
@@ -257,7 +276,20 @@ impl Processor {
     /// Recording goes on through the jump back, so a take is one continuous
     /// file, which is cut into one take per time round afterwards.
     fn active_loop(&self) -> Option<(i64, i64)> {
-        if self.playing { self.graph.loop_samples } else { None }
+        if self.playing && !self.calibrating { self.graph.loop_samples } else { None }
+    }
+
+    fn render_calibration(&mut self, frames: usize) {
+        let heard = self.rolling() && !self.stopping;
+        // Keys pressed meanwhile must not sound later.
+        self.read_live_notes();
+        // There is nothing to fade out, here or when the song comes back.
+        self.ramp = 0.0;
+        for i in 0..frames {
+            let value = if heard { calibrate::signal(self.position + i as i64, self.sample_rate) } else { 0.0 };
+            self.mix.left[i] = value;
+            self.mix.right[i] = value;
+        }
     }
 
     fn publish(&self) {
@@ -324,6 +356,7 @@ impl Processor {
                 Command::Practice(settings) => self.practice.set(settings),
                 Command::PracticeStart => self.practice.start(),
                 Command::PracticeStop => self.practice.stop(),
+                Command::Calibrating(on) => self.calibrating = on,
                 Command::Seek(position) => {
                     self.position = position.max(0);
                     self.ramp = 0.0;
@@ -427,18 +460,25 @@ impl Processor {
 
     fn read_input(&mut self, frames: usize) {
         self.input_frames = 0;
-        let Some(feed) = &mut self.monitor else { return };
-        let channels = feed.channels;
-        // If the input clock runs ahead, skip old audio to keep latency bounded.
-        let waiting = feed.ring.slots() / channels;
-        let (limit, keep) = if feed.same_clock {
-            let buffer = (self.shared.buffer_frames() as usize).max(frames);
-            (buffer, buffer)
-        } else {
-            (MAX_MONITOR_BACKLOG, MAX_BLOCK)
+        let Some(feed) = &mut self.monitor else {
+            self.shared.monitor_queue.store(0, Relaxed);
+            return;
         };
-        if waiting > limit {
-            let excess = (waiting - keep) * channels;
+        let channels = feed.channels;
+        let buffer = (self.shared.buffer_frames() as usize).max(frames);
+        if let Some(follower) = &mut feed.follower {
+            let out = &mut self.input[..frames * channels];
+            if follower.read(&mut feed.ring, out, buffer, self.sample_rate) {
+                self.input_frames = frames;
+            }
+            self.shared.monitor_queue.store(follower.queued() as u32, Relaxed);
+            return;
+        }
+        // One clock: anything older than a buffer would only be heard late.
+        self.shared.monitor_queue.store(0, Relaxed);
+        let waiting = feed.ring.slots() / channels;
+        if waiting > buffer {
+            let excess = (waiting - buffer) * channels;
             if let Ok(chunk) = feed.ring.read_chunk(excess) {
                 chunk.commit_all();
             }
@@ -558,8 +598,13 @@ impl Processor {
 
     /// What effects are told about the block that starts here.
     fn transport(&self) -> Transport {
+        self.transport_at(self.position)
+    }
+
+    /// What effects are told about the block that starts at `position`.
+    fn transport_at(&self, position: i64) -> Transport {
         let (numerator, denominator) = self.graph.time_signature;
-        let quarters = self.position as f64 * self.graph.tempo_bpm / (60.0 * f64::from(self.sample_rate));
+        let quarters = position as f64 * self.graph.tempo_bpm / (60.0 * f64::from(self.sample_rate));
         let bar = f64::from(numerator) * 4.0 / f64::from(denominator);
         Transport {
             playing: self.rolling() && !self.stopping,
@@ -567,7 +612,7 @@ impl Processor {
             tempo_bpm: self.graph.tempo_bpm,
             numerator,
             denominator,
-            sample: self.position,
+            sample: position,
             quarters,
             bar_start_quarters: (quarters / bar).floor() * bar,
         }
@@ -777,6 +822,17 @@ fn play_notes(strip: &mut Strip, notes: &[NoteEvent], start: i64, frames: usize,
 
 fn run_effects(strip: &mut Strip, buses: &[Stereo], left: &mut [f32], right: &mut [f32], transport: &Transport) {
     let frames = left.len();
+    run_effects_with(strip, |bus| (&buses[bus].left[..frames], &buses[bus].right[..frames]), left, right, transport);
+}
+
+/// As [`run_effects`], with `key` giving the sound in a bus for this block.
+fn run_effects_with<'a>(
+    strip: &mut Strip,
+    key: impl Fn(usize) -> (&'a [f32], &'a [f32]),
+    left: &mut [f32],
+    right: &mut [f32],
+    transport: &Transport,
+) {
     for node in &mut strip.fx {
         if let Some(effect) = &mut node.effect {
             if node.bypass {
@@ -785,8 +841,8 @@ fn run_effects(strip: &mut Strip, buses: &[Stereo], left: &mut [f32], right: &mu
                 effect.set_transport(transport);
                 match node.sidechain {
                     Some(bus) => {
-                        let key = &buses[bus];
-                        effect.process_keyed(left, right, &key.left[..frames], &key.right[..frames]);
+                        let (key_left, key_right) = key(bus);
+                        effect.process_keyed(left, right, key_left, key_right);
                     }
                     None => effect.process(left, right),
                 }

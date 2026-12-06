@@ -500,7 +500,7 @@ impl PluginHost {
     /// For an export: new instances, set up for rendering, that the editor
     /// does not follow.
     pub fn offline(&mut self) -> Offline<'_> {
-        Offline { host: self, problems: Vec::new() }
+        Offline { host: self, problems: Vec::new(), started: HashMap::new() }
     }
 
     /// Destroys instances the engine has let go of.
@@ -791,6 +791,8 @@ impl EffectProvider for PluginHost {
 pub struct Offline<'a> {
     host: &'a mut PluginHost,
     problems: Vec<String>,
+    /// Plugins already started, by the slot that asked for them.
+    started: HashMap<FxId, Result<Loaded, String>>,
 }
 
 impl Offline<'_> {
@@ -801,9 +803,55 @@ impl Offline<'_> {
 }
 
 impl EffectProvider for Offline<'_> {
+    /// Each plugin that has a helper process of its own is started at once.
+    /// Loading a plugin takes a quarter of a second or more, and a project
+    /// can have a dozen.
+    #[cfg(windows)]
+    fn prefetch(&mut self, slots: &[&FxSlot], sample_rate: u32) {
+        let host = &*self.host;
+        let Some(helper) = host.helper.as_deref() else { return };
+        let jobs: Vec<(FxId, crate::remote::Request)> = slots
+            .iter()
+            .filter(|slot| !host.inside.contains(&slot.kind))
+            .filter_map(|slot| {
+                let entry = host.catalog.find(&slot.kind)?;
+                let request = crate::remote::Request {
+                    helper,
+                    kind: &slot.kind,
+                    file: &entry.file,
+                    sample_rate,
+                    offline: true,
+                    keyed: slot.sidechain.is_some(),
+                    state: slot.state.as_ref().map(Blob::bytes),
+                };
+                Some((slot.id, request))
+            })
+            .collect();
+        if jobs.len() < 2 {
+            return;
+        }
+        let results: Vec<Result<crate::remote::Started, String>> = std::thread::scope(|scope| {
+            let running: Vec<_> = jobs.iter().map(|(_, request)| scope.spawn(move || crate::remote::start(request))).collect();
+            running.into_iter().map(|job| job.join().unwrap_or_else(|_| Err("its helper failed".to_string()))).collect()
+        });
+        for ((id, _), result) in jobs.iter().zip(results) {
+            let loaded = result.map(|started| Loaded {
+                plugin: Box::new(started.plugin),
+                warning: started.warning.then_some(NOT_RESTORED),
+                sidechain_input: started.sidechain_input,
+                watch: Some(started.watch),
+            });
+            self.started.insert(*id, loaded);
+        }
+    }
+
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, _running: &dyn Fn(u64) -> bool) -> Option<Supplied> {
         let name = slot.name.as_deref().unwrap_or(&slot.kind);
-        match self.host.load(slot, sample_rate, true) {
+        let loaded = match self.started.remove(&slot.id) {
+            Some(loaded) => loaded,
+            None => self.host.load(slot, sample_rate, true),
+        };
+        match loaded {
             Ok(Loaded { plugin, warning: None, .. }) => {
                 let effect = PluginEffect::new(plugin, sample_rate, self.host.graveyard.clone());
                 let latency = effect.latency().load(Relaxed);

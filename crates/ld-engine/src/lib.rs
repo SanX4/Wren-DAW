@@ -11,11 +11,13 @@
 //! Playback and export share the same processing path ([`render::render`]), so
 //! an export sounds like what was heard.
 
+pub mod calibrate;
 mod controller;
 pub mod device;
 #[cfg(windows)]
 mod exclusive;
 mod external;
+mod follow;
 mod graph;
 mod library;
 mod meter;

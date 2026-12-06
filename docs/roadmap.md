@@ -5,10 +5,8 @@ Ordered by what a person using Wren would miss first. See
 
 ## 1. Trust it with real work
 
-- **Calibrate recording:** measure latency with a loopback cable and add a
-  calibration step.
-- **Copy imported audio into the project folder** (optional on import, plus a
-  "collect files" command), and a way to relink missing files.
+- **Tidy a project's audio folder:** list and remove files the song no longer
+  plays, and copy a found file in when relinking.
 - **Test MP3, FLAC, OGG, AAC and ALAC import** with real files.
 - **Round out ASIO.** Find the smallest buffer that does not crackle with amp
   plugins and measure the round trip with a loopback cable. Then, as needed:

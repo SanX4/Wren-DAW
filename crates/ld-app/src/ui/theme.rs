@@ -342,7 +342,8 @@ pub fn toggle(ui: &mut Ui, on: bool, label: &str, lit: Color32, hint: &str) -> b
             mix(p.text, p.on_accent, lit_t),
         );
     }
-    response.on_hover_text(hint).clicked()
+    // A greyed button has to say why, which the plain hover text does not.
+    response.on_hover_text(hint).on_disabled_hover_text(hint).clicked()
 }
 
 const METER_FLOOR_DB: f32 = -60.0;

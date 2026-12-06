@@ -4,12 +4,16 @@ mod arrange;
 mod audio;
 mod automation;
 mod autosave;
+mod calibrate;
 mod dialogs;
+mod files;
 mod fx;
 #[cfg(test)]
 mod gesture_tests;
 mod mixer;
 mod goal;
+mod hearing;
+pub(super) mod levels;
 mod piano;
 mod metronome;
 mod practice;
@@ -62,6 +66,9 @@ pub struct App {
     /// Restarts an ASIO driver has asked for lately.
     restarts: Restarts,
     plugins: PluginHost,
+    /// The engine is in calibration mode, for the window that measures the
+    /// recording delay.
+    calibrating: bool,
     /// A plugin whose window should open once the engine has loaded it.
     window_wanted: Option<FxId>,
     /// Plugins already reported as failing to load.
@@ -113,6 +120,8 @@ pub struct App {
     copied_notes: Vec<ld_core::Note>,
     renaming: Option<(TrackId, String)>,
     dialog: Option<dialogs::Dialog>,
+    /// A project has just been opened: say if any of its files are lost.
+    check_files: bool,
 
     /// The user's intent; the engine only stops when told to.
     playing: bool,
@@ -204,6 +213,7 @@ impl App {
             restarts: Restarts::default(),
             plugins: PluginHost::new(Default::default()),
             window_wanted: None,
+            calibrating: false,
             plugin_failures_told: HashSet::new(),
             settings,
             keys,
@@ -240,6 +250,7 @@ impl App {
             copied_notes: Vec::new(),
             renaming: None,
             dialog: None,
+            check_files: false,
             playing: false,
             recording_from: None,
             recording_loop: None,
@@ -289,6 +300,7 @@ impl App {
         self.renaming = None;
         self.drag = None;
         self.view = arrange::View::default();
+        self.check_files = true;
         if let Some(controller) = &mut self.audio.controller {
             controller.seek(0.0);
         }
@@ -332,6 +344,7 @@ impl App {
                 mix_down,
                 generation: self.generation,
                 purpose: Purpose::Project,
+                copy_to: None,
             });
         }
     }
@@ -381,8 +394,23 @@ impl App {
                 mix_down,
                 generation: self.generation,
                 purpose: Purpose::Import { batch, track, position },
+                copy_to: self.copy_folder(),
             });
         }
+    }
+
+    /// The project folder that new audio is copied into: none while that is
+    /// switched off, or while the project has no folder yet.
+    fn copy_folder(&self) -> Option<PathBuf> {
+        if self.settings.link_imports {
+            return None;
+        }
+        // A project being saved for the first time already has its folder.
+        let saving = match &self.dialog {
+            Some(dialogs::Dialog::Collecting(job)) => Some(job.save_to()),
+            _ => None,
+        };
+        saving.or(self.session.path.as_deref())?.parent().map(Path::to_path_buf)
     }
 
     fn receive_loaded(&mut self) {
@@ -404,6 +432,18 @@ impl App {
                 // The device changed while loading.
                 self.loader.request(Request { sample_rate: self.audio.rate(), ..request });
                 continue;
+            }
+            if let Some(e) = loaded.copy_error {
+                self.report_error(format!(
+                    "Could not copy {} into the project folder: {e}. The song uses it where it is.",
+                    request.path.display()
+                ));
+            } else if request.copy_to.is_none() && !matches!(request.purpose, Purpose::Project) {
+                // The project was saved while this was loading.
+                if let Some(folder) = self.copy_folder().filter(|f| !ld_core::files::is_collected(&request.path, f)) {
+                    self.loader.request(Request { copy_to: Some(folder), ..request });
+                    continue;
+                }
             }
             let (duration, channels, source_rate) = (media.source_duration, media.source_channels, media.source_rate);
             let path = request.path;
@@ -563,7 +603,7 @@ impl App {
         let mut takes = Vec::new();
         let folder = self.recordings_dir();
         if !audio.is_empty() {
-            if let Some(error) = self.audio.sync_input(&self.session.project, self.settings.input_device.as_deref()) {
+            if let Some(error) = self.audio.sync_input(&self.session.project, self.settings.input_device.as_deref(), false) {
                 self.report_error(error);
                 return;
             }
@@ -638,8 +678,12 @@ impl App {
     }
 
     fn stop_audio_recording(&mut self, looped: Option<(f64, f64)>) {
-        let offset = f64::from(self.settings.record_offset_ms) / 1000.0;
         let (Some(io), Some(controller)) = (&mut self.audio.io, &mut self.audio.controller) else { return };
+        let offset_ms = match io.input_info() {
+            Some(_) => self.settings.record_offset(&io.setup_name("")),
+            None => self.settings.record_offset_ms,
+        };
+        let offset = f64::from(offset_ms) / 1000.0;
         match io.stop_recording(controller, offset) {
             Ok(result) => {
                 // Playing only jumps back at the end of a loop it starts before.
@@ -651,6 +695,7 @@ impl App {
                         mix_down: false,
                         generation: self.generation,
                         purpose: Purpose::Take { track: take.track, start: result.start, looped },
+                        copy_to: self.copy_folder(),
                     });
                 }
                 if result.dropped_frames > 0 {
@@ -853,9 +898,19 @@ impl App {
         self.audio.io.as_ref().and_then(|io| io.note()).map(str::to_string)
     }
 
+    /// A calibration belongs to the device it began on.
+    fn close_calibration(&mut self) {
+        if matches!(self.dialog, Some(dialogs::Dialog::Calibrate(_))) {
+            self.dialog = None;
+            // While the device is still there to finish a test on.
+            self.tidy_calibration();
+        }
+    }
+
     /// Switches output device, reloading audio if the sample rate changes.
     fn reopen_audio(&mut self) {
         self.stop();
+        self.close_calibration();
         // New instances are made for the new device, from these settings.
         self.capture_plugins();
         let old_rate = self.audio.rate();
@@ -1117,6 +1172,7 @@ impl App {
             } else {
                 // Finish the take before giving up on the device.
                 self.stop();
+                self.close_calibration();
                 self.capture_plugins();
                 self.audio.io = None;
                 self.audio.controller = None;
@@ -1151,11 +1207,13 @@ impl App {
             }
             practice::Screen::Practice => practice::show(self, ui),
         }
+        self.report_missing_files();
         self.ask_about_channels();
         fx::show(self, &ctx);
         dialogs::properties(self, &ctx);
         piano::show(self, &ctx);
         dialogs::show(self, &ctx);
+        self.tidy_calibration();
 
         // Destroys finished instances, looks after plugin windows and stores
         // settings changed in them.
@@ -1176,11 +1234,14 @@ impl App {
             }
         }
 
-        if let Some(error) = self
-            .audio
-            .sync_input(&self.session.project, self.settings.input_device.as_deref())
-        {
-            self.report_error(error);
+        if !self.calibrating {
+            let listening = matches!(self.dialog, Some(dialogs::Dialog::Levels(_)));
+            if let Some(error) = self
+                .audio
+                .sync_input(&self.session.project, self.settings.input_device.as_deref(), listening)
+            {
+                self.report_error(error);
+            }
         }
         if let Some(error) = self.audio.sync_midi(self.settings.midi_input.as_deref()) {
             self.report_error(error);
@@ -1211,7 +1272,11 @@ impl App {
 
         let meters_moving = self.levels.values().any(|l| l.peak != [0.0; 2] || l.hold != [0.0; 2]);
         let monitoring = self.session.project.tracks.iter().any(|t| t.armed);
-        if self.playing || meters_moving || monitoring || matches!(self.dialog, Some(dialogs::Dialog::Rendering(_))) {
+        let working = matches!(
+            self.dialog,
+            Some(dialogs::Dialog::Rendering(_) | dialogs::Dialog::Collecting(_) | dialogs::Dialog::Calibrate(_))
+        );
+        if self.playing || meters_moving || monitoring || working {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if plugins.window_open || self.window_wanted.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));

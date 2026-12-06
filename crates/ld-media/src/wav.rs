@@ -69,23 +69,84 @@ pub fn write_wav(path: &Path, audio: &AudioData, format: WavFormat) -> Result<()
     result
 }
 
-fn write_to(path: &Path, audio: &AudioData, format: WavFormat) -> Result<(), MediaError> {
+/// How many bytes of samples are made before they are written.
+const WRITE_BYTES: usize = 4 << 20;
+
+/// The header of a WAV file with no samples in it, as `hound` writes it. The
+/// data is the last chunk, so its length is the last four bytes.
+fn empty_header(spec: hound::WavSpec) -> Result<Vec<u8>, MediaError> {
     let failed = |e: hound::Error| MediaError::Write(e.to_string());
-    let spec = format.spec(audio.channel_count() as u16, audio.sample_rate());
-    let mut writer = hound::WavWriter::create(path, spec).map_err(failed)?;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    hound::WavWriter::new(&mut cursor, spec).map_err(failed)?.finalize().map_err(failed)?;
+    Ok(cursor.into_inner())
+}
+
+/// Writes the file in big pieces: the samples are turned into bytes here and
+/// handed to the disk a few megabytes at a time, with a header made to fit.
+fn write_to(path: &Path, audio: &AudioData, format: WavFormat) -> Result<(), MediaError> {
+    use std::io::Write;
+    let channels = audio.channel_count();
+    let frames = audio.frames();
+    let width = match format {
+        WavFormat::Pcm16 => 2,
+        WavFormat::Pcm24 => 3,
+        WavFormat::Float32 => 4,
+    };
+    let data_bytes = frames * channels * width;
+    let mut header = empty_header(format.spec(channels as u16, audio.sample_rate()))?;
+    let size = u32::try_from(data_bytes).map_err(|_| MediaError::Write("the file would be larger than 4 GB".into()))?;
+    let end = header.len();
+    let riff = u32::try_from(end - 8 + data_bytes)
+        .map_err(|_| MediaError::Write("the file would be larger than 4 GB".into()))?;
+    header[4..8].copy_from_slice(&riff.to_le_bytes());
+    header[end - 4..].copy_from_slice(&size.to_le_bytes());
+
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(&header)?;
     let mut dither = Dither::new();
-    for frame in 0..audio.frames() {
-        for channel in 0..audio.channel_count() {
-            let sample = audio.channel(channel)[frame];
-            match format {
-                WavFormat::Float32 => writer.write_sample(sample),
-                WavFormat::Pcm24 => writer.write_sample(to_integer(sample, 24, &mut dither)),
-                WavFormat::Pcm16 => writer.write_sample(to_integer(sample, 16, &mut dither) as i16),
+    let mut bytes: Vec<u8> = Vec::with_capacity(WRITE_BYTES + channels * width);
+    let per_piece = (WRITE_BYTES / (channels.max(1) * width)).max(1);
+    let sources: Vec<&[f32]> = (0..channels).map(|c| audio.channel(c)).collect();
+    for first in (0..frames).step_by(per_piece) {
+        let last = (first + per_piece).min(frames);
+        bytes.clear();
+        match format {
+            WavFormat::Float32 => match sources.as_slice() {
+                [left, right] => {
+                    for (l, r) in left[first..last].iter().zip(&right[first..last]) {
+                        bytes.extend_from_slice(&l.to_le_bytes());
+                        bytes.extend_from_slice(&r.to_le_bytes());
+                    }
+                }
+                _ => {
+                    for frame in first..last {
+                        for source in &sources {
+                            bytes.extend_from_slice(&source[frame].to_le_bytes());
+                        }
+                    }
+                }
+            },
+            WavFormat::Pcm24 => {
+                for frame in first..last {
+                    for source in &sources {
+                        let value = to_integer(source[frame], 24, &mut dither);
+                        bytes.extend_from_slice(&value.to_le_bytes()[..3]);
+                    }
+                }
             }
-            .map_err(failed)?;
+            WavFormat::Pcm16 => {
+                for frame in first..last {
+                    for source in &sources {
+                        let value = to_integer(source[frame], 16, &mut dither) as i16;
+                        bytes.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+            }
         }
+        file.write_all(&bytes)?;
     }
-    writer.finalize().map_err(failed)
+    file.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -120,6 +181,54 @@ mod tests {
             }
         }
         assert!(!dir.0.join("out.wav.tmp").exists());
+    }
+
+    /// The way files were written before they were written in big pieces.
+    fn written_sample_by_sample(path: &Path, audio: &AudioData, format: WavFormat) {
+        let spec = format.spec(audio.channel_count() as u16, audio.sample_rate());
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        let mut dither = Dither::new();
+        for frame in 0..audio.frames() {
+            for channel in 0..audio.channel_count() {
+                let sample = audio.channel(channel)[frame];
+                match format {
+                    WavFormat::Float32 => writer.write_sample(sample),
+                    WavFormat::Pcm24 => writer.write_sample(to_integer(sample, 24, &mut dither)),
+                    WavFormat::Pcm16 => writer.write_sample(to_integer(sample, 16, &mut dither) as i16),
+                }
+                .unwrap();
+            }
+        }
+        writer.finalize().unwrap();
+    }
+
+    #[test]
+    fn files_are_the_same_bytes_as_when_written_one_sample_at_a_time() {
+        let dir = TempDir::new();
+        let mut seed = 7_u32;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32 - 0.5) * 3.0
+        };
+        // Loud enough to clip, with silence in it, and lengths that make the
+        // data an odd number of bytes, which `hound` leaves without padding.
+        for channels in [1_usize, 2, 3] {
+            for frames in [0_usize, 1, 2, 3, 1001, 1_500_000] {
+                let data: Vec<Vec<f32>> = (0..channels)
+                    .map(|_| (0..frames).map(|i| if i % 50 < 5 { 0.0 } else { noise() }).collect())
+                    .collect();
+                let audio = AudioData::new(data, 44_100);
+                for format in WavFormat::ALL {
+                    let (new, old) = (dir.0.join("new.wav"), dir.0.join("old.wav"));
+                    write_wav(&new, &audio, format).unwrap();
+                    written_sample_by_sample(&old, &audio, format);
+                    let (new, old) = (std::fs::read(new).unwrap(), std::fs::read(old).unwrap());
+                    assert!(new == old, "{format:?}, {channels} channels, {frames} frames: {} and {} bytes", new.len(), old.len());
+                }
+            }
+        }
     }
 
     #[test]

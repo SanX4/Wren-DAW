@@ -113,6 +113,13 @@ impl History {
         self.redo.last().map(|e| e.label.as_str())
     }
 
+    /// Applies a change that is not an edit, such as where a file is kept, to
+    /// every snapshot, so that undo does not take it back.
+    pub fn for_each_project(&mut self, change: impl FnMut(&mut Project)) {
+        let entries = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.pending);
+        entries.map(|e| &mut e.project).for_each(change);
+    }
+
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();

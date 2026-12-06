@@ -1,6 +1,7 @@
 //! Recording. The input callback pushes samples into a lock-free queue and a
 //! writer thread streams them to disk. Nothing here depends on a real device.
 
+use crate::processor::MAX_INPUT_CHANNELS;
 use crate::shared::Shared;
 use ld_core::{InputRouting, TrackId};
 use rtrb::{Consumer, Producer};
@@ -41,7 +42,32 @@ where
 
 impl InputTap {
     pub fn new(channels: usize, capture: Producer<f32>, monitor: Producer<f32>, shared: Arc<Shared>) -> Self {
+        // Nothing left over from an input opened before.
+        for channel in 0..MAX_INPUT_CHANNELS {
+            shared.take_input_peak(channel);
+        }
         Self { channels: channels.max(1), capture, monitor, shared }
+    }
+
+    /// Publishes how loud each channel is, whether or not anything records or
+    /// monitors it.
+    fn measure<T>(&self, interleaved: &[T])
+    where
+        T: cpal::SizedSample,
+        f32: cpal::FromSample<T>,
+    {
+        let mut peaks = [0.0_f32; MAX_INPUT_CHANNELS];
+        for frame in interleaved.chunks_exact(self.channels) {
+            for (peak, &sample) in peaks.iter_mut().zip(frame) {
+                let value = <f32 as cpal::FromSample<T>>::from_sample_(sample).abs();
+                if value.is_finite() {
+                    *peak = peak.max(value);
+                }
+            }
+        }
+        for (channel, &peak) in peaks.iter().enumerate().take(self.channels) {
+            self.shared.note_input_peak(channel, peak);
+        }
     }
 
     pub fn push<T>(&mut self, interleaved: &[T])
@@ -61,6 +87,7 @@ impl InputTap {
         }
         // Monitoring may drop audio freely, e.g. while no one is listening.
         push_frames(&mut self.monitor, interleaved, self.channels);
+        self.measure(interleaved);
     }
 }
 
@@ -409,6 +436,22 @@ mod tests {
         assert_eq!(capture_rx.slots(), 6);
         assert_eq!(shared.dropped_frames.load(Relaxed), 1);
         assert_eq!(capture_rx.pop().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn each_input_channels_loudest_sample_is_published_once() {
+        let shared = Arc::new(Shared::default());
+        shared.note_input_peak(1, 0.9);
+        let (capture_tx, _capture_rx) = RingBuffer::new(64);
+        let (monitor_tx, _monitor_rx) = RingBuffer::new(64);
+        let mut tap = InputTap::new(2, capture_tx, monitor_tx, shared.clone());
+        assert_eq!(shared.take_input_peak(1), 0.0, "nothing from an input opened before");
+        tap.push(&[0.25_f32, -0.5, -0.75, f32::NAN]);
+        tap.push(&[0.1_f32, 0.2]);
+        assert_eq!(shared.take_input_peak(0), 0.75);
+        assert_eq!(shared.take_input_peak(1), 0.5);
+        assert_eq!(shared.take_input_peak(0), 0.0);
+        assert_eq!(shared.take_input_peak(1_000), 0.0);
     }
 
     #[test]

@@ -135,6 +135,21 @@ impl MediaLibrary {
         self.stretched.contains_key(key)
     }
 
+    /// Has the audio of `from` for `to` as well, which is a copy of it, so that
+    /// it need not be loaded again.
+    pub fn alias(&mut self, from: &Path, to: &Path) {
+        if let Some(media) = self.items.get(from).cloned() {
+            self.items.insert(to.to_path_buf(), media);
+        }
+        let stretched: Vec<_> = self
+            .stretched
+            .iter()
+            .filter(|(key, _)| key.path == from)
+            .map(|(key, media)| (StretchKey { path: to.to_path_buf(), ..*key }, media.clone()))
+            .collect();
+        self.stretched.extend(stretched);
+    }
+
     /// Lets go of every file `keep` refuses, which frees its memory or deletes
     /// its working copy once nothing is playing it.
     pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {

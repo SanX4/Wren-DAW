@@ -5,6 +5,14 @@ use ld_core::{Blob, Clip, ClipId, ClipSource, FxId, History, Media, Note, Projec
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// A lost file and the one to play instead.
+pub struct Relink {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// What the new file is like, if it is not the same as the lost one.
+    pub differs: Option<ld_media::Probe>,
+}
+
 #[derive(Clone)]
 struct ClipboardItem {
     /// Tracks below the topmost copied clip.
@@ -223,6 +231,49 @@ impl Session {
         for media in &mut self.project.media {
             if files.contains(&media.path) {
                 media.mix_down = mix_down;
+            }
+        }
+    }
+
+    // ---- where files are ------------------------------------------------
+
+    /// Plays each copy in place of its original, after the files have been
+    /// copied. A copy holds the same audio, so this is not an undo step, and
+    /// undo never goes back to the original.
+    pub fn move_media(&mut self, copies: &[(PathBuf, PathBuf)]) {
+        self.checkpoint();
+        for (from, to) in copies {
+            let change = |project: &mut Project| project.relocate_media(from, to);
+            change(&mut self.project);
+            change(&mut self.baseline);
+            self.history.for_each_project(change);
+            self.move_clipboard(from, to);
+        }
+    }
+
+    /// Points the project at files the user has found again. One undo step.
+    pub fn relink(&mut self, found: &[Relink]) {
+        self.begin("Relink files");
+        for Relink { from, to, differs } in found {
+            // A file that is not quite the one that was lost sets the limits
+            // for trimming from now on.
+            if let Some(file) = differs {
+                for media in self.project.media.iter_mut().filter(|m| m.path == *from) {
+                    media.duration = file.duration.unwrap_or(media.duration);
+                    media.sample_rate = file.sample_rate.unwrap_or(media.sample_rate);
+                    media.channels = file.channels.map_or(media.channels, |c| c.min(2));
+                }
+            }
+            self.project.relocate_media(from, to);
+            self.move_clipboard(from, to);
+        }
+        self.checkpoint();
+    }
+
+    fn move_clipboard(&mut self, from: &Path, to: &Path) {
+        for media in self.clipboard.iter_mut().filter_map(|item| item.media.as_mut()) {
+            if media.path == from {
+                media.path = to.to_path_buf();
             }
         }
     }
@@ -977,6 +1028,43 @@ mod tests {
         s.crop_to_comp(track);
         assert!(s.project.tracks[0].takes.is_empty());
         assert_eq!(s.undo_label(), Some("Crop to comp"));
+    }
+
+    #[test]
+    fn copied_files_are_used_everywhere_and_undo_does_not_go_back() {
+        let (mut s, track, clip) = session_with_clip();
+        s.mark_saved("song.wren".into());
+        s.selection = [clip].into();
+        s.copy_selection();
+        s.begin("Move clip");
+        s.project.move_clip(clip, track, 3.0);
+        s.checkpoint();
+        let paths = |s: &Session| s.project.media.iter().map(|m| m.path.clone()).collect::<Vec<_>>();
+
+        s.move_media(&[("a.wav".into(), "audio/a.wav".into())]);
+        assert!(s.is_dirty());
+        assert_eq!(s.undo_label(), Some("Move clip"), "not a step of its own");
+        s.undo();
+        assert_eq!((starts(&s, 0), paths(&s)), (vec![1.0], vec![PathBuf::from("audio/a.wav")]));
+        s.undo();
+        s.redo();
+        assert_eq!(paths(&s), [PathBuf::from("audio/a.wav")]);
+        s.project = Project::default();
+        s.paste();
+        assert_eq!(paths(&s), [PathBuf::from("audio/a.wav")], "what was copied before pastes the copy");
+    }
+
+    #[test]
+    fn relinking_is_one_step_and_takes_the_new_length() {
+        let (mut s, ..) = session_with_clip();
+        let differs = Some(ld_media::Probe { duration: Some(2.5), sample_rate: Some(44_100), channels: Some(6) });
+        s.relink(&[Relink { from: "a.wav".into(), to: "found.wav".into(), differs }]);
+        assert_eq!(s.undo_label(), Some("Relink files"));
+        let media = &s.project.media[0];
+        assert_eq!((media.path.to_str(), media.duration, media.sample_rate, media.channels), (Some("found.wav"), 2.5, 44_100, 2));
+        s.undo();
+        let media = &s.project.media[0];
+        assert_eq!((media.path.to_str(), media.duration, media.channels), (Some("a.wav"), 4.0, 1));
     }
 
     #[test]

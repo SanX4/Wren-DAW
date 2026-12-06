@@ -1,8 +1,8 @@
 //! The track control panel to the left of the lanes.
 
-use super::{Action, App, automation, theme};
+use super::{Action, App, automation, hearing, theme};
 use eframe::egui::{
-    self, Align2, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Align, Align2, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use ld_core::{InputRouting, TRACK_COLORS, TrackId};
 
@@ -283,28 +283,43 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId) {
     let Some(track) = app.session.project.track(id) else { return };
     let name = track.name.clone();
     let (folder, collapsed) = (track.folder, track.collapsed);
+    // Only an armed track is being played into, and an instrument makes no
+    // claim on the input.
+    let silence = (track.armed && !track.has_instrument())
+        .then(|| hearing::why_silent(&app.session.project, id, hearing::device(app)))
+        .flatten();
     let inside = app.session.project.tracks.iter().filter(|t| app.session.project.is_inside(t.id, id)).count();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         if folder && folder_arrow(ui, collapsed, inside) {
             app.session.project.set_collapsed(id, !collapsed);
         }
-        let label = egui::Label::new(egui::RichText::new(&name).strong())
-            .truncate()
-            .selectable(false)
-            .sense(Sense::click_and_drag());
-        let hint = if folder { "A folder: the tracks under it play into it. Double-click to rename." } else { "Double-click to rename. Drag to move the track." };
-        let response = ui.add(label).on_hover_text(hint);
-        if response.clicked() {
-            app.session.selected_track = Some(id);
-        }
-        if response.double_clicked() {
-            app.renaming = Some((id, name.clone()));
-        }
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            app.session.selected_track = Some(id);
-            app.track_drag = Some(id);
-        }
+        let mut name_label = |ui: &mut Ui| {
+            let label = egui::Label::new(egui::RichText::new(&name).strong())
+                .truncate()
+                .selectable(false)
+                .sense(Sense::click_and_drag());
+            let hint = if folder { "A folder: the tracks under it play into it. Double-click to rename." } else { "Double-click to rename. Drag to move the track." };
+            let response = ui.add(label).on_hover_text(hint);
+            if response.clicked() {
+                app.session.selected_track = Some(id);
+            }
+            if response.double_clicked() {
+                app.renaming = Some((id, name.clone()));
+            }
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                app.session.selected_track = Some(id);
+                app.track_drag = Some(id);
+            }
+        };
+        let Some(why) = &silence else { return name_label(ui) };
+        // Why nothing is heard stays on the right for as long as it is true.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let color = if why.is_fault() { theme::SOLO } else { theme::TEXT_DIM };
+            let text = egui::RichText::new(why.short()).size(10.5).color(color);
+            ui.add(egui::Label::new(text).selectable(false)).on_hover_text(why.explain());
+            ui.with_layout(Layout::left_to_right(Align::Center), name_label);
+        });
     });
 }
 
@@ -329,6 +344,7 @@ pub(super) fn button_line(app: &mut App, ui: &mut Ui, id: TrackId) {
     let can_monitor = app.audio.io.as_ref().is_none_or(|io| io.input_info().is_none() || io.can_monitor());
     let recording = app.recording_from.is_some();
     let mut open_fx = false;
+    let mut show_levels = false;
     let mut toggle_takes = false;
     let takes_open = &app.view.takes_open;
     ui.horizontal(|ui| {
@@ -362,16 +378,21 @@ pub(super) fn button_line(app: &mut App, ui: &mut Ui, id: TrackId) {
             let hint = if can_monitor {
                 "Hear the input through this track. Use headphones to avoid feedback."
             } else {
-                "Monitoring needs the input and output at the same sample rate."
+                "Monitoring needs the input and output at the same sample rate. Set both to the same rate in Windows sound settings, then press Apply in Audio settings."
             };
             ui.add_enabled_ui(can_monitor, |ui| {
                 if theme::toggle(ui, track.monitor, "Mon", theme::ACCENT, hint) {
                     track.monitor = !track.monitor;
                 }
             });
-            ui.add_enabled_ui(!recording, |ui| input_picker(ui, &mut track.input, channels.unwrap_or(2)));
+            ui.add_enabled_ui(!recording, |ui| {
+                show_levels = input_picker(ui, &mut track.input, channels.unwrap_or(2));
+            });
         }
     });
+    if show_levels {
+        app.open_input_levels(Some(id));
+    }
     if open_fx {
         app.session.selected_track = Some(id);
         app.fx_window = Some(Some(id));
@@ -389,9 +410,16 @@ fn input_label(routing: InputRouting) -> String {
     }
 }
 
-fn input_picker(ui: &mut Ui, routing: &mut InputRouting, channels: usize) {
+/// Returns whether the input levels were asked for.
+fn input_picker(ui: &mut Ui, routing: &mut InputRouting, channels: usize) -> bool {
     let channels = channels.min(64) as u16;
+    let mut levels = false;
     ui.menu_button(egui::RichText::new(input_label(*routing)).size(11.0), |ui| {
+        if ui.button("Show levels...").on_hover_text("See which input your guitar is on").clicked() {
+            levels = true;
+            ui.close();
+        }
+        ui.separator();
         let mut choose = |ui: &mut Ui, option: InputRouting| {
             if ui.selectable_label(*routing == option, input_label(option)).clicked() {
                 *routing = option;
@@ -408,6 +436,7 @@ fn input_picker(ui: &mut Ui, routing: &mut InputRouting, channels: usize) {
             }
         }
     });
+    levels
 }
 
 pub(super) fn pan_drag(ui: &mut Ui, pan: &mut f32) {

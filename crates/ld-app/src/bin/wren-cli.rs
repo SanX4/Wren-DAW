@@ -161,10 +161,16 @@ fn render_command(args: &[String]) -> Result<()> {
     };
     // Plugins are created and destroyed here on the main thread.
     let mut host = if uses_plugins(&project) { plugin_host(false)? } else { PluginHost::new(Default::default()) };
+    // As in the editor, each plugin can run in a helper process of its own. The
+    // editor's program is that helper.
+    if let Some(program) = option(args, "--helper")? {
+        host.set_helper(program.into());
+    }
     let began = std::time::Instant::now();
     let mut offline = host.offline();
     let prepared = prepare(&project, &library, options, &mut offline);
     let problems = offline.problems().join("\n");
+    let loaded = began.elapsed();
     let result = match prepared {
         Ok(prepared) => prepared.run(|_| true),
         Err(e) => {
@@ -172,17 +178,29 @@ fn render_command(args: &[String]) -> Result<()> {
             bail!("{e}\n{problems}");
         }
     };
+    let mixed = began.elapsed();
+    // The file is written before plugins are closed, which can take a while.
+    let wrote = result.as_ref().ok().map(|r| write_audio(&output, &r.audio, format));
+    let written = began.elapsed();
     host.shutdown();
     let result = result?;
-    write_audio(&output, &result.audio, format)?;
+    if let Some(wrote) = wrote {
+        wrote?;
+    }
     println!(
-        "{}: {:.2} s, {} Hz, {}, peak {:+.2} dBFS, rendered in {:.2} s",
+        "{}: {:.2} s, {} Hz, {}, peak {:+.2} dBFS, {} thread(s), done in {:.2} s \
+         (loading {:.2} s, mixing {:.2} s, writing {:.2} s, closing plugins {:.2} s)",
         output.display(),
         result.audio.duration(),
         rate,
         format.label(),
         ld_dsp::util::gain_to_db(result.peak),
-        began.elapsed().as_secs_f64()
+        result.threads,
+        written.as_secs_f64(),
+        loaded.as_secs_f64(),
+        (mixed - loaded).as_secs_f64(),
+        (written - mixed).as_secs_f64(),
+        (began.elapsed() - written).as_secs_f64()
     );
     Ok(())
 }

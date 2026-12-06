@@ -154,6 +154,13 @@ impl Controller {
         self.send(Command::Stop)
     }
 
+    /// Switches calibration mode, in which the output carries only the test
+    /// clicks while the transport runs and is silent otherwise. See
+    /// [`crate::calibrate`].
+    pub fn set_calibrating(&mut self, on: bool) -> bool {
+        self.send(Command::Calibrating(on))
+    }
+
     pub fn seek(&mut self, seconds: f64) -> bool {
         let sample = (seconds.max(0.0) * f64::from(self.sample_rate)).round() as i64;
         let sent = self.send(Command::Seek(sample));

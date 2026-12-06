@@ -31,6 +31,9 @@ pub struct Rendered {
     /// Stereo float audio. It may exceed full scale.
     pub audio: AudioData,
     pub peak: f32,
+    /// Tracks were rendered side by side, on this many threads at most. 1 if
+    /// they were rendered one after another.
+    pub threads: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -67,6 +70,13 @@ impl fmt::Display for RenderError {
 }
 
 impl std::error::Error for RenderError {}
+
+/// How many threads an export may use: those the computer has, up to sixteen.
+/// `WREN_EXPORT_THREADS` sets it by hand, and 1 renders on one thread.
+fn default_threads() -> usize {
+    let chosen = std::env::var("WREN_EXPORT_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok());
+    chosen.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(16)).max(1)
+}
 
 /// Files needed in the range that are not loaded.
 fn missing_media(project: &Project, library: &MediaLibrary, start: f64, end: f64) -> Vec<String> {
@@ -171,6 +181,9 @@ pub fn prepare(
     }
     project.master.fx.retain(|f| !f.bypass);
 
+    let plugin_slots: Vec<_> = project.fx_slots().filter(|s| Project::is_plugin_kind(&s.kind) && !s.bypass).collect();
+    plugins.prefetch(&plugin_slots, rate);
+
     let (mut controller, mut processor) = engine(rate);
     controller.render_offline();
     let sent = controller.update_with_plugins(&project, library, LiveOptions::default(), plugins);
@@ -199,8 +212,15 @@ pub fn prepare(
 }
 
 impl PreparedRender {
-    /// `progress` receives 0 to 1 and returns false to cancel.
-    pub fn run(mut self, mut progress: impl FnMut(f32) -> bool) -> Result<Rendered, RenderError> {
+    /// `progress` receives 0 to 1 and returns false to cancel. Tracks that do
+    /// not hear each other are rendered side by side, on as many threads as
+    /// the computer has. The result is the same as with one.
+    pub fn run(self, progress: impl FnMut(f32) -> bool) -> Result<Rendered, RenderError> {
+        self.run_with_threads(default_threads(), progress)
+    }
+
+    /// As [`PreparedRender::run`], on at most `threads` threads.
+    pub fn run_with_threads(mut self, threads: usize, mut progress: impl FnMut(f32) -> bool) -> Result<Rendered, RenderError> {
         let body = (self.last - self.first) as usize;
         // Plugins delay the mix, so it is rendered that much longer and the
         // delay is then cut from the front.
@@ -209,8 +229,14 @@ impl PreparedRender {
         let mut left = vec![0.0; total];
         let mut right = vec![0.0; total];
         let mut done = 0;
-        for (l, r) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
-            self.processor.process(l, r);
+        let parallel = self.processor.begin_parallel(threads);
+        let step = parallel.unwrap_or(MAX_BLOCK);
+        for (l, r) in left.chunks_mut(step).zip(right.chunks_mut(step)) {
+            if parallel.is_some() {
+                self.processor.process_parallel(l, r);
+            } else {
+                self.processor.process(l, r);
+            }
             if self.processor.read_failed() {
                 return Err(RenderError::UnreadableCopy);
             }
@@ -236,6 +262,6 @@ impl PreparedRender {
         let peak = (0..audio.channel_count())
             .flat_map(|c| audio.channel(c))
             .fold(0.0_f32, |m, s| m.max(s.abs()));
-        Ok(Rendered { audio, peak })
+        Ok(Rendered { audio, peak, threads: if parallel.is_some() { threads } else { 1 } })
     }
 }

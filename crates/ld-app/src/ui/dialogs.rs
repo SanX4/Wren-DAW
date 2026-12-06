@@ -1,7 +1,7 @@
 //! Dialogs and the file operations behind them.
 
 use super::shortcuts::{self, ACTIONS, Keymap, Scope};
-use super::{App, autosave, theme};
+use super::{App, autosave, files, hearing, theme};
 use crate::demo;
 use crate::session::Session;
 use crate::settings::{Settings, documents_dir};
@@ -99,6 +99,10 @@ pub(super) enum Dialog {
     Render(RenderForm),
     Rendering(RenderJob),
     Audio(AudioForm),
+    /// Setting and measuring the recording delay.
+    Calibrate(super::calibrate::CalibrateForm),
+    /// A meter for every input channel.
+    Levels(super::levels::LevelsForm),
     Help,
     About,
     /// At startup: whether to open the project from last time.
@@ -108,6 +112,10 @@ pub(super) enum Dialog {
     /// After importing files with more than two channels: which to play.
     Channels(Vec<(PathBuf, u16)>),
     Shortcuts(shortcuts::Form),
+    /// Copying audio into the project folder, before saving.
+    Collecting(files::CollectJob),
+    /// Files the project cannot find.
+    Missing(files::MissingForm),
 }
 
 impl App {
@@ -123,7 +131,7 @@ impl App {
         }
     }
 
-    fn perform(&mut self, action: Pending, ctx: &egui::Context) {
+    pub(super) fn perform(&mut self, action: Pending, ctx: &egui::Context) {
         match action {
             Pending::New => self.replace_session(Session::new()),
             Pending::Open(path) => {
@@ -158,6 +166,11 @@ impl App {
         if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
             return;
         }
+        // A save under way finishes first.
+        if matches!(self.dialog, Some(Dialog::Collecting(_))) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
         self.capture_plugins();
         self.session.checkpoint();
         if self.session.is_dirty() || self.recording_from.is_some() {
@@ -167,11 +180,26 @@ impl App {
         }
     }
 
-    fn write_project(&mut self, path: PathBuf) -> bool {
+    /// Saves to `path`, first copying outside audio into its folder where that
+    /// is wanted: always with `collect`, and otherwise when the project moves
+    /// to a folder while imports are being copied. Returns whether the project
+    /// is on disk now; a copy under way saves it when it is done.
+    pub(super) fn write_project(&mut self, path: PathBuf, collect: bool) -> bool {
         if persist::uses_file(&self.session.project, &path) {
             self.report_error("That file is audio this project uses. Choose another name.");
             return false;
         }
+        let moved = self.session.path.as_deref().and_then(Path::parent) != path.parent();
+        if collect || (moved && !self.settings.link_imports) {
+            if let Some(job) = self.start_collect(&path) {
+                self.dialog = Some(Dialog::Collecting(job));
+                return false;
+            }
+        }
+        self.store_project(path)
+    }
+
+    pub(super) fn store_project(&mut self, path: PathBuf) -> bool {
         match persist::save(&self.session.project, &path) {
             Ok(()) => {
                 self.info(format!("Saved {}", path.display()));
@@ -194,12 +222,16 @@ impl App {
         self.capture_plugins();
         self.session.checkpoint();
         match self.session.path.clone() {
-            Some(path) => self.write_project(path),
+            Some(path) => self.write_project(path, false),
             None => self.save_as(),
         }
     }
 
     pub(super) fn save_as(&mut self) -> bool {
+        self.pick_and_save(false)
+    }
+
+    fn pick_and_save(&mut self, collect: bool) -> bool {
         self.capture_plugins();
         self.session.checkpoint();
         // Offers the new extension even for a project opened as `.ldaw`.
@@ -215,7 +247,32 @@ impl App {
         if path.extension().is_none() {
             path.set_extension(PROJECT_EXTENSION);
         }
-        self.write_project(path)
+        self.write_project(path, collect)
+    }
+
+    /// Copies every outside file the project plays into its folder, and saves.
+    /// A project with no folder yet is saved to one first.
+    pub(super) fn collect_files(&mut self) {
+        self.capture_plugins();
+        self.session.checkpoint();
+        let Some(path) = self.session.path.clone() else {
+            self.pick_and_save(true);
+            return;
+        };
+        self.collect_into(path);
+    }
+
+    fn collect_into(&mut self, path: PathBuf) {
+        let project = &self.session.project;
+        let folder = path.parent().unwrap_or(Path::new(""));
+        if ld_core::files::outside(project, folder).is_empty() {
+            match ld_core::files::missing(project).len() {
+                0 => self.info("All the audio is in the project's audio folder already."),
+                n => self.report_error(format!("Nothing to copy, but {n} file(s) are missing.")),
+            }
+        } else {
+            self.write_project(path, true);
+        }
     }
 
     /// Imports at the edit cursor onto the selected track.
@@ -315,6 +372,7 @@ impl App {
         let (sender, done) = channel();
         let (shown, stop) = (progress.clone(), cancel.clone());
         std::thread::spawn(move || {
+            let began = std::time::Instant::now();
             let result = prepared.run(|fraction| {
                 shown.store(fraction.to_bits(), Ordering::Relaxed);
                 !stop.load(Ordering::Relaxed)
@@ -322,7 +380,8 @@ impl App {
             .map_err(|e| e.to_string())
             .and_then(|rendered| {
                 write_audio(&path, &rendered.audio, format).map_err(|e| e.to_string())?;
-                let mut message = format!("Rendered {}", path.display());
+                let took = began.elapsed().as_secs_f64();
+                let mut message = format!("Rendered {} in {took:.1} s", path.display());
                 if rendered.peak > 1.0 && format.clips() {
                     let over = ld_dsp::util::gain_to_db(rendered.peak);
                     message = format!("{message} - warning: clipped, the mix peaks {over:+.1} dB over full scale");
@@ -344,12 +403,16 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Render(form) => render_form(app, ctx, form),
         Dialog::Rendering(job) => rendering(app, ctx, job),
         Dialog::Audio(form) => audio_form(app, ctx, form),
+        Dialog::Calibrate(form) => super::calibrate::show(app, ctx, form),
+        Dialog::Levels(form) => super::levels::show(app, ctx, form),
         Dialog::Help => help(&app.keys, ctx),
         Dialog::About => about(ctx),
         Dialog::Reopen(path) => reopen(app, ctx, path),
         Dialog::Recover(offer) => autosave::show(app, ctx, offer),
         Dialog::Channels(files) => channels(app, ctx, files),
         Dialog::Shortcuts(form) => shortcuts::show(app, ctx, form),
+        Dialog::Collecting(job) => files::collecting(app, ctx, job),
+        Dialog::Missing(form) => files::missing_files(app, ctx, form),
     };
 }
 
@@ -559,7 +622,12 @@ fn unsaved(app: &mut App, ctx: &egui::Context, action: Pending) -> Option<Dialog
         Some(choice) => {
             // A cancelled or failed save keeps the project open.
             if choice == Choice::Save && !app.save() {
-                return None;
+                // One that is copying audio first carries on when it has.
+                let mut next = app.dialog.take();
+                if let Some(Dialog::Collecting(job)) = &mut next {
+                    job.then = Some(action);
+                }
+                return next;
             }
             app.perform(action, ctx);
             app.dialog.take()
@@ -801,8 +869,8 @@ fn running_device(app: &App, ui: &mut Ui) {
         return;
     };
     let shared = controller.shared();
-    let (input_latency, output_latency) = shared.latency();
     let frames = shared.buffer_frames();
+    let delay = hearing::Reported::new(shared.latency(), frames, shared.monitor_queue(), io.sample_rate(), io.input_info().is_some());
     ui.label(format!(
         "Running: {} at {} Hz, {frames} samples per buffer ({:.1} ms)",
         io.output_name(),
@@ -812,15 +880,14 @@ fn running_device(app: &App, ui: &mut Ui) {
     match io.input_info() {
         Some((name, rate, channels)) => {
             ui.label(format!("Input: {name} at {rate} Hz, {channels} channel(s)"));
-            ui.label(format!(
-                "Reported latency: input {:.1} ms + output {:.1} ms = {:.1} ms",
-                input_latency * 1000.0,
-                output_latency * 1000.0,
-                (input_latency + output_latency) * 1000.0
-            ));
+            if rate != io.sample_rate() {
+                let why = hearing::Silence::Rates { input: rate, output: io.sample_rate() };
+                ui.label(RichText::new(why.explain()).color(theme::SOLO));
+            }
+            ui.label(delay.describe());
         }
         None => {
-            ui.label(format!("Reported output latency: {:.1} ms", output_latency * 1000.0));
+            ui.label(delay.describe());
             ui.label("The input opens when a track is armed.");
         }
     }
@@ -843,12 +910,20 @@ fn running_device(app: &App, ui: &mut Ui) {
         "Windows audio (WASAPI, shared mode)."
     };
     ui.label(RichText::new(format!("In use: {driver}")).color(theme::TEXT_DIM));
+    ui.label(
+        RichText::new(
+            "These are the drivers' own figures, not a measurement. Wireless headphones add delay that \
+             Wren cannot see: to play live, use wired headphones on your interface.",
+        )
+        .color(theme::TEXT_DIM),
+    );
 }
 
 fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option<Dialog> {
     let mut apply = false;
     let mut cancel = false;
     let mut open_panel = false;
+    let mut calibrate = false;
     let running = app.audio.io.as_ref().filter(|io| io.is_asio()).map(|io| io.output_name().to_string());
     let modal = egui::Modal::new(Id::unique("audio-settings")).show(ctx, |ui| {
         ui.set_width(450.0);
@@ -881,14 +956,15 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
             device_picker(ui, "midi-input", &mut form.settings.midi_input, &form.midi_inputs, "None")
                 .on_hover_text("A keyboard that plays armed tracks with an instrument");
             ui.end_row();
-            ui.label("Recording offset");
-            ui.add(
-                egui::DragValue::new(&mut form.settings.record_offset_ms)
-                    .range(-500.0..=500.0)
-                    .speed(0.5)
-                    .suffix(" ms"),
-            )
-            .on_hover_text("Latency is compensated from what the driver reports. If takes still land late, raise this.");
+            ui.label("Recording delay");
+            let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();
+            calibrate = ui
+                .add_enabled(complete, egui::Button::new("Calibrate..."))
+                .on_hover_text(
+                    "Takes are lined up using the delay the driver reports. If they still land late or early, \
+                     measure what is left with a cable, or set it by hand. Applies these settings first.",
+                )
+                .clicked();
             ui.end_row();
         });
         if let Some(error) = &form.panel_error {
@@ -919,12 +995,15 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
             form.panel_opened |= form.panel_error.is_none();
         }
     }
-    if !apply {
+    if !apply && !calibrate {
         return Some(Dialog::Audio(form));
     }
+    // Reopening also picks up a sample rate changed in Windows since.
+    let rates_differ = app.audio.io.as_ref().is_some_and(|io| io.input_info().is_some() && !io.can_monitor());
     let reopen = form.settings.output_choice() != app.settings.output_choice()
         || app.audio.io.is_none()
         || app.audio.stalled()
+        || rates_differ
         || form.panel_opened;
     let new_input = !form.settings.use_asio && form.settings.input_device != app.settings.input_device;
     app.settings = form.settings;
@@ -940,7 +1019,7 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
             io.close_input(controller);
         }
     }
-    None
+    calibrate.then(|| app.begin_calibration())
 }
 
 /// What the mouse does, and the keys that cannot be changed.

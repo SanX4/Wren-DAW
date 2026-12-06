@@ -1,6 +1,6 @@
 //! The menu bar and the transport bar.
 
-use super::{Action, App, dialogs, theme};
+use super::{Action, App, dialogs, hearing, theme};
 use eframe::egui::{self, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use ld_core::time::format_clock;
 use ld_core::time::Grid;
@@ -39,6 +39,19 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 }
                 if item(ui, "Save as...", key(Action::SaveAs), true) {
                     app.save_as();
+                }
+                if ui
+                    .button("Collect files")
+                    .on_hover_text("Copies all the audio the song plays into its folder, and saves.")
+                    .clicked()
+                {
+                    ui.close();
+                    app.collect_files();
+                }
+                // Only looked for while the menu is open.
+                let lost = !ld_core::files::missing(&app.session.project).is_empty();
+                if item(ui, "Missing files...", "", lost) {
+                    app.show_missing_files();
                 }
                 ui.separator();
                 if item(ui, "Insert audio files...", key(Action::Import), true) {
@@ -131,8 +144,21 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Audio settings...", "", true) {
                     app.open_audio_settings();
                 }
+                if item(ui, "Input levels...", "", app.recording_from.is_none()) {
+                    // On Practice, the track being played there.
+                    let practised = (app.screen == super::practice::Screen::Practice).then_some(app.practice.track).flatten();
+                    app.open_input_levels(practised);
+                }
                 if item(ui, "Keyboard shortcuts...", "", true) {
                     app.dialog = Some(dialogs::Dialog::Shortcuts(Default::default()));
+                }
+                let mut copy = !app.settings.link_imports;
+                if ui
+                    .checkbox(&mut copy, "Copy imported audio into the project folder")
+                    .on_hover_text("A new song's audio is copied when it is first saved.")
+                    .changed()
+                {
+                    app.set_copy_imports(copy);
                 }
                 ui.checkbox(&mut app.metronome, "Metronome");
                 ui.checkbox(&mut app.snap, "Snap to grid");
@@ -365,14 +391,15 @@ const FIRST_READOUT_SECONDS: f64 = 0.5;
 const STEADY_MS: f64 = 0.75;
 const STEADY_CPU_PERCENT: f64 = 2.0;
 /// Wide enough for the usual figures, so the button does not change size.
-const READOUT_WIDTH: f32 = 190.0;
+const READOUT_WIDTH: f32 = 232.0;
 
 /// The latency and CPU figures in the audio readout. They are measured for
 /// every buffer, so what is shown is an average that changes only now and then.
 #[derive(Default)]
 pub(super) struct Readout {
-    /// The rate of the device the figures belong to, and whether it is ASIO.
-    device: Option<(u32, bool)>,
+    /// The rate of the device the figures belong to, whether it is ASIO, and
+    /// whether its input is open.
+    device: Option<(u32, bool, bool)>,
     next_look: f64,
     /// Sums of the measurements since the last look, and how many there were.
     sum_ms: f64,
@@ -385,7 +412,7 @@ pub(super) struct Readout {
 impl Readout {
     /// Takes this frame's measurements and returns the latency in milliseconds
     /// and the CPU load in percent to show.
-    fn feed(&mut self, now: f64, device: (u32, bool), ms: f64, cpu: f64) -> (f64, f64) {
+    fn feed(&mut self, now: f64, device: (u32, bool, bool), ms: f64, cpu: f64) -> (f64, f64) {
         // A device that has not run yet has nothing worth holding on to.
         if ms <= 0.0 {
             self.device = None;
@@ -419,20 +446,34 @@ impl Readout {
 }
 
 fn audio_summary(app: &mut App, ui: &mut Ui) {
+    // What the hover text adds about the delay.
+    let mut about_delay = String::new();
     let text = match (&app.audio.io, &app.audio.controller) {
         (Some(io), Some(controller)) => {
             let shared = controller.shared();
             let rate = f64::from(io.sample_rate());
-            let latency = shared.latency().1.max(f64::from(shared.buffer_frames()) / rate);
+            let input_open = io.input_info().is_some();
+            let delay = hearing::Reported::new(
+                shared.latency(),
+                shared.buffer_frames(),
+                shared.monitor_queue(),
+                io.sample_rate(),
+                input_open,
+            );
+            about_delay = format!("{}\n", delay.describe());
+            let plugins = shared.plugin_latency() as f64 / rate * 1000.0;
+            if plugins > 0.0 {
+                about_delay += &format!("Plugins add {plugins:.1} ms.\n");
+            }
             let now = ui.input(|i| i.time);
             let (ms, cpu) = app.readout.feed(
                 now,
-                (io.sample_rate(), io.is_asio()),
-                latency * 1000.0,
+                (io.sample_rate(), io.is_asio(), input_open),
+                delay.total(),
                 f64::from(shared.cpu_load()) * 100.0,
             );
             format!(
-                "{}{:.1} kHz  {ms:.0} ms  CPU {cpu:.0}%",
+                "{}{:.1} kHz  {} {ms:.0} ms  CPU {cpu:.0}%",
                 if io.is_asio() {
                     "ASIO  "
                 } else if io.is_exclusive() {
@@ -441,12 +482,14 @@ fn audio_summary(app: &mut App, ui: &mut Ui) {
                     ""
                 },
                 rate / 1000.0,
+                // The way in counts only once the input is open.
+                if input_open { "delay" } else { "out" },
             )
         }
         _ => "No audio device".to_string(),
     };
     let name = app.audio.io.as_ref().map_or("Click to choose a device", |io| io.output_name());
-    let hint = format!("{name}\nAudio settings");
+    let hint = format!("{name}\n{about_delay}Audio settings");
     let button = egui::Button::new(RichText::new(text).size(11.5)).min_size(Vec2::new(READOUT_WIDTH, 0.0));
     if ui.add(button).on_hover_text(hint).clicked() {
         app.open_audio_settings();
@@ -457,7 +500,7 @@ fn audio_summary(app: &mut App, ui: &mut Ui) {
 mod tests {
     use super::Readout;
 
-    const ASIO: (u32, bool) = (48_000, true);
+    const ASIO: (u32, bool, bool) = (48_000, true, true);
 
     /// Runs `seconds` of frames at 60 a second from `start`, with the CPU load
     /// and latency wobbling around the values given, and returns every change
@@ -503,6 +546,6 @@ mod tests {
         // Not running yet, then running.
         assert_eq!(readout.feed(0.0, ASIO, 0.0, 0.0), (0.0, 0.0));
         assert_eq!(readout.feed(0.1, ASIO, 14.0, 10.0), (14.0, 10.0));
-        assert_eq!(readout.feed(0.2, (44_100, false), 31.0, 3.0), (31.0, 3.0));
+        assert_eq!(readout.feed(0.2, (44_100, false, true), 31.0, 3.0), (31.0, 3.0));
     }
 }

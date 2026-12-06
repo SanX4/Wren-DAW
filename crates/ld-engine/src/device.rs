@@ -12,14 +12,17 @@
 //! itself. Changing them there can make the driver ask to be started again,
 //! which [`AudioIo::restart_requested`] passes on.
 
+use crate::calibrate;
 use crate::controller::{Controller, engine};
 use crate::processor::{MAX_BLOCK, MAX_INPUT_CHANNELS, MonitorFeed, Processor};
 use crate::record::{InputTap, RecordError, Recorder, Take, TakeRequest, compensated_start};
 use crate::shared::Shared;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, SampleFormat, SizedSample, StreamConfig};
+use ld_core::{InputRouting, TrackId};
 use rtrb::{Consumer, RingBuffer};
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,6 +51,8 @@ pub enum DeviceError {
     NotRecording,
     /// The engine did not accept a command, so the device has likely stopped.
     Unresponsive,
+    /// Some of a calibration test was not recorded.
+    LostInput,
     Record(RecordError),
 }
 
@@ -73,6 +78,7 @@ impl fmt::Display for DeviceError {
             DeviceError::AlreadyRecording => write!(f, "already recording"),
             DeviceError::NotRecording => write!(f, "not recording"),
             DeviceError::Unresponsive => write!(f, "the audio device is not responding"),
+            DeviceError::LostInput => write!(f, "some of the input was lost, so nothing could be measured"),
             DeviceError::Record(e) => e.fmt(f),
         }
     }
@@ -105,6 +111,24 @@ pub fn input_device_names() -> Vec<String> {
         .input_devices()
         .map(|devices| devices.map(|d| name_of(&d)).collect())
         .unwrap_or_default()
+}
+
+/// The Windows input that would be opened for `wanted`, which is not opened
+/// to find out.
+pub fn input_device_name(wanted: Option<&str>) -> Option<String> {
+    pick_device(wanted, false).ok().map(|d| name_of(&d))
+}
+
+/// A name for an audio setup, made of what bears on when its recordings land.
+/// Shared mode's buffers vary in size, so theirs is left out.
+fn name_setup(asio: bool, exclusive: bool, output: &str, input: &str, rate: u32, frames: u32) -> String {
+    if asio {
+        format!("ASIO: {output}, {rate} Hz, {frames} samples")
+    } else if exclusive {
+        format!("Windows exclusive: {output} + {input}, {rate} Hz, {frames} samples")
+    } else {
+        format!("Windows: {output} + {input}, {rate} Hz")
+    }
 }
 
 fn asio_host_id() -> Option<cpal::HostId> {
@@ -613,6 +637,14 @@ impl AudioIo {
         self.input.as_ref().map(|i| (i.name.as_str(), i.sample_rate, i.channels))
     }
 
+    /// A name for the setup in use: a delay measured on it holds for this one
+    /// and no other. `input` stands for the input while none is open.
+    pub fn setup_name(&self, input: &str) -> String {
+        let input = self.input.as_ref().map_or(input, |i| i.name.as_str());
+        let frames = self.shared.buffer_frames();
+        name_setup(self.asio, self.is_exclusive(), &self.output_name, input, self.config.sample_rate, frames)
+    }
+
     /// Monitoring needs both devices to run at the same rate.
     pub fn can_monitor(&self) -> bool {
         self.input.as_ref().is_some_and(|i| i.sample_rate == self.config.sample_rate)
@@ -794,6 +826,38 @@ impl AudioIo {
 
     /// Stops the transport and finishes the files.
     pub fn stop_recording(&mut self, controller: &mut Controller, manual_offset: f64) -> Result<RecordingResult, DeviceError> {
+        // The performer also plays along to audio that plugins have delayed.
+        let plugins = self.shared.plugin_latency() as f64 / f64::from(self.config.sample_rate);
+        self.finish_recording(controller, manual_offset, plugins)
+    }
+
+    /// Starts a calibration test: records one input from the start of the
+    /// timeline into `path`. The engine must be in calibration mode (see
+    /// [`Controller::set_calibrating`]), so that it plays the test clicks.
+    pub fn start_test(&mut self, controller: &mut Controller, channel: u16, path: PathBuf) -> Result<(), DeviceError> {
+        controller.seek(0.0);
+        let take = TakeRequest { track: TrackId(0), routing: InputRouting::Mono { channel }, path };
+        self.start_recording(controller, vec![take])
+    }
+
+    /// Ends a test once the playhead has passed [`calibrate::SECONDS`], and
+    /// gives the delay in seconds that the driver's figures leave out, or
+    /// `None` if the clicks did not come back.
+    pub fn finish_test(&mut self, controller: &mut Controller) -> Result<Option<f64>, DeviceError> {
+        // The clicks pass no plugin.
+        let result = self.finish_recording(controller, 0.0, 0.0)?;
+        if result.dropped_frames > 0 {
+            return Err(DeviceError::LostInput);
+        }
+        calibrate::heard(&result.takes, result.start).map_err(|e| DeviceError::Record(RecordError::File(e)))
+    }
+
+    fn finish_recording(
+        &mut self,
+        controller: &mut Controller,
+        manual_offset: f64,
+        plugin_delay: f64,
+    ) -> Result<RecordingResult, DeviceError> {
         let recorder = self.recorder.take().ok_or(DeviceError::NotRecording)?;
         controller.stop();
         let (ring, takes) = recorder.finish();
@@ -802,8 +866,7 @@ impl AudioIo {
 
         let own_rate = self.config.sample_rate;
         let (input_latency, device_latency) = self.shared.latency();
-        // The performer also plays along to audio that plugins have delayed.
-        let output_latency = device_latency + self.shared.plugin_latency() as f64 / f64::from(own_rate);
+        let output_latency = device_latency + plugin_delay;
         let began = self.shared.capture_start_ns.load(Acquire);
         let first = self.shared.first_input_ns.load(Acquire);
         let delay = first.saturating_sub(began) as f64 * 1.0e-9;
@@ -840,6 +903,15 @@ mod tests {
         assert_eq!(marks(), (true, false));
         status.report(cpal::Error::new(ErrorKind::StreamInvalidated));
         assert_eq!(marks(), (true, true));
+    }
+
+    #[test]
+    fn a_setup_is_named_by_what_bears_on_its_delay() {
+        let name = |asio, exclusive, frames| name_setup(asio, exclusive, "Out", "In", 48_000, frames);
+        assert_eq!(name(true, false, 128), "ASIO: Out, 48000 Hz, 128 samples");
+        assert_eq!(name(false, true, 144), "Windows exclusive: Out + In, 48000 Hz, 144 samples");
+        assert_eq!(name(false, false, 480), "Windows: Out + In, 48000 Hz");
+        assert_eq!(name(false, false, 441), name(false, false, 480));
     }
 
     #[test]

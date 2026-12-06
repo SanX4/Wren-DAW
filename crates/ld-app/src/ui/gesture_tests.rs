@@ -90,6 +90,15 @@ impl Harness {
         }
     }
 
+    /// The harness's own audio is not on disk, so a project opened from a file
+    /// says that it is missing.
+    fn close_missing_files(&mut self) {
+        self.settle();
+        assert!(matches!(self.app.dialog, Some(dialogs::Dialog::Missing(_))));
+        self.key(Key::Escape);
+        assert!(self.app.dialog.is_none());
+    }
+
     fn button(pos: Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) -> Event {
         Event::PointerButton { pos, button, pressed, modifiers }
     }
@@ -911,7 +920,7 @@ fn the_last_project_is_offered_at_the_next_start() {
     };
     let mut yes = next_start();
     yes.key(Key::Enter);
-    assert!(yes.app.dialog.is_none());
+    yes.close_missing_files();
     assert_eq!(yes.app.session.path, Some(file.clone()));
     assert_eq!(yes.app.session.project.tracks.len(), 3);
     assert!(!yes.app.playing, "the Enter that answered did nothing else");
@@ -1043,7 +1052,7 @@ fn unsaved_work_comes_back_after_a_crash_and_only_then() {
     assert!(matches!(next.app.dialog, Some(dialogs::Dialog::Recover(_))));
     next.settle();
     next.key(Key::Enter);
-    assert!(next.app.dialog.is_none());
+    next.close_missing_files();
     close(next.clip(clip).start, 4.0, 1.0e-9);
     assert!(next.app.session.is_dirty(), "restored work still needs saving");
     assert_eq!(copies(), 1, "now held under the new run");
@@ -1485,4 +1494,253 @@ fn the_effect_menu_leaves_out_instruments_and_the_track_menu_chooses_them() {
     h.app.session.set_instrument(first, "synth", None);
     let slot = &h.app.session.project.track(first).unwrap().fx[0];
     assert_eq!(slot.params.len(), ld_dsp::find("synth").unwrap().params.len());
+}
+
+/// A project with one file from outside its folder, not yet saved.
+fn song_with_outside_audio(folder: &std::path::Path) -> (Harness, TrackId, PathBuf) {
+    let source = folder.join("library").join("hit.wav");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let audio = AudioData::new(vec![vec![0.5; RATE as usize]], RATE);
+    ld_media::write_wav(&source, &audio, ld_media::WavFormat::Pcm16).unwrap();
+    let (mut h, ..) = Harness::new();
+    h.app.session = Session::new();
+    let track = h.app.session.project.tracks[0].id;
+    (h, track, source)
+}
+
+/// Runs frames until `done`, for work on other threads.
+fn wait_until(h: &mut Harness, what: &str, done: impl Fn(&Harness) -> bool) {
+    let began = Instant::now();
+    while !done(h) {
+        assert!(began.elapsed() < Duration::from_secs(10), "{what} did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+    h.settle();
+}
+
+fn paths(h: &Harness) -> Vec<PathBuf> {
+    h.app.session.project.media.iter().map(|m| m.path.clone()).collect()
+}
+
+#[test]
+fn audio_imported_into_a_saved_project_is_copied_into_its_folder() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let song = folder.0.join("song");
+    std::fs::create_dir_all(&song).unwrap();
+    let (mut h, track, source) = song_with_outside_audio(&folder.0);
+    h.app.session.path = Some(song.join("song.wren"));
+
+    h.app.import_files(vec![source.clone()], Some(track), 0.0);
+    wait_until(&mut h, "the import", |h| !h.app.session.project.media.is_empty());
+    let copy = song.join("audio").join("hit.wav");
+    assert_eq!(paths(&h), [copy.clone()]);
+    assert!(copy.is_file() && source.is_file(), "the original stays");
+    assert!(h.app.audio.library.get(&copy).is_some());
+
+    // The same file again plays the same copy.
+    h.app.import_files(vec![source.clone()], Some(track), 4.0);
+    wait_until(&mut h, "the second import", |h| h.app.session.project.tracks[0].clips.len() == 2);
+    assert_eq!(paths(&h), [copy]);
+    assert_eq!(std::fs::read_dir(song.join("audio")).unwrap().count(), 1);
+
+    // With copying off, the file is used where it is.
+    h.app.set_copy_imports(false);
+    std::fs::write(folder.0.join("library").join("other.wav"), std::fs::read(&source).unwrap()).unwrap();
+    let other = folder.0.join("library").join("other.wav");
+    h.app.import_files(vec![other.clone()], Some(track), 8.0);
+    wait_until(&mut h, "the third import", |h| h.app.session.project.tracks[0].clips.len() == 3);
+    assert_eq!(paths(&h)[1], other);
+    h.ctrl(Key::S);
+    assert!(h.app.dialog.is_none(), "saving in place copies nothing");
+
+    // Until it is asked for.
+    h.app.collect_files();
+    wait_until(&mut h, "collecting", |h| h.app.dialog.is_none());
+    assert_eq!(paths(&h)[1], song.join("audio").join("other.wav"));
+    assert!(!h.app.session.is_dirty());
+    let saved = ld_core::persist::load(&song.join("song.wren")).unwrap();
+    assert_eq!(saved.media[1].path, song.join("audio").join("other.wav"));
+    assert_ne!(h.app.session.undo_label(), Some("Collect files"));
+}
+
+#[test]
+fn the_first_save_copies_the_audio_and_undo_keeps_the_copies() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, track, source) = song_with_outside_audio(&folder.0);
+    h.app.import_files(vec![source.clone()], Some(track), 0.0);
+    wait_until(&mut h, "the import", |h| !h.app.session.project.media.is_empty());
+    assert_eq!(paths(&h), [source.clone()], "there is no folder to copy to yet");
+    let clip = h.app.session.project.tracks[0].clips[0].id;
+    h.app.session.begin("Move clip");
+    h.app.session.project.move_clip(clip, track, 2.0);
+    h.settle();
+
+    let song = folder.0.join("song");
+    std::fs::create_dir_all(&song).unwrap();
+    let file = song.join("song.wren");
+    assert!(!h.app.write_project(file.clone(), false), "the copy is still to be made");
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Collecting(_))));
+    wait_until(&mut h, "saving", |h| h.app.dialog.is_none());
+    let copy = song.join("audio").join("hit.wav");
+    assert!(file.is_file());
+    assert_eq!(paths(&h), [copy.clone()]);
+    assert_eq!(h.app.session.path, Some(file));
+    assert!(!h.app.session.is_dirty());
+    assert!(h.app.audio.library.get(&copy).is_some(), "it need not be read again");
+
+    h.ctrl(Key::Z);
+    assert_eq!(h.app.session.project.clip(clip).unwrap().start, 0.0);
+    assert_eq!(paths(&h), [copy], "undo does not go back to the file outside");
+}
+
+#[test]
+fn lost_files_are_listed_on_opening_and_found_again() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, ..) = Harness::new();
+    let audio = |path: &std::path::Path, seconds: u32| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let samples = AudioData::new(vec![vec![0.5; (RATE * seconds) as usize]], RATE);
+        ld_media::write_wav(path, &samples, ld_media::WavFormat::Pcm16).unwrap();
+    };
+    let old = folder.0.join("old");
+    let mut project = Project::default();
+    let track = project.add_track("");
+    for (i, name) in ["a.wav", "b.wav", "c.wav"].into_iter().enumerate() {
+        let media = project.add_media(old.join(name), 1.0, 1, RATE);
+        project.add_audio_clip(track, media, i as f64 * 2.0);
+    }
+    let file = folder.0.join("song.wren");
+    ld_core::persist::save(&project, &file).unwrap();
+
+    h.app.load_project(&file);
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Missing(_))));
+
+    // A search takes only what matches: c.wav there is another length.
+    let moved = folder.0.join("moved");
+    audio(&moved.join("deeper").join("a.wav"), 1);
+    audio(&moved.join("c.wav"), 3);
+    let (found, note) = h.app.relink_from_folder(&moved);
+    assert_eq!(found, 1);
+    assert!(note.unwrap().contains("not the right length"));
+    assert_eq!(paths(&h)[0], moved.join("deeper").join("a.wav"));
+    assert_eq!(paths(&h)[2], old.join("c.wav"));
+
+    // Picking one file finds the others beside it.
+    let picked = folder.0.join("picked");
+    audio(&picked.join("b renamed.wav"), 1);
+    audio(&picked.join("c.wav"), 1);
+    let note = h.app.relink_file(&old.join("b.wav"), &picked.join("b renamed.wav")).unwrap();
+    assert_eq!(note, None);
+    assert_eq!(paths(&h)[1..], [picked.join("b renamed.wav"), picked.join("c.wav")]);
+    assert!(ld_core::files::missing(&h.app.session.project).is_empty());
+    assert!(h.app.session.is_dirty());
+
+    h.app.dialog = None;
+    wait_until(&mut h, "loading", |h| paths(h).iter().all(|p| h.app.audio.library.get(p).is_some()));
+    h.app.session.cursor = 2.0;
+    h.loudest = 0.0;
+    h.app.play();
+    for _ in 0..20 {
+        h.frame(Vec::new());
+    }
+    assert!(h.loudest > 0.1, "the found file is heard: {}", h.loudest);
+    h.app.stop();
+
+    // One undo takes back one search.
+    h.app.undo();
+    assert_eq!(paths(&h)[1..], [old.join("b.wav"), old.join("c.wav")]);
+    assert_eq!(paths(&h)[0], moved.join("deeper").join("a.wav"));
+}
+
+#[test]
+fn a_chosen_file_that_differs_is_used_with_a_warning() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, ..) = Harness::new();
+    let lost = std::path::Path::new("C:\\wren-test\\tone.wav");
+    let text = folder.0.join("notes.wav");
+    std::fs::write(&text, "not audio").unwrap();
+    assert!(h.app.relink_file(lost, &text).is_err());
+    assert_eq!(paths(&h), [lost.to_path_buf()]);
+
+    let short = folder.0.join("short.wav");
+    let samples = AudioData::new(vec![vec![0.5; RATE as usize]], RATE);
+    ld_media::write_wav(&short, &samples, ld_media::WavFormat::Pcm16).unwrap();
+    let note = h.app.relink_file(lost, &short).unwrap();
+    assert!(note.unwrap().contains("not the same"));
+    assert_eq!(h.app.session.project.media[0].duration, 1.0);
+    // The item still reaches past the file's end, which plays as silence.
+    wait_until(&mut h, "loading", |h| h.app.audio.library.get(&short).is_some());
+    h.app.session.cursor = 4.0;
+    h.loudest = 0.0;
+    h.app.play();
+    for _ in 0..20 {
+        h.frame(Vec::new());
+    }
+    assert_eq!(h.loudest, 0.0);
+}
+
+#[test]
+fn what_waited_for_a_save_happens_only_if_every_copy_was_made() {
+    for blocked in [false, true] {
+        let folder = crate::recovery::tests::TempDir::new();
+        let (mut h, track, source) = song_with_outside_audio(&folder.0);
+        h.app.import_files(vec![source.clone()], Some(track), 0.0);
+        wait_until(&mut h, "the import", |h| !h.app.session.project.media.is_empty());
+        let song = folder.0.join("song");
+        std::fs::create_dir_all(&song).unwrap();
+        if blocked {
+            // A file where the audio folder should go.
+            std::fs::write(song.join("audio"), "in the way").unwrap();
+        }
+        let file = song.join("song.wren");
+        let mut job = h.app.start_collect(&file).expect("something to copy");
+        job.then = Some(dialogs::Pending::New);
+        h.app.dialog = Some(dialogs::Dialog::Collecting(job));
+        wait_until(&mut h, "saving", |h| h.app.dialog.is_none());
+
+        assert!(file.is_file(), "saved either way");
+        if blocked {
+            assert_eq!(paths(&h), [source], "the song still plays the original");
+            assert!(h.app.status.as_ref().is_some_and(|s| s.2 && s.0.contains("could not be copied")));
+        } else {
+            assert_eq!(h.app.session.path, None, "the new project was started");
+        }
+    }
+}
+
+#[test]
+fn the_calibration_window_silences_the_song_until_it_is_gone() {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    // The harness has no device, so the engine is driven past the window.
+    let hear = |h: &mut Harness| {
+        let controller = h.app.audio.controller.as_mut().unwrap();
+        controller.seek(2.5);
+        controller.play();
+        h.loudest = 0.0;
+        h.settle();
+        h.loudest
+    };
+    assert!(hear(&mut h) > 0.1);
+
+    let window = h.app.begin_calibration();
+    h.app.dialog = Some(window);
+    h.settle();
+    assert!(!h.widgets("Calibrate recording").is_empty());
+    assert!(!h.widgets("There is no audio device. Choose one in Options > Audio settings.").is_empty());
+    assert_eq!(hear(&mut h), 0.0, "neither the song nor anything on its way in");
+
+    h.key(Key::Escape);
+    assert!(h.app.dialog.is_none());
+    assert!(hear(&mut h) > 0.1);
+
+    // However the window goes, as when the program is asked to close.
+    let window = h.app.begin_calibration();
+    h.app.dialog = Some(window);
+    h.settle();
+    h.app.dialog = Some(dialogs::Dialog::About);
+    h.settle();
+    assert!(hear(&mut h) > 0.1);
 }

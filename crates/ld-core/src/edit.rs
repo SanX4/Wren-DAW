@@ -3,7 +3,7 @@
 
 use crate::model::*;
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl Project {
     pub(crate) fn alloc_id(&mut self) -> u64 {
@@ -104,6 +104,16 @@ impl Project {
 
     pub fn media(&self, id: MediaId) -> Option<&Media> {
         self.media.iter().find(|m| m.id == id)
+    }
+
+    /// Plays `to` wherever `from` was played.
+    pub fn relocate_media(&mut self, from: &Path, to: &Path) {
+        // Entries for one file must agree on how its channels are mixed.
+        let mixed = self.media.iter().find(|m| m.path == to).map(|m| m.mix_down);
+        for media in self.media.iter_mut().filter(|m| m.path == from) {
+            media.path = to.to_path_buf();
+            media.mix_down = mixed.unwrap_or(media.mix_down);
+        }
     }
 
     /// Length of the source behind a clip. `None` means unbounded or unknown.

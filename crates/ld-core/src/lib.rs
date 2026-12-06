@@ -8,6 +8,7 @@
 pub mod automation;
 mod blob;
 pub mod edit;
+pub mod files;
 pub mod folders;
 pub mod midi;
 pub mod history;

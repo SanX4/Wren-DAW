@@ -22,6 +22,11 @@ pub trait EffectProvider {
     /// `None` if the slot's plugin is not available. `running` tells whether the
     /// engine already runs a given instance in this slot.
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, running: &dyn Fn(u64) -> bool) -> Option<Supplied>;
+
+    /// Called before the first `supply` of an export with every plugin it will
+    /// ask for, so that they can be started side by side instead of one after
+    /// the other.
+    fn prefetch(&mut self, _slots: &[&FxSlot], _sample_rate: u32) {}
 }
 
 /// For when no plugins can be loaded. Their slots pass audio through.
