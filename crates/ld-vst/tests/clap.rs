@@ -371,6 +371,69 @@ fn a_clap_plugin_in_a_helper_exports_plays_and_keeps_its_settings() {
     assert!((steady_gain(&mut processor, &mut controller) - 1.25).abs() < 1.0e-6);
 }
 
+/// Polls until the plugin in the slot is running, as the editor does every
+/// frame, and gives the engine the project again when the host asks.
+#[cfg(windows)]
+fn wait_until_running(
+    host: &mut PluginHost,
+    controller: &mut ld_engine::Controller,
+    song: &mut Song,
+    seen: &mut u64,
+) -> bool {
+    for _ in 0..500 {
+        host.poll(&mut song.project);
+        if host.revision() != *seen {
+            *seen = host.revision();
+            assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), host));
+        }
+        if matches!(host.status(song.project.fx_slot(song.plugin).unwrap()), PluginStatus::Running { .. }) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+#[cfg(windows)]
+#[test]
+fn a_plugin_in_a_helper_can_load_in_the_background() {
+    let mut host = outside();
+    host.set_background_loading(true);
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(matches!(host.status(slot), PluginStatus::Waiting), "{:?}", host.status(slot));
+    assert_eq!(host.helper_process_id(song.plugin), None, "not there yet");
+    assert!(host.poll(&mut song.project).busy, "the editor keeps looking while it loads");
+    // Playing meanwhile passes audio through.
+    assert!((gain_now(&mut processor, &mut controller) - 1.0).abs() < 1.0e-6);
+
+    let mut seen = host.revision();
+    assert!(wait_until_running(&mut host, &mut controller, &mut song, &mut seen), "it joined in");
+    assert!(host.helper_process_id(song.plugin).is_some());
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    host.collect();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_plugin_still_loading_when_another_song_opens_is_dropped() {
+    let mut host = outside();
+    host.set_background_loading(true);
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, _processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    host.forget_all();
+    // The same slot number and kind in the next song, which must not be given
+    // what the last one asked for.
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+    host.poll(&mut song.project);
+    assert_eq!(host.helper_process_id(song.plugin), None);
+    let slot = song.project.fx_slot(song.plugin).unwrap();
+    assert!(matches!(host.status(slot), PluginStatus::Waiting), "{:?}", host.status(slot));
+}
+
 #[cfg(windows)]
 #[test]
 fn a_crashed_helper_goes_quiet_and_restarts_with_its_settings() {

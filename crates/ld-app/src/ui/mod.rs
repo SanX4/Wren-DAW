@@ -155,6 +155,9 @@ impl App {
             // Each plugin runs in its own copy of Wren, so a crash cannot take
             // the editor with it.
             app.plugins.set_helper(program);
+            // The song plays at once and each plugin joins in when it is loaded,
+            // instead of the window waiting for all of them.
+            app.plugins.set_background_loading(true);
             let inside = app.settings.plugins_inside.clone();
             app.plugins.set_inside(inside, &mut app.session.project);
         }

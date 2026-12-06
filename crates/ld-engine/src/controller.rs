@@ -86,6 +86,9 @@ impl Controller {
         if self.commands.slots() <= RESERVED_SLOTS {
             return false;
         }
+        // Plugins that are new to the engine can start side by side.
+        let plugin_slots: Vec<_> = project.fx_slots().filter(|s| Project::is_plugin_kind(&s.kind)).collect();
+        plugins.prefetch(&plugin_slots, self.sample_rate);
         let mut context = CompileContext {
             library,
             live_fx: &self.live_fx,

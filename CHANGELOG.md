@@ -57,6 +57,13 @@ release may change how things work.
   before. FLAC files are now made by Wren itself, with every frame encoded at the
   same time: about three times faster, with the same samples and about the same
   size. The message after an export says how long it took.
+- Opening a song with plugins no longer freezes the window. The song shows and
+  plays at once, and each plugin joins in when it has loaded, with **Loading...**
+  in its effect window until then. The plugins load together instead of one
+  after another: a song with three Archetype Nolly X took 24 to 28 seconds to
+  open with the window stuck, and they are all ready after 13 to 15. Until a
+  plugin has joined in, its track plays without it. Exports still wait for every
+  plugin.
 
 ### Fixed
 

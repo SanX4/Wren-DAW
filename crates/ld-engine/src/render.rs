@@ -181,9 +181,6 @@ pub fn prepare(
     }
     project.master.fx.retain(|f| !f.bypass);
 
-    let plugin_slots: Vec<_> = project.fx_slots().filter(|s| Project::is_plugin_kind(&s.kind) && !s.bypass).collect();
-    plugins.prefetch(&plugin_slots, rate);
-
     let (mut controller, mut processor) = engine(rate);
     controller.render_offline();
     let sent = controller.update_with_plugins(&project, library, LiveOptions::default(), plugins);

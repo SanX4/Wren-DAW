@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 /// Settings are read from a plugin this long after its last change, not on every
@@ -281,11 +281,29 @@ pub struct PluginHost {
     inside: HashSet<String>,
     /// Plugins that crashed or froze since the editor last asked, and why.
     stopped: Vec<(FxId, &'static str)>,
+    /// Plugins started ahead, side by side, for the slot that will ask for
+    /// them: the kind they were started as, and what came of it.
+    ready: HashMap<FxId, (String, Result<Loaded, String>)>,
+    /// Plugins in helper processes are loaded on worker threads, and the engine
+    /// gets each one when it is ready, instead of waiting for them all.
+    background: bool,
+    /// Plugins being loaded that way, by slot: a number for this attempt, so
+    /// that a late arrival for something since dropped is told apart, and the
+    /// kind asked for.
+    loading: HashMap<FxId, (u64, String)>,
+    next_attempt: u64,
+    arrivals: Sender<Arrival>,
+    arrived: Receiver<Arrival>,
 }
+
+/// A plugin a worker thread has finished loading, or failed to: the slot, the
+/// attempt and the result.
+type Arrival = (FxId, u64, Result<Loaded, String>);
 
 impl PluginHost {
     pub fn new(catalog: Catalog) -> Self {
         let (graveyard, dead) = channel();
+        let (arrivals, arrived) = channel();
         PluginHost {
             catalog,
             cache: None,
@@ -300,7 +318,21 @@ impl PluginHost {
             helper: None,
             inside: HashSet::new(),
             stopped: Vec::new(),
+            ready: HashMap::new(),
+            background: false,
+            loading: HashMap::new(),
+            next_attempt: 0,
+            arrivals,
+            arrived,
         }
+    }
+
+    /// Loads plugins that run in helper processes without waiting for them:
+    /// the project plays at once, and each plugin joins in when it is ready.
+    /// Only with a helper, and only on Windows. Without this, a plugin is
+    /// there when the engine is given the project.
+    pub fn set_background_loading(&mut self, on: bool) {
+        self.background = on && cfg!(windows);
     }
 
     /// Runs each plugin in its own copy of `program`, started with
@@ -340,6 +372,8 @@ impl PluginHost {
             }
         }
         self.failed.retain(|_, (kind, _)| !moved.contains(kind));
+        self.loading.retain(|_, (_, kind)| !moved.contains(kind));
+        self.ready.retain(|_, (kind, _)| !moved.contains(kind));
         self.revision += 1;
     }
 
@@ -352,6 +386,8 @@ impl PluginHost {
             }
         }
         self.failed.remove(&id);
+        self.loading.remove(&id);
+        self.ready.remove(&id);
         self.revision += 1;
     }
 
@@ -555,7 +591,8 @@ impl PluginHost {
     pub fn poll(&mut self, project: &mut Project) -> Polled {
         self.poll_scan();
         self.collect();
-        let mut polled = Polled { window_open: false, busy: self.scan.is_some() };
+        self.take_arrivals(project);
+        let mut polled = Polled { window_open: false, busy: self.scan.is_some() || !self.loading.is_empty() };
 
         // Forget plugins that are no longer in the project.
         let present = |id: &FxId, kind: &str| project.fx_slot(*id).is_some_and(|s| s.kind == kind);
@@ -567,6 +604,8 @@ impl PluginHost {
             keep
         });
         self.failed.retain(|id, (kind, _)| present(id, kind));
+        self.ready.retain(|id, (kind, _)| present(id, kind));
+        self.loading.retain(|id, (_, kind)| present(id, kind));
 
         for slot in project.fx_slots_mut() {
             let Some(live) = self.live.get_mut(&slot.id) else { continue };
@@ -610,6 +649,64 @@ impl PluginHost {
             polled.busy |= live.edited_at.is_some() || live.settling.is_some();
         }
         polled
+    }
+
+    /// Takes in the plugins worker threads have finished loading, so that the
+    /// next `supply` of their slots has them. The engine is given the project
+    /// again.
+    fn take_arrivals(&mut self, project: &Project) {
+        while let Ok((id, attempt, result)) = self.arrived.try_recv() {
+            if self.loading.get(&id).is_none_or(|(current, _)| *current != attempt) {
+                // Asked for before the project changed under it.
+                continue;
+            }
+            let Some((_, kind)) = self.loading.remove(&id) else { continue };
+            if project.fx_slot(id).is_some_and(|s| s.kind == kind) {
+                self.ready.insert(id, (kind, result));
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// Starts loading the plugins in `slots` that the engine does not run yet
+    /// and that have a helper process, each on a thread of its own, and
+    /// returns at once.
+    #[cfg(windows)]
+    fn load_in_background(&mut self, slots: &[&FxSlot], sample_rate: u32) {
+        let Some(helper) = self.helper.clone() else { return };
+        for slot in slots {
+            let wanted = crate::is_plugin(&slot.kind)
+                && !self.inside.contains(&slot.kind)
+                && !self.live.get(&slot.id).is_some_and(|l| l.kind == slot.kind)
+                && !self.failed.get(&slot.id).is_some_and(|f| f.0 == slot.kind)
+                && !self.ready.get(&slot.id).is_some_and(|r| r.0 == slot.kind)
+                && !self.loading.get(&slot.id).is_some_and(|l| l.1 == slot.kind);
+            let Some(entry) = self.catalog.find(&slot.kind).filter(|_| wanted) else { continue };
+            self.next_attempt += 1;
+            let attempt = self.next_attempt;
+            self.loading.insert(slot.id, (attempt, slot.kind.clone()));
+            let (id, kind, file, keyed) = (slot.id, slot.kind.clone(), entry.file.clone(), slot.sidechain.is_some());
+            let state: Option<Vec<u8>> = slot.state.as_ref().map(|s| s.bytes().to_vec());
+            let (helper, arrivals) = (helper.clone(), self.arrivals.clone());
+            std::thread::spawn(move || {
+                let started = crate::remote::start(&crate::remote::Request {
+                    helper: &helper,
+                    kind: &kind,
+                    file: &file,
+                    sample_rate,
+                    offline: false,
+                    keyed,
+                    state: state.as_deref(),
+                });
+                let loaded = started.map(|started| Loaded {
+                    plugin: Box::new(started.plugin),
+                    warning: started.warning.then_some(NOT_RESTORED),
+                    sidechain_input: started.sidechain_input,
+                    watch: Some(started.watch),
+                });
+                let _ = arrivals.send((id, attempt, loaded));
+            });
+        }
     }
 
     // ---- windows --------------------------------------------------------
@@ -679,6 +776,9 @@ impl PluginHost {
         }
         self.live.clear();
         self.failed.clear();
+        // What is still loading belongs to the project that has gone.
+        self.loading.clear();
+        self.ready.clear();
         // The next project numbers its slots alike.
         self.user_changes.clear();
     }
@@ -708,7 +808,78 @@ impl PluginHost {
     }
 }
 
+/// Starts the helper process of every slot that has one, all at once, and
+/// waits until each plugin is loaded. Loading a plugin takes a quarter of a
+/// second or more, and a project can have a dozen. With fewer than two there
+/// is nothing to gain, and nothing is started.
+#[cfg(windows)]
+fn start_together(
+    host: &PluginHost,
+    slots: &[&FxSlot],
+    sample_rate: u32,
+    offline: bool,
+) -> Vec<(FxId, String, Result<Loaded, String>)> {
+    let Some(helper) = host.helper.as_deref() else { return Vec::new() };
+    let jobs: Vec<(&FxSlot, crate::remote::Request)> = slots
+        .iter()
+        .filter(|slot| !host.inside.contains(&slot.kind))
+        .filter_map(|slot| {
+            let entry = host.catalog.find(&slot.kind)?;
+            let request = crate::remote::Request {
+                helper,
+                kind: &slot.kind,
+                file: &entry.file,
+                sample_rate,
+                offline,
+                keyed: slot.sidechain.is_some(),
+                state: slot.state.as_ref().map(Blob::bytes),
+            };
+            Some((*slot, request))
+        })
+        .collect();
+    if jobs.len() < 2 {
+        return Vec::new();
+    }
+    let results: Vec<Result<crate::remote::Started, String>> = std::thread::scope(|scope| {
+        let running: Vec<_> = jobs.iter().map(|(_, request)| scope.spawn(move || crate::remote::start(request))).collect();
+        running.into_iter().map(|job| job.join().unwrap_or_else(|_| Err("its helper failed".to_string()))).collect()
+    });
+    jobs.iter()
+        .zip(results)
+        .map(|((slot, _), result)| {
+            let loaded = result.map(|started| Loaded {
+                plugin: Box::new(started.plugin),
+                warning: started.warning.then_some(NOT_RESTORED),
+                sidechain_input: started.sidechain_input,
+                watch: Some(started.watch),
+            });
+            (slot.id, slot.kind.clone(), loaded)
+        })
+        .collect()
+}
+
 impl EffectProvider for PluginHost {
+    /// Plugins the engine does not run yet, such as those of a project that
+    /// has just been opened, are started together.
+    #[cfg(windows)]
+    fn prefetch(&mut self, slots: &[&FxSlot], sample_rate: u32) {
+        if self.background {
+            self.load_in_background(slots, sample_rate);
+            return;
+        }
+        self.ready.clear();
+        let new: Vec<&FxSlot> = slots
+            .iter()
+            .copied()
+            .filter(|slot| crate::is_plugin(&slot.kind))
+            .filter(|slot| !self.live.get(&slot.id).is_some_and(|l| l.kind == slot.kind))
+            .filter(|slot| !self.failed.get(&slot.id).is_some_and(|f| f.0 == slot.kind))
+            .collect();
+        for (id, kind, loaded) in start_together(self, &new, sample_rate, false) {
+            self.ready.insert(id, (kind, loaded));
+        }
+    }
+
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, running: &dyn Fn(u64) -> bool) -> Option<Supplied> {
         if !crate::is_plugin(&slot.kind) {
             return None;
@@ -743,7 +914,16 @@ impl EffectProvider for PluginHost {
             }
             None => slot,
         };
-        let Loaded { mut plugin, warning, sidechain_input, watch } = match self.load(slot, sample_rate, false) {
+        let ahead = self.ready.remove(&slot.id).filter(|(kind, _)| *kind == slot.kind).map(|(_, loaded)| loaded);
+        // Still loading: the slot passes audio through until the plugin joins in.
+        if ahead.is_none() && self.loading.get(&slot.id).is_some_and(|(_, kind)| *kind == slot.kind) {
+            return None;
+        }
+        let loaded = match ahead {
+            Some(loaded) => loaded,
+            None => self.load(slot, sample_rate, false),
+        };
+        let Loaded { mut plugin, warning, sidechain_input, watch } = match loaded {
             Ok(loaded) => loaded,
             Err(reason) => {
                 self.failed.insert(slot.id, (slot.kind.clone(), reason));
@@ -804,44 +984,10 @@ impl Offline<'_> {
 
 impl EffectProvider for Offline<'_> {
     /// Each plugin that has a helper process of its own is started at once.
-    /// Loading a plugin takes a quarter of a second or more, and a project
-    /// can have a dozen.
     #[cfg(windows)]
     fn prefetch(&mut self, slots: &[&FxSlot], sample_rate: u32) {
-        let host = &*self.host;
-        let Some(helper) = host.helper.as_deref() else { return };
-        let jobs: Vec<(FxId, crate::remote::Request)> = slots
-            .iter()
-            .filter(|slot| !host.inside.contains(&slot.kind))
-            .filter_map(|slot| {
-                let entry = host.catalog.find(&slot.kind)?;
-                let request = crate::remote::Request {
-                    helper,
-                    kind: &slot.kind,
-                    file: &entry.file,
-                    sample_rate,
-                    offline: true,
-                    keyed: slot.sidechain.is_some(),
-                    state: slot.state.as_ref().map(Blob::bytes),
-                };
-                Some((slot.id, request))
-            })
-            .collect();
-        if jobs.len() < 2 {
-            return;
-        }
-        let results: Vec<Result<crate::remote::Started, String>> = std::thread::scope(|scope| {
-            let running: Vec<_> = jobs.iter().map(|(_, request)| scope.spawn(move || crate::remote::start(request))).collect();
-            running.into_iter().map(|job| job.join().unwrap_or_else(|_| Err("its helper failed".to_string()))).collect()
-        });
-        for ((id, _), result) in jobs.iter().zip(results) {
-            let loaded = result.map(|started| Loaded {
-                plugin: Box::new(started.plugin),
-                warning: started.warning.then_some(NOT_RESTORED),
-                sidechain_input: started.sidechain_input,
-                watch: Some(started.watch),
-            });
-            self.started.insert(*id, loaded);
+        for (id, _, loaded) in start_together(self.host, slots, sample_rate, true) {
+            self.started.insert(id, loaded);
         }
     }
 

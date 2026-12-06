@@ -23,9 +23,9 @@ pub trait EffectProvider {
     /// engine already runs a given instance in this slot.
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, running: &dyn Fn(u64) -> bool) -> Option<Supplied>;
 
-    /// Called before the first `supply` of an export with every plugin it will
-    /// ask for, so that they can be started side by side instead of one after
-    /// the other.
+    /// Called before each round of `supply` calls with every plugin slot of the
+    /// project, so that the ones that are new can be started side by side
+    /// instead of one after the other.
     fn prefetch(&mut self, _slots: &[&FxSlot], _sample_rate: u32) {}
 }
 
