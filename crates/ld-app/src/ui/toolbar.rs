@@ -298,13 +298,13 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
             ui.separator();
             let position = app.position();
             let bars = app.session.project.format_bar_beat(position);
-            ui.add_sized(
-                [196.0, 28.0],
-                egui::Label::new(
-                    RichText::new(format!("{bars:>9}  {}", format_clock(position))).monospace().size(15.0),
-                )
-                .selectable(false),
-            );
+            // The song stands still while the count-in plays, so the clock says so.
+            let counting = app.audio.controller.as_ref().and_then(|c| c.counting_in());
+            let clock = match counting {
+                Some(beat) => RichText::new(format!("{:^22}", format!("Count-in {beat}"))).monospace().size(15.0).color(theme::RECORD),
+                None => RichText::new(format!("{bars:>9}  {}", format_clock(position))).monospace().size(15.0),
+            };
+            ui.add_sized([196.0, 28.0], egui::Label::new(clock).selectable(false));
             ui.separator();
 
             let mut tempo = app.session.project.tempo_bpm;
@@ -332,6 +332,20 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
             ui.separator();
             if theme::toggle(ui, app.metronome, "Click", theme::ACCENT, "Metronome") {
                 app.metronome = !app.metronome;
+            }
+            let mut bars = app.settings.count_in_bars;
+            egui::ComboBox::from_id_salt("count-in")
+                .width(92.0)
+                .selected_text(count_in_label(bars))
+                .show_ui(ui, |ui| {
+                    for choice in COUNT_IN_CHOICES {
+                        ui.selectable_value(&mut bars, choice, count_in_label(choice));
+                    }
+                })
+                .response
+                .on_hover_text("Clicks before recording starts, so you can get ready. Recording from the middle of playing starts at once.");
+            if bars != app.settings.count_in_bars {
+                app.set_count_in(bars);
             }
             if theme::toggle(ui, app.snap, "Snap", theme::ACCENT, "Snap to grid (hold Shift to bypass)") {
                 app.snap = !app.snap;
@@ -383,6 +397,17 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
 }
 
 /// How long the audio readout keeps its figures before looking again.
+/// Bars of count-in on offer.
+const COUNT_IN_CHOICES: [u32; 4] = [0, 1, 2, 4];
+
+fn count_in_label(bars: u32) -> String {
+    match bars {
+        0 => "Count-in off".to_string(),
+        1 => "Count-in 1 bar".to_string(),
+        n => format!("Count-in {n} bars"),
+    }
+}
+
 const READOUT_SECONDS: f64 = 2.0;
 /// The first look at a newly opened device comes sooner, as it is still settling.
 const FIRST_READOUT_SECONDS: f64 = 0.5;

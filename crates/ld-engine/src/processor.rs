@@ -58,6 +58,14 @@ struct Waiting {
     record: bool,
 }
 
+/// The clicks that come before a recording started from standing still. The
+/// song does not move and nothing is captured until they are done.
+struct CountIn {
+    /// Frames of it heard so far.
+    done: usize,
+    total: usize,
+}
+
 /// Things the audio thread is done with, returned so the UI thread frees them.
 pub(crate) enum Garbage {
     Graph(#[allow(dead_code)] Box<Graph>),
@@ -126,6 +134,8 @@ pub struct Processor {
     playing: bool,
     stopping: bool,
     waiting: Option<Waiting>,
+    /// Clicks being heard before a recording begins.
+    count_in: Option<CountIn>,
     position: i64,
     /// Transport declick level, 0 to 1.
     ramp: f32,
@@ -173,6 +183,7 @@ impl Processor {
             playing: false,
             stopping: false,
             waiting: None,
+            count_in: None,
             position: 0,
             ramp: 0.0,
             envelope: Box::new([0.0; MAX_BLOCK]),
@@ -202,6 +213,10 @@ impl Processor {
         while done < total {
             let longest = if self.graph.automated { AUTOMATION_BLOCK } else { MAX_BLOCK };
             let mut frames = (total - done).min(longest);
+            if let Some(count) = &self.count_in {
+                // Recording starts on the sample after the last click.
+                frames = frames.min((count.total - count.done).max(1));
+            }
             let loop_samples = self.active_loop();
             if let Some((_, end)) = loop_samples {
                 // Split the block so the jump back lands on the exact sample.
@@ -218,6 +233,12 @@ impl Processor {
             left[done..done + frames].copy_from_slice(&self.mix.left[..frames]);
             right[done..done + frames].copy_from_slice(&self.mix.right[..frames]);
             done += frames;
+            if let Some(count) = &mut self.count_in {
+                count.done += frames;
+                if count.done >= count.total {
+                    self.count_in = None;
+                }
+            }
             if self.rolling() {
                 let before = self.position;
                 self.position += frames as i64;
@@ -244,6 +265,10 @@ impl Processor {
     /// Ends a wait for the disk if enough has been read, or it has been long.
     fn wait_for_disk(&mut self, frames: usize) {
         let Some(waiting) = &mut self.waiting else { return };
+        // The count-in is not waiting for the disk.
+        if self.count_in.is_some() {
+            return;
+        }
         waiting.frames += frames;
         let given_up = waiting.frames > LONGEST_WAIT_SECONDS * self.sample_rate as usize;
         let record = waiting.record;
@@ -297,6 +322,11 @@ impl Processor {
         self.shared.position.store(self.position, Relaxed);
         self.shared.plugin_latency.store(self.graph.latency as u64, Relaxed);
         self.shared.playing.store(self.playing && !self.stopping, Release);
+        let beat = self.count_in.as_ref().map_or(0, |count| {
+            let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar).max(1.0);
+            (count.done as f64 / (count.total as f64 / beats)) as u32 + 1
+        });
+        self.shared.count_in_beat.store(beat, Release);
     }
 
     fn handle_commands(&mut self) {
@@ -335,7 +365,14 @@ impl Processor {
                 Command::Record => {
                     // While already playing there is nothing to wait for.
                     let wait = !self.playing || self.waiting.is_some();
+                    // Only a start from standing still is counted in.
+                    let fresh = !self.playing;
                     self.start();
+                    if fresh && self.graph.count_in_bars > 0 {
+                        let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar);
+                        let total = (beats * self.graph.samples_per_beat).round().max(1.0) as usize;
+                        self.count_in = Some(CountIn { done: 0, total });
+                    }
                     if wait {
                         self.waiting = Some(Waiting { frames: 0, record: true });
                     } else {
@@ -344,6 +381,7 @@ impl Processor {
                 }
                 Command::Stop => {
                     self.shared.capturing.store(false, Release);
+                    self.count_in = None;
                     self.release_notes();
                     if self.waiting.take().is_some() {
                         // Nothing has been heard, so there is nothing to fade.
@@ -594,6 +632,9 @@ impl Processor {
         // The practice click ignores the transport and plugin delay: it is
         // what the player follows, so it goes out as soon as possible.
         self.practice.render(left, right);
+        if let Some(count) = &self.count_in {
+            add_click(&self.graph, self.sample_rate, count.done as i64, left, right, &ALWAYS[..frames]);
+        }
     }
 
     /// What effects are told about the block that starts here.
@@ -871,6 +912,9 @@ fn run_fader(strip: &mut Strip, left: &mut [f32], right: &mut [f32], coefficient
     }
     strip.meter.push(peak[0], peak[1]);
 }
+
+/// A level of 1 all through a block.
+static ALWAYS: [f32; MAX_BLOCK] = [1.0; MAX_BLOCK];
 
 /// A short decaying tone on every beat, higher on the first beat of a bar. It is
 /// a pure function of position, so it stays exact across seeks and loops.

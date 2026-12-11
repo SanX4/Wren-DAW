@@ -59,7 +59,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 and CLAP effects and instruments with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. Each plugin runs in its own process, so one that crashes goes quiet instead of closing Wren. |
 | **Audio** | Windows audio in shared or exclusive mode, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
-| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports, and you can measure what that leaves out with a loopback cable. |
+| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click, a count-in of one to four bars. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports, and you can measure what that leaves out with a loopback cable. |
 | **Takes and comping** | Record over a part and both versions are kept as takes, in lanes under the track. With a loop on, each time round the loop is a take. Drag across a take to play that part of it; Wren crossfades the pieces where they meet. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
 | **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
@@ -200,6 +200,18 @@ an output of your interface to one of its inputs; a guitar cable works.
 The figure is kept for that setup: its driver type, devices and sample rate, and
 with ASIO or exclusive mode its buffer size. You can also type it there by hand.
 Your song is not heard while the window is open.
+
+### Get ready before a recording starts
+
+Choose **Count-in** in the toolbar, beside **Click**: **1 bar**, **2 bars** or
+**4 bars**. Then when you press record with the song standing still, Wren plays
+that many bars of clicks, with a higher one on the first beat, and the clock
+counts the beats (**Count-in 3**). Nothing is recorded and the song does not
+move until the last click is over, so your first note lands on the beat. The
+clicks follow the project's tempo and time signature, and you hear them even with
+**Click** off. Pressing stop during the count-in records nothing. Recording from
+the middle of playing, with the song already running, starts at once. The choice
+is kept for next time.
 
 ### Record several takes and keep the best parts
 

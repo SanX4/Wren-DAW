@@ -146,7 +146,7 @@ fn the_audio_callback_never_allocates_or_frees() {
     }
 
     let (mut controller, mut processor) = engine(SR);
-    let options = LiveOptions { metronome: true };
+    let options = LiveOptions { metronome: true, ..Default::default() };
     let (mut left, mut right) = (vec![0.0; 1_900], vec![0.0; 1_900]);
     let (mut input, feed) = rtrb::RingBuffer::new(65_536);
 

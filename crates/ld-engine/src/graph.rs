@@ -293,6 +293,8 @@ pub(crate) struct Graph {
     /// the mix, caused by plugins.
     pub latency: usize,
     pub metronome: bool,
+    /// See [`crate::LiveOptions::count_in_bars`].
+    pub count_in_bars: u32,
     /// Some setting follows automation, so blocks are kept short.
     pub automated: bool,
     /// False only for the placeholder a new processor starts with.
@@ -327,6 +329,7 @@ impl Graph {
             time_signature: (4, 4),
             latency: 0,
             metronome: false,
+            count_in_bars: 0,
             automated: false,
         }
     }
@@ -437,6 +440,7 @@ pub(crate) struct CompileContext<'a> {
     pub live_fx: &'a HashSet<FxKey>,
     pub meters: &'a mut MeterBank,
     pub metronome: bool,
+    pub count_in_bars: u32,
     pub plugins: &'a mut dyn EffectProvider,
     /// `None` when rendering offline, which needs nothing read ahead.
     pub streamer: Option<&'a mut Streamer>,
@@ -803,6 +807,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         time_signature: (project.time_signature.numerator.max(1), project.time_signature.denominator.max(1)),
         latency,
         metronome: context.metronome,
+        count_in_bars: context.count_in_bars,
         automated,
     };
     (graph, live)

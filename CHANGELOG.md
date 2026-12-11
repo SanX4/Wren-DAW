@@ -30,6 +30,14 @@ release may change how things work.
   see whether it arrives very low or hits full scale. Click an input to give it to
   the track. The input is opened for it only while the window is.
 
+- Count-in. **Count-in** in the toolbar, beside **Click**, plays one, two or
+  four bars of clicks before a recording that starts from standing still. The
+  song and the recording wait for the last click, so the first note lands on the
+  beat. The clicks follow the project's tempo and time signature and sound even
+  with **Click** off. The clock shows **Count-in** and the beat. Stop during it
+  records nothing, and recording while the song is already playing starts at
+  once. It is off until chosen, and the choice is kept.
+
 ### Changed
 
 - Copying imports is on by default. Before, Wren always used files where they

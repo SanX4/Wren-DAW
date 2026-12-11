@@ -140,6 +140,15 @@ impl App {
         }
     }
 
+    pub(super) fn set_count_in(&mut self, bars: u32) {
+        self.settings.count_in_bars = bars;
+        if cfg!(not(test)) {
+            if let Err(e) = self.settings.save() {
+                self.report_error(format!("Could not save settings: {e}"));
+            }
+        }
+    }
+
     pub(super) fn set_copy_imports(&mut self, copy: bool) {
         self.settings.link_imports = !copy;
         // Tests leave the real settings file alone.

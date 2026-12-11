@@ -1252,7 +1252,8 @@ impl App {
         if self.recording_from.is_some() {
             self.audio.take_recorded_midi(&mut self.midi_taken);
         }
-        self.audio.sync(&self.session.project, LiveOptions { metronome: self.metronome }, &mut self.plugins);
+        let options = LiveOptions { metronome: self.metronome, count_in_bars: self.settings.count_in_bars };
+        self.audio.sync(&self.session.project, options, &mut self.plugins);
         // So that long files are ready where playing would start.
         if let (false, Some(controller)) = (self.playing, &mut self.audio.controller) {
             controller.set_cursor(self.session.cursor);

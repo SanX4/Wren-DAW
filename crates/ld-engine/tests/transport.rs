@@ -169,7 +169,7 @@ fn fader_moves_are_smoothed() {
 fn the_metronome_clicks_on_the_beat() {
     let f = Fixture::new();
     let (mut controller, mut processor) = engine(SR);
-    controller.update(&f.project, &f.library, LiveOptions { metronome: true });
+    controller.update(&f.project, &f.library, LiveOptions { metronome: true, ..Default::default() });
     controller.play();
     let out = pull(&mut processor, 100_000);
     // 120 bpm: a beat every 24 000 samples, each click 30 ms long.

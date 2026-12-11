@@ -155,6 +155,13 @@ comp, and the engine, export and the item gestures only ever see that.
   ordinary clip of a single pass over empty time; otherwise each pass goes into
   the first lane free at that time, and audio already on the track that no take
   holds yet is copied into a lane first. Then the pass to play is comped in.
+- **Count-in.** `LiveOptions::count_in_bars` goes into the graph. A `Record`
+  from standing still starts a `CountIn` in the processor: the transport and the
+  disk wait stay as they are, `add_click` sounds the beats from sample 0 of the
+  count-in, and `process` splits its blocks so that the count-in ends on its last
+  sample. The next block begins capture and rolls from the position recording
+  was asked for. Stop clears it, and `Shared::count_in_beat` tells the UI which
+  beat is heard.
 - **Comping.** `Project::comp` copies the stretch of a take into the comp, cuts
   what was there, and overlaps the neighbours by `COMP_CROSSFADE` (10 ms) with
   matching fades, kept inside the take's audio.

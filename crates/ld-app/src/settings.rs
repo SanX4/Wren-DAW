@@ -41,6 +41,8 @@ pub struct Settings {
     /// Leave imported audio where it is, instead of copying it into the
     /// project's folder.
     pub link_imports: bool,
+    /// Bars of clicks before a recording starts from standing still; 0 is none.
+    pub count_in_bars: u32,
     /// The Practice screen's metronome and Speed Trainer.
     pub practice: PracticeSettings,
     /// The project file last opened or saved, offered again at the next start.
@@ -197,6 +199,15 @@ mod tests {
         assert_eq!((settings.record_offset("ASIO: a"), settings.record_offset("ASIO: b")), (7.0, 2.5));
         let text = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn the_count_in_is_kept_and_is_off_in_older_files() {
+        let old: Settings = serde_json::from_str(r#"{"output_device":"Speakers"}"#).unwrap();
+        assert_eq!(old.count_in_bars, 0);
+        let settings = Settings { count_in_bars: 2, ..Settings::default() };
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().count_in_bars, 2);
     }
 
     #[test]

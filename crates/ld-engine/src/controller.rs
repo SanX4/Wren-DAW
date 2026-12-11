@@ -21,6 +21,9 @@ const RESERVED_SLOTS: usize = 16;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LiveOptions {
     pub metronome: bool,
+    /// Bars of clicks before a recording that starts from standing still. The
+    /// song and the recording wait for them. 0 is none.
+    pub count_in_bars: u32,
 }
 
 pub struct Controller {
@@ -94,6 +97,7 @@ impl Controller {
             live_fx: &self.live_fx,
             meters: &mut self.meters,
             metronome: options.metronome,
+            count_in_bars: options.count_in_bars,
             plugins,
             streamer: self.streamer.as_mut(),
             unavailable: Vec::new(),
@@ -196,6 +200,12 @@ impl Controller {
         self.shared.capturing.load(Acquire)
     }
 
+    /// The beat of the count-in being heard, from 1, or `None` when no count-in
+    /// is running.
+    pub fn counting_in(&self) -> Option<u32> {
+        Some(self.shared.count_in_beat.load(Acquire)).filter(|&beat| beat > 0)
+    }
+
     /// Peaks since the last call. `None` selects the master bus.
     pub fn take_peaks(&self, strip: Option<TrackId>) -> (f32, f32) {
         self.meters.existing(strip).map_or((0.0, 0.0), |m| m.take())
@@ -296,5 +306,110 @@ mod tests {
         pass(&mut processor, 3.0);
         assert!(!controller.is_playing() && !controller.is_capturing());
         assert_eq!(controller.position(), 0.0);
+    }
+
+    /// An empty song at 120 BPM in 4/4, sent with a count-in of `bars`.
+    fn counted(bars: u32) -> (Controller, Processor) {
+        let (mut controller, processor) = engine(RATE);
+        let options = LiveOptions { count_in_bars: bars, ..Default::default() };
+        assert!(controller.update(&Project::default(), &MediaLibrary::new(RATE), options));
+        (controller, processor)
+    }
+
+    /// Runs `frames` frames and returns what came out.
+    fn run(processor: &mut Processor, frames: usize) -> Vec<f32> {
+        let mut left = vec![0.0; frames];
+        let mut right = left.clone();
+        processor.process(&mut left, &mut right);
+        left
+    }
+
+    #[test]
+    fn a_count_in_clicks_while_the_song_and_the_recording_wait() {
+        let (mut controller, mut processor) = counted(1);
+        controller.seek(3.0);
+        assert!(controller.record());
+        // A bar of 4/4 at 120 BPM is two seconds. After half of it, the second beat.
+        let first = run(&mut processor, 24_000);
+        assert!(first[..200].iter().any(|s| s.abs() > 0.1), "the first click is on the first sample");
+        assert!(controller.is_playing() && !controller.is_capturing());
+        assert_eq!(controller.counting_in(), Some(2), "the second beat is heard");
+        assert_eq!(controller.position(), 3.0, "the song stands still");
+        // The rest of the bar, then a quarter of a second of the recording.
+        let rest = run(&mut processor, 72_000 + 12_000);
+        assert!(controller.is_capturing());
+        assert_eq!(controller.counting_in(), None);
+        assert_eq!(controller.shared().capture_start.load(Relaxed), 3 * i64::from(RATE), "it begins where it was asked to");
+        assert_eq!(controller.position(), 3.25, "and the song moves on from the last click, to the sample");
+        assert!(rest[72_000..].iter().all(|s| *s == 0.0), "no more clicks: the metronome is off");
+    }
+
+    #[test]
+    fn the_recording_begins_on_the_beat_after_the_last_click() {
+        let (mut controller, mut processor) = counted(2);
+        assert!(controller.record());
+        // Two bars are four seconds; nothing is captured a block before that.
+        run(&mut processor, 4 * RATE as usize - 1);
+        assert!(!controller.is_capturing());
+        run(&mut processor, 1);
+        run(&mut processor, 1);
+        assert!(controller.is_capturing());
+        assert_eq!(controller.position(), 1.0 / f64::from(RATE));
+    }
+
+    #[test]
+    fn the_count_in_follows_the_tempo_and_the_bar() {
+        let mut project = Project::default();
+        project.set_tempo(90.0);
+        project.time_signature.numerator = 3;
+        let (mut controller, mut processor) = engine(RATE);
+        let options = LiveOptions { count_in_bars: 1, ..Default::default() };
+        assert!(controller.update(&project, &MediaLibrary::new(RATE), options));
+        assert!(controller.record());
+        // Three beats at 90 BPM take two seconds.
+        run(&mut processor, 2 * RATE as usize - 1);
+        assert!(!controller.is_capturing());
+        run(&mut processor, 2);
+        assert!(controller.is_capturing());
+    }
+
+    #[test]
+    fn nothing_is_counted_in_when_it_is_already_playing_or_when_off() {
+        let (mut controller, mut processor) = counted(1);
+        assert!(controller.play());
+        run(&mut processor, 4_800);
+        assert!(controller.record());
+        run(&mut processor, 480);
+        assert!(controller.is_capturing(), "recording from the middle of playing starts at once");
+        assert_eq!(controller.counting_in(), None);
+
+        let (mut controller, mut processor) = counted(0);
+        assert!(controller.record());
+        run(&mut processor, 480);
+        assert!(controller.is_capturing() && controller.counting_in().is_none());
+    }
+
+    #[test]
+    fn stopping_during_the_count_in_records_nothing_and_goes_quiet() {
+        let (mut controller, mut processor) = counted(1);
+        controller.seek(2.0);
+        assert!(controller.record());
+        run(&mut processor, 30_000);
+        assert!(controller.counting_in().is_some());
+        assert!(controller.stop());
+        let after = run(&mut processor, 96_000);
+        assert!(!controller.is_playing() && !controller.is_capturing());
+        assert_eq!(controller.counting_in(), None);
+        assert_eq!(controller.position(), 2.0);
+        assert!(after[200..].iter().all(|s| *s == 0.0), "the clicks stop");
+    }
+
+    #[test]
+    fn plain_playing_has_no_count_in() {
+        let (mut controller, mut processor) = counted(2);
+        assert!(controller.play());
+        run(&mut processor, 480);
+        assert_eq!(controller.counting_in(), None);
+        assert!(controller.position() > 0.0);
     }
 }

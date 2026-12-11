@@ -30,6 +30,8 @@ pub struct Shared {
     pub(crate) buffer_frames: AtomicU32,
     /// Frames of live input waiting between two devices with their own clocks.
     pub(crate) monitor_queue: AtomicU32,
+    /// The beat of the count-in being heard, from 1; 0 when there is none.
+    pub(crate) count_in_beat: AtomicU32,
     pub(crate) callbacks: AtomicU64,
     /// The loudest sample of each input channel since it was last asked for,
     /// as `f32` bits. These are never negative, so the bits order as the
@@ -67,6 +69,7 @@ impl Default for Shared {
             load_permille: AtomicU32::new(0),
             buffer_frames: AtomicU32::new(0),
             monitor_queue: AtomicU32::new(0),
+            count_in_beat: AtomicU32::new(0),
             callbacks: AtomicU64::new(0),
             input_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             practice_running: AtomicBool::new(false),
