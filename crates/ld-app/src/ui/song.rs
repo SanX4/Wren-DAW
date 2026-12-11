@@ -606,6 +606,25 @@ fn status_line(app: &App, recording: bool) -> String {
     }
 }
 
+/// "Record idea": one press saves a riff before it is forgotten.
+pub(super) fn idea_row(app: &mut App, ui: &mut Ui) {
+    let recording = app.recording_from.is_some();
+    let hint = app.keys.hint("Arm a track, start recording at once and name the file by the date and time", Action::RecordIdea);
+    ui.horizontal(|ui| {
+        let label = if recording { "Stop recording" } else { "Record idea" };
+        if pill(ui, label, recording, true, &hint, theme::RECORD).clicked() {
+            app.record_idea();
+        }
+        ui.add_space(6.0);
+        let words = match (&app.status, recording) {
+            (_, true) => "Recording. Press again to stop.".to_string(),
+            (Some((text, _, _)), _) if text.starts_with("Recorded") || text.starts_with("Recording to") => text.clone(),
+            _ => "Save a riff before you forget it: your last guitar track and effects, recording at once.".to_string(),
+        };
+        ui.label(RichText::new(words).size(12.5).color(P.text_dim));
+    });
+}
+
 /// A rounded button with a word on it.
 fn pill(ui: &mut Ui, label: &str, on: bool, enabled: bool, hint: &str, color: Color32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), P.text);
@@ -626,7 +645,7 @@ fn pill(ui: &mut Ui, label: &str, on: bool, enabled: bool, hint: &str, color: Co
             ink,
             Stroke::NONE,
         ));
-    } else if label == "Record" {
+    } else if label.starts_with("Record") {
         painter.circle_filled(icon, 5.5, if enabled { theme::RECORD } else { P.edge });
     } else {
         painter.rect_filled(Rect::from_center_size(icon, Vec2::splat(10.0)), CornerRadius::same(2), ink);

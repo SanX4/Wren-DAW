@@ -173,6 +173,31 @@ comp, and the engine, export and the item gestures only ever see that.
 - **File format.** Takes need format 4, so an earlier build refuses the file
   rather than dropping the takes when it saves.
 
+## Recording an idea
+
+`App::record_idea` (`ui/mod.rs`) is one press for what takes several. It calls
+`Audio::retry_input` so that a failing input is reported again, then
+`Session::prepare_idea`, then `start_recording_named`, the body of
+`start_recording`, which names the file; `start_recording` itself is the same
+with no name.
+
+- `Session::prepare_idea` picks the track: one armed audio track as it is, else
+  the track named `IDEA_TRACK` ("Idea"), else a blank default one ("Track 3",
+  nothing on it) renamed, else a new one. A track it makes or renames is given
+  `Settings::idea_setup` by `Project::set_recording_setup`, which copies the
+  effects with new ids and drops instruments and sidechains. This is one undo
+  step ("Record idea"). Arming and monitoring are live state and not undo steps,
+  and `Session::open` still disarms every track.
+- After a recording starts, `App::remember_setup` stores the first recorded
+  track's input and effects (plugin settings read with `capture_plugins`) in
+  `Settings::idea_setup`, which is saved only when it changed.
+- The cursor moves to the end of the Idea track's clips first, so that an idea is
+  not recorded over the last one. The count-in applies as for any recording.
+- `clock::now` gives the local time (Windows `GetLocalTime`; UTC elsewhere) and
+  `Stamp::idea_name` the `Idea YYYY-MM-DD HH-MM` name; `free_file` adds
+  ` (2)`, ` (3)` rather than overwrite. With several audio tracks armed, each
+  file also carries its track name.
+
 ## Folder tracks
 
 `ld-core/src/folders.rs`. A folder is a track with `folder` set; the tracks in

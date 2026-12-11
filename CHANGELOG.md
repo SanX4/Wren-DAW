@@ -9,6 +9,13 @@ release may change how things work.
 
 ### Added
 
+- **Record idea**: one button that saves a riff before you forget it. It arms
+  the track called **Idea** (made if there is none, with the input and effects of
+  the last audio track you recorded on), turns monitoring on, starts recording at
+  once and names the file by the date and time, such as `Idea 2026-12-12 14-30`.
+  It is in the toolbar, in the **Track** menu and on the Practice screen, and
+  **Ctrl+Shift+R** presses it. A track that is already armed is used as it is,
+  and a project still never opens with a track armed.
 - **Loop and slow down a song** on the Practice screen. Drop a song file there or
   press **Open a song...**, drag across its waveform to pick the hard part, and
   it loops. Play it at 50 to 100 percent, or any speed from 25 to 200, with the

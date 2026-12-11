@@ -63,6 +63,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click, a count-in of one to four bars. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports, and you can measure what that leaves out with a loopback cable. |
 | **Takes and comping** | Record over a part and both versions are kept as takes, in lanes under the track. With a loop on, each time round the loop is a take. Drag across a take to play that part of it; Wren crossfades the pieces where they meet. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
+| **Record idea** | One button, **Record idea**, saves a riff before you forget it: it arms a track with the input and effects you used last time, turns monitoring on, starts recording at once and names the file by the date and time, such as `Idea 2026-12-12 14-30`. It is in the toolbar and on the Practice screen, and Ctrl+Shift+R presses it. |
 | **Loop and slow a song** | Open a song file on the Practice screen and see its waveform. Drag out the hard part and it loops. Play it at 50, 60, 70, 80, 90 or 100 percent, or any speed from 25 to 200, and the pitch stays the same. Keep up to 12 named loops for each song; they are saved with the project. Record yourself over the loop with the guitar track's effects: each time round is a take. |
 | **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
 | **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. Imported audio is copied into the song's folder, **Collect files** gathers audio from elsewhere, and files that have gone missing can be found again. When you open Wren, it offers to reopen your last project. |
@@ -215,6 +216,28 @@ clicks follow the project's tempo and time signature, and you hear them even wit
 the middle of playing, with the song already running, starts at once. The choice
 is kept for next time.
 
+### Record an idea in one press
+
+Press **Record idea** (in the toolbar, in the **Track** menu, at the top of the
+Practice screen, or **Ctrl+Shift+R**). Wren does the rest:
+
+- If a track is armed already, it records on that one.
+- Otherwise it arms the track called **Idea**, or makes it (a new project's
+  empty **Track 1** is renamed **Idea**). A new **Idea** track gets the input and
+  effects of the last audio track you recorded on, copied. It has monitoring on,
+  so you hear yourself.
+- Recording starts at once, after the count-in if you set one. The file is called
+  `Idea 2026-12-12 14-30.wav` (a number follows if that minute is taken) and goes
+  in the project's `audio` folder. Each new idea goes after the earlier ones on
+  the **Idea** track.
+- Press the button, **Ctrl+Shift+R** or **Ctrl+R** again to stop.
+
+A project you open never has a track armed, so a file cannot switch your input
+on by itself: pressing the button is the yes. If the input cannot be opened, for
+example because its sample rate does not fit the output's, the status bar says
+why and nothing is recorded. Instrument tracks record notes and are not
+used for ideas.
+
 ### Record several takes and keep the best parts
 
 1. Arm a track and record a part. Record it again over the same place, as often
@@ -322,6 +345,7 @@ are. These are the keys Wren starts with:
 |---|---|
 | Space / Enter | Play or stop / pause |
 | Ctrl+R | Record armed tracks |
+| Ctrl+Shift+R | Record an idea: arm a track and record at once |
 | R | Loop playback on or off |
 | S | Split at the edit cursor |
 | M | Add a marker |

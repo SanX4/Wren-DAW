@@ -1,9 +1,25 @@
 //! What the user is editing: the project plus selection, cursor, clipboard and
 //! undo state. No UI code, so editing behaviour is testable.
 
-use ld_core::{Blob, Clip, ClipId, ClipSource, FxId, History, Media, Note, Project, Region, TrackId};
+use crate::settings::IdeaSetup;
+use ld_core::{Blob, Clip, ClipId, ClipSource, FxId, History, InputRouting, Media, Note, Project, Region, Track, TrackId};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+/// The track "Record idea" records on.
+pub const IDEA_TRACK: &str = "Idea";
+
+/// A track nobody has touched since it was added: still called "Track 3" or
+/// the like, with nothing on it.
+fn is_blank_default(track: &Track) -> bool {
+    let number = track.name.strip_prefix("Track ");
+    number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        && track.clips.is_empty()
+        && track.takes.is_empty()
+        && track.fx.is_empty()
+        && track.sends.is_empty()
+        && track.automation.is_empty()
+}
 
 /// A lost file and the one to play instead.
 pub struct Relink {
@@ -448,6 +464,50 @@ impl Session {
         }
         self.selected_track = Some(id);
         self.checkpoint();
+        id
+    }
+
+    /// Gets a track ready to record an idea on and returns it. A track that is
+    /// armed already is used as it is. Otherwise the track called "Idea" is
+    /// armed, with the input it was last set to and its effects. With none, a
+    /// new empty track from the start (still called "Track 1" and so on) is
+    /// renamed, or a new one is made, with `setup`: the input and effects used
+    /// the last time.
+    pub fn prepare_idea(&mut self, setup: Option<&IdeaSetup>) -> TrackId {
+        let song = self.project.song.as_ref().map(|s| s.track);
+        let usable = |t: &&Track| !t.folder && !t.has_instrument() && Some(t.id) != song;
+        if let Some(armed) = self.project.tracks.iter().filter(usable).find(|t| t.armed) {
+            return armed.id;
+        }
+        let existing = self.project.tracks.iter().filter(usable).find(|t| t.name == IDEA_TRACK).map(|t| t.id);
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let blank = self.project.tracks.iter().filter(usable).find(|t| is_blank_default(t)).map(|t| t.id);
+                self.begin("Record idea");
+                let (input, fx) = setup.map_or((InputRouting::default(), &[][..]), |s| (s.input, s.fx.as_slice()));
+                let id = match blank {
+                    Some(id) => {
+                        if let Some(track) = self.project.track_mut(id) {
+                            track.name = IDEA_TRACK.to_string();
+                        }
+                        // A track that is blank has nothing of its own to lose.
+                        if setup.is_some() {
+                            self.project.set_recording_setup(id, input, fx);
+                        }
+                        id
+                    }
+                    None => self.project.add_recording_track(IDEA_TRACK, input, fx),
+                };
+                self.checkpoint();
+                id
+            }
+        };
+        if let Some(track) = self.project.track_mut(id) {
+            track.armed = true;
+            track.monitor = true;
+        }
+        self.selected_track = Some(id);
         id
     }
 
@@ -1102,5 +1162,76 @@ mod tests {
         assert!(s.selection.is_empty());
         s.undo();
         assert_eq!(s.project.tracks.len(), 2);
+    }
+
+    fn setup() -> IdeaSetup {
+        let mut chain = Project::default();
+        let t = chain.add_track("x");
+        let amp = chain.add_fx(Some(t), "amp", Default::default()).unwrap();
+        let synth = chain.add_fx(Some(t), "synth", Default::default()).unwrap();
+        let mut fx = chain.track(t).unwrap().fx.clone();
+        fx[0].sidechain = Some(TrackId(99));
+        fx[1].instrument = true;
+        assert_ne!(amp, synth);
+        IdeaSetup { input: InputRouting::Mono { channel: 1 }, fx }
+    }
+
+    #[test]
+    fn an_idea_in_a_new_project_uses_the_empty_track_and_the_last_setup() {
+        let mut s = Session::new();
+        assert!(!s.project.tracks[0].armed);
+        let id = s.prepare_idea(Some(&setup()));
+        assert_eq!(s.project.tracks.len(), 1, "the empty Track 1 is used, not left beside a new one");
+        let track = s.project.track(id).unwrap();
+        assert_eq!(track.name, IDEA_TRACK);
+        assert!(track.armed && track.monitor);
+        assert_eq!(track.input, InputRouting::Mono { channel: 1 });
+        assert_eq!(track.fx.len(), 1, "an instrument is not copied");
+        assert_eq!(track.fx[0].kind, "amp");
+        assert_eq!(track.fx[0].sidechain, None);
+        assert_eq!(s.selected_track, Some(id));
+    }
+
+    #[test]
+    fn an_idea_next_to_real_tracks_makes_one_idea_track_and_reuses_it() {
+        let (mut s, first, _) = session_with_clip();
+        let id = s.prepare_idea(None);
+        assert_ne!(id, first);
+        assert_eq!(s.project.tracks.len(), 2);
+        let track = s.project.track(id).unwrap();
+        assert_eq!((track.name.as_str(), track.armed, track.monitor), (IDEA_TRACK, true, true));
+        assert_eq!(track.input, InputRouting::default(), "with nothing remembered, the first input");
+        assert!(!s.project.track(first).unwrap().armed, "the other tracks are left alone");
+        // Armed already: it is used as it is.
+        assert_eq!(s.prepare_idea(Some(&setup())), id);
+        assert_eq!(s.project.tracks.len(), 2);
+        // Opened again, it is not armed, and is armed and used again.
+        let mut again = Session::open(s.project.clone(), None);
+        assert!(again.project.tracks.iter().all(|t| !t.armed), "a file never switches the input on by itself");
+        assert_eq!(again.prepare_idea(None), id);
+        assert_eq!(again.project.tracks.len(), 2);
+        assert!(again.project.track(id).unwrap().armed);
+    }
+
+    #[test]
+    fn an_idea_goes_on_the_track_that_is_armed() {
+        let (mut s, first, _) = session_with_clip();
+        s.add_track();
+        s.project.track_mut(first).unwrap().armed = true;
+        let before = s.project.clone();
+        assert_eq!(s.prepare_idea(Some(&setup())), first);
+        assert_eq!(s.project, before, "nothing about the track changes");
+    }
+
+    #[test]
+    fn the_new_idea_track_is_one_undo_step_with_fresh_effect_ids() {
+        let (mut s, ..) = session_with_clip();
+        let id = s.prepare_idea(Some(&setup()));
+        assert_eq!(s.undo_label(), Some("Record idea"));
+        let ids: Vec<_> = s.project.fx_slots().map(|f| f.id).collect();
+        let unique: BTreeSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len());
+        s.undo();
+        assert!(s.project.track(id).is_none());
     }
 }

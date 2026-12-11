@@ -339,6 +339,8 @@ fn sheet(app: &mut App, ui: &mut Ui, width: f32, state: &PracticeState) {
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 let inner = width - 2.0 * PAD - 2.0;
                 ui.set_width(inner);
+                song::idea_row(app, ui);
+                divider(ui, PAD);
                 song::show(app, ui);
                 divider(ui, PAD);
                 let side_by_side = inner >= 820.0;

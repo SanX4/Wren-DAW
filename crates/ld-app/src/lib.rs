@@ -1,5 +1,6 @@
 //! The Wren application: editing session, background loading and the UI.
 
+pub mod clock;
 pub mod demo;
 pub mod loader;
 pub mod recovery;

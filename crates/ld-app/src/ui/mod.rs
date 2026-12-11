@@ -25,15 +25,16 @@ pub mod theme;
 mod toolbar;
 mod tracks;
 
+use crate::clock;
 use crate::loader::{Loader, Purpose, Request};
 use crate::stretcher::Stretcher;
 use crate::session::Session;
-use crate::settings::{Settings, documents_dir, portable_root, recovery_dir};
+use crate::settings::{IdeaSetup, Settings, documents_dir, portable_root, recovery_dir};
 use audio::{Audio, Pulse, Restarts};
 use shortcuts::{Action, Keymap};
 use eframe::egui::{self, Key, Modifiers};
 use ld_core::time::Grid;
-use ld_core::{ClipId, FxId, TrackId, persist};
+use ld_core::{ClipId, FxId, FxSlot, TrackId, persist};
 use ld_engine::{LiveOptions, StretchKey};
 use ld_engine::record::TakeRequest;
 use ld_vst::{PluginHost, PluginStatus};
@@ -588,6 +589,52 @@ impl App {
     }
 
     fn start_recording(&mut self) {
+        self.start_recording_named(None);
+    }
+
+    /// One press: gets a track ready to record on (see [`Session::prepare_idea`]),
+    /// starts recording, and names the file by the date and time. Pressed while
+    /// recording, it stops. The press is the user's yes to opening the input.
+    fn record_idea(&mut self) {
+        if self.recording_from.is_some() {
+            self.stop();
+            return;
+        }
+        if self.refuse_while_stalled() {
+            return;
+        }
+        // The input is tried again, so that a failure is told again.
+        self.audio.retry_input();
+        let track = self.session.prepare_idea(self.settings.idea_setup.as_ref());
+        // After what was recorded on the track before, not over it.
+        let end = self.session.project.track(track).map_or(0.0, |t| t.clips.iter().map(|c| c.start + c.length).fold(0.0, f64::max));
+        if end > 0.0 {
+            self.session.cursor = end;
+        }
+        self.start_recording_named(Some(clock::now().idea_name()));
+    }
+
+    /// Remembers the input and effects of the track that is being recorded on,
+    /// for the next new Idea track.
+    fn remember_setup(&mut self, track: TrackId) {
+        // The plugins hold their own settings until they are asked for them.
+        self.capture_plugins();
+        let Some(t) = self.session.project.track(track) else { return };
+        let setup = IdeaSetup { input: t.input, fx: t.fx.iter().filter(|s| !s.instrument).cloned().map(|s| FxSlot { sidechain: None, ..s }).collect() };
+        if self.settings.idea_setup.as_ref() != Some(&setup) {
+            self.settings.idea_setup = Some(setup);
+            // Tests leave the real settings file alone.
+            if cfg!(not(test)) {
+                if let Err(e) = self.settings.save() {
+                    self.report_error(format!("Could not save settings: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Starts recording on the armed tracks. With a `name` the file is called
+    /// that, as far as it is not taken already.
+    fn start_recording_named(&mut self, name: Option<String>) {
         if self.refuse_while_stalled() {
             return;
         }
@@ -612,6 +659,7 @@ impl App {
             }
         }
         let mut takes = Vec::new();
+        let recorded_on = audio.first().map(|a| a.0);
         let folder = self.recordings_dir();
         if !audio.is_empty() {
             if let Some(error) = self.audio.sync_input(&self.session.project, self.settings.input_device.as_deref(), false) {
@@ -623,12 +671,19 @@ impl App {
                 return;
             }
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let several = audio.len() > 1;
             takes = audio
                 .into_iter()
-                .map(|(track, name, routing, _)| TakeRequest {
+                .map(|(track, track_name, routing, _)| TakeRequest {
                     track,
                     routing,
-                    path: folder.join(format!("{}-{}-{stamp}.wav", safe_file_name(&name), track.0)),
+                    path: match &name {
+                        Some(name) => {
+                            let wanted = if several { format!("{name} {}", safe_file_name(&track_name)) } else { name.clone() };
+                            free_file(&folder, &wanted)
+                        }
+                        None => folder.join(format!("{}-{}-{stamp}.wav", safe_file_name(&track_name), track.0)),
+                    },
                 })
                 .collect();
         }
@@ -663,6 +718,9 @@ impl App {
                 self.recording_audio = with_audio;
                 self.midi_taken.clear();
                 self.view.resume_following();
+                if let Some(track) = recorded_on {
+                    self.remember_setup(track);
+                }
                 if with_audio {
                     self.info(format!("Recording to {}", folder.display()));
                 } else {
@@ -1102,6 +1160,7 @@ impl App {
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::Record => self.toggle_record(),
+            Action::RecordIdea => self.record_idea(),
             Action::NewTrack => {
                 self.session.add_track();
             }
@@ -1353,6 +1412,18 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 }
 
 /// A track name made safe to use in a file name.
+/// A path in `folder` for a WAV file called `name`, with a number after it if
+/// that name is taken.
+fn free_file(folder: &Path, name: &str) -> PathBuf {
+    let mut path = folder.join(format!("{name}.wav"));
+    let mut number = 2;
+    while path.exists() {
+        path = folder.join(format!("{name} ({number}).wav"));
+        number += 1;
+    }
+    path
+}
+
 fn safe_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()

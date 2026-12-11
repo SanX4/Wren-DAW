@@ -5,6 +5,7 @@
 //! A portable copy (one with `portable.txt` beside the program) keeps them in
 //! its own `Data` folder instead.
 
+use ld_core::{FxSlot, InputRouting};
 use ld_engine::PracticeSettings;
 use ld_engine::device::OutputChoice;
 use serde::{Deserialize, Serialize};
@@ -43,12 +44,22 @@ pub struct Settings {
     pub link_imports: bool,
     /// Bars of clicks before a recording starts from standing still; 0 is none.
     pub count_in_bars: u32,
+    /// The input and effects of the last audio track recorded on, which "Record
+    /// idea" gives a new Idea track.
+    pub idea_setup: Option<IdeaSetup>,
     /// The Practice screen's metronome and Speed Trainer.
     pub practice: PracticeSettings,
     /// The project file last opened or saved, offered again at the next start.
     pub last_project: Option<PathBuf>,
     /// Keyboard shortcuts that differ from the defaults, by action.
     pub shortcuts: BTreeMap<String, Vec<String>>,
+}
+
+/// How a track that was recorded on was set up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IdeaSetup {
+    pub input: InputRouting,
+    pub fx: Vec<FxSlot>,
 }
 
 /// The files kept in the settings folder.
@@ -199,6 +210,16 @@ mod tests {
         assert_eq!((settings.record_offset("ASIO: a"), settings.record_offset("ASIO: b")), (7.0, 2.5));
         let text = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn the_idea_setup_is_kept_and_is_absent_in_older_files() {
+        let old: Settings = serde_json::from_str(r#"{"output_device":"Speakers"}"#).unwrap();
+        assert_eq!(old.idea_setup, None);
+        let setup = IdeaSetup { input: InputRouting::Stereo { first_channel: 2 }, fx: Vec::new() };
+        let settings = Settings { idea_setup: Some(setup.clone()), ..Settings::default() };
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().idea_setup, Some(setup));
     }
 
     #[test]

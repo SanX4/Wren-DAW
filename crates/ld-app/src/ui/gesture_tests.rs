@@ -1879,3 +1879,72 @@ fn a_loop_and_its_speed_come_back_after_the_project_is_saved_and_opened() {
     let copy = wait_for_the_slowed_copy(&mut h);
     assert_eq!(copy.audio.frames(), (3.0 * f64::from(RATE) / 0.6).round() as usize, "2 s with half a second on each side, slowed");
 }
+
+/// A harness whose recordings go to a folder of its own.
+fn recording_harness(name: &str) -> (Harness, PathBuf) {
+    let (mut h, ..) = Harness::new();
+    let folder = std::env::temp_dir().join(format!("wren-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    h.app.session.path = Some(folder.join("song.wren"));
+    (h, folder)
+}
+
+#[test]
+fn one_press_arms_a_new_idea_track_and_says_why_it_cannot_record() {
+    let (mut h, folder) = recording_harness("idea");
+    let tracks = h.app.session.project.tracks.len();
+    assert!(h.app.session.project.tracks.iter().all(|t| !t.armed), "nothing is armed to begin with");
+    h.key_with(Key::R, Modifiers::COMMAND | Modifiers::SHIFT);
+    let project = &h.app.session.project;
+    assert_eq!(project.tracks.len(), tracks + 1);
+    let idea = project.tracks.last().unwrap();
+    assert_eq!((idea.name.as_str(), idea.armed, idea.monitor), ("Idea", true, true));
+    // The test has no sound card: the reason is shown, not swallowed.
+    let (message, _, is_error) = h.app.status.as_ref().expect("a message");
+    assert!(*is_error && message.contains("No audio device"), "{message}");
+    assert_eq!(h.app.recording_from, None);
+    // A second press uses the same track.
+    h.key_with(Key::R, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(h.app.session.project.tracks.len(), tracks + 1);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_button_is_in_the_toolbar() {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.settle();
+    assert_eq!(h.widgets("Record idea").len(), 1, "the toolbar button");
+}
+
+#[test]
+fn an_idea_file_is_named_by_the_time_and_never_overwrites() {
+    let folder = std::env::temp_dir().join(format!("wren-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let name = crate::clock::Stamp { year: 2026, month: 12, day: 12, hour: 14, minute: 30 }.idea_name();
+    let first = super::free_file(&folder, &name);
+    assert_eq!(first.file_name().unwrap().to_str(), Some("Idea 2026-12-12 14-30.wav"));
+    std::fs::write(&first, b"x").unwrap();
+    let second = super::free_file(&folder, &name);
+    assert_eq!(second.file_name().unwrap().to_str(), Some("Idea 2026-12-12 14-30 (2).wav"));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_setup_of_the_track_recorded_on_is_remembered() {
+    let (mut h, _folder) = recording_harness("setup");
+    let first = h.app.session.project.tracks[0].id;
+    h.app.session.project.track_mut(first).unwrap().input = ld_core::InputRouting::Mono { channel: 1 };
+    h.app.remember_setup(first);
+    let setup = h.app.settings.idea_setup.clone().expect("remembered");
+    assert_eq!(setup.input, ld_core::InputRouting::Mono { channel: 1 });
+    // The next idea track gets it.
+    h.app.session.project.track_mut(first).unwrap().armed = false;
+    h.app.session.project.tracks.retain(|t| t.id == first);
+    h.app.session.prepare_idea(h.app.settings.idea_setup.as_ref());
+    assert_eq!(h.app.session.project.tracks.len(), 2);
+    assert_eq!(h.app.session.project.tracks[1].input, ld_core::InputRouting::Mono { channel: 1 });
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("wren-setup-{}", std::process::id())));
+}

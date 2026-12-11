@@ -46,6 +46,31 @@ impl Project {
         id
     }
 
+    /// A new track at the end that records from `input` through a copy of
+    /// `fx`, ready to record: armed, with its input monitored. The copies get
+    /// ids of their own; an instrument or a sidechain is not kept.
+    pub fn add_recording_track(&mut self, name: &str, input: InputRouting, fx: &[FxSlot]) -> TrackId {
+        let id = self.add_track(name);
+        self.set_recording_setup(id, input, fx);
+        id
+    }
+
+    /// Gives `track` the input and a copy of the effects, armed with its input
+    /// monitored. Effects it had are replaced.
+    pub fn set_recording_setup(&mut self, track: TrackId, input: InputRouting, fx: &[FxSlot]) {
+        let chain: Vec<FxSlot> = fx
+            .iter()
+            .filter(|slot| !slot.instrument)
+            .map(|slot| FxSlot { id: FxId(self.alloc_id()), sidechain: None, ..slot.clone() })
+            .collect();
+        if let Some(track) = self.track_mut(track) {
+            track.input = input;
+            track.fx = chain;
+            track.armed = true;
+            track.monitor = true;
+        }
+    }
+
     /// Removes a track. Tracks that played into it play into the master
     /// instead, and sends and sidechains from or to it go.
     pub fn remove_track(&mut self, id: TrackId) -> Option<Track> {

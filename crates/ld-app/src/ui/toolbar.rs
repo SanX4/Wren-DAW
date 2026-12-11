@@ -109,6 +109,10 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "New track", key(Action::NewTrack), true) {
                     app.session.add_track();
                 }
+                let recording = app.recording_from.is_some();
+                if item(ui, if recording { "Stop recording" } else { "Record idea" }, key(Action::RecordIdea), true) {
+                    app.record_idea();
+                }
                 let selected = app.session.selected_track;
                 if item(ui, "Delete selected track", "", selected.is_some() && app.recording_from.is_none()) {
                     if let Some(track) = selected {
@@ -258,6 +262,14 @@ fn transport_button(ui: &mut Ui, icon: Icon, lit: Option<Color32>, hint: &str) -
     response.on_hover_text(hint).clicked()
 }
 
+/// The small "Record idea" button: one press to save a riff before it is lost.
+pub(super) fn idea_button(ui: &mut Ui, recording: bool, hint: &str) -> bool {
+    let (label, color) = if recording { ("Stop idea", theme::RECORD) } else { ("Record idea", theme::RECORD) };
+    let text = RichText::new(label).color(color).size(13.0);
+    let button = egui::Button::new(text).small().fill(if recording { theme::RECORD.gamma_multiply(0.25) } else { egui::Color32::TRANSPARENT });
+    ui.add(button).on_hover_text(hint).clicked()
+}
+
 pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
     egui::Panel::bottom("transport").exact_size(42.0).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
@@ -268,6 +280,7 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
                 ("Stop", Action::PlayStop),
                 ("Record armed tracks", Action::Record),
                 ("Loop playback", Action::Loop),
+                ("Record an idea at once: arms a track, starts recording and names the file by the date and time", Action::RecordIdea),
             ]
             .map(|(words, action)| app.keys.hint(words, action))
             .into();
@@ -293,6 +306,9 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
             let looping = app.session.project.loop_enabled;
             if transport_button(ui, Icon::Loop, looping.then_some(theme::LOOP), &keys[5]) {
                 app.toggle_loop();
+            }
+            if idea_button(ui, recording, &keys[6]) {
+                app.record_idea();
             }
 
             ui.separator();
