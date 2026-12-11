@@ -409,6 +409,66 @@ mod stretching {
         assert!((pitch(&left[S / 2..3 * S / 2]) - 220.0).abs() < 4.0);
         assert!(quiet(&left[2 * S + 100..]));
     }
+
+    /// A practice song of `samples`, as the Practice screen sets it up: the
+    /// file's own track is replaced by the song's.
+    fn song_of(f: &mut Fixture, samples: Vec<f32>, from: f64, to: f64, speed: f64) {
+        let (track, _) = f.track_with(samples, 0.0);
+        let media = f.project.media[0].id;
+        f.project.remove_track(track);
+        assert!(f.project.open_song(media));
+        f.project.set_song_range(from, to);
+        f.project.set_song_speed(speed);
+    }
+
+    #[test]
+    fn a_slowed_practice_loop_plays_only_its_part_at_the_same_pitch() {
+        // Three seconds of 440 Hz, then three of 880 Hz; the loop is the 880 Hz half.
+        let mut wave = sine(440.0, 3.0);
+        wave.extend(sine(880.0, 3.0));
+        let mut f = Fixture::new();
+        song_of(&mut f, wave, 3.0, 5.0, 0.5);
+        let clip = f.project.song_clip().unwrap().clone();
+        assert_eq!((clip.length, clip.part), (4.0, Some((2.5, 5.5))));
+        let keys = ld_engine::render::stretching(&f.project, &f.library, 0.0, 4.0);
+        assert_eq!(keys.len(), 1);
+        f.make_stretched();
+        let copy = f.library.get(&keys[0].path).unwrap();
+        let made = f.library.has_stretched(&keys[0]);
+        assert!(made && copy.audio.frames() == 6 * S, "the whole file was not stretched, only 3 s of it");
+
+        let (left, _) = f.render_to(4.5);
+        assert!(loud(&left[S / 4..4 * S - S / 4]), "sound all the way through the loop");
+        assert!((pitch(&left[S..3 * S]) - 880.0).abs() < 10.0, "the 880 Hz half, at its own pitch: {}", pitch(&left[S..3 * S]));
+        assert!(quiet(&left[4 * S + 100..]), "nothing after the loop");
+    }
+
+    #[test]
+    fn a_slowed_practice_loop_keeps_the_timing_of_what_is_in_it() {
+        // A click at 4 s in a file that is otherwise silent.
+        let mut wave = vec![0.0_f32; 8 * S];
+        for s in &mut wave[4 * S..4 * S + 240] {
+            *s = 0.9;
+        }
+        let mut f = Fixture::new();
+        song_of(&mut f, wave, 3.0, 6.0, 0.5);
+        f.make_stretched();
+        let (left, _) = f.render_to(6.5);
+        let loudest = left.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+        // One second into the loop at half speed is two seconds in.
+        let expected = 2 * S;
+        assert!(loudest.abs_diff(expected) < S / 20, "click at {loudest}, expected about {expected}");
+    }
+
+    #[test]
+    fn a_practice_loop_at_full_speed_needs_nothing_made() {
+        let mut f = Fixture::new();
+        song_of(&mut f, sine(440.0, 6.0), 1.0, 3.0, 1.0);
+        assert!(ld_engine::render::stretching(&f.project, &f.library, 0.0, 10.0).is_empty());
+        let (left, _) = f.render_to(2.5);
+        assert!(loud(&left[S / 4..2 * S - S / 4]));
+        assert!(quiet(&left[2 * S + 100..]));
+    }
 }
 
 mod midi {

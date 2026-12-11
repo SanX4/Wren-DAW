@@ -59,7 +59,7 @@ impl Fixture {
     /// does in the background.
     pub fn make_stretched(&mut self) {
         for key in ld_engine::render::stretching(&self.project, &self.library, 0.0, f64::MAX) {
-            let made = self.library.get(&key.path).unwrap().stretched(key.speed(), key.pitch(), &|| true).unwrap().unwrap();
+            let made = self.library.get(&key.path).unwrap().stretched(key.speed(), key.pitch(), key.part(), &|| true).unwrap().unwrap();
             self.library.insert_stretched(key, made);
         }
     }

@@ -21,7 +21,7 @@ pub use midi_file::{FileNote, FilePart, MidiFile, parse_midi, read_midi_file};
 pub use open::{Opened, Samples, open};
 pub use peaks::{Extent, Peaks};
 pub use resample::resample;
-pub use stretch::stretch;
+pub use stretch::{stretch, stretch_part};
 pub use export::{ExportFormat, FLAC_MAX_RATE, FileType, MP3_BIT_RATES, MP3_RATES, write_audio};
 pub use wav::{WavFormat, write_wav};
 

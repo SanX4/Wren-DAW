@@ -9,6 +9,16 @@ release may change how things work.
 
 ### Added
 
+- **Loop and slow down a song** on the Practice screen. Drop a song file there or
+  press **Open a song...**, drag across its waveform to pick the hard part, and
+  it loops. Play it at 50 to 100 percent, or any speed from 25 to 200, with the
+  pitch unchanged. A song keeps up to 12 named loops, saved with the project
+  along with the speed. **Record** puts you over the loop on the guitar track,
+  and each time round is a take. Only the loop is slowed down, so it is ready in
+  a moment however long the song is. **Enter** on the Practice screen plays and
+  stops the loop. A project with a practice song is saved in file format 5,
+  which Wren 0.4.0 and older do not open: they say it is too new instead of
+  losing the loops when they save.
 - A song's audio stays with the song. Imported files are copied into the `audio`
   folder beside the project file; in a song not saved yet they are copied at the
   first save, as are takes recorded before it. Originals are not moved or

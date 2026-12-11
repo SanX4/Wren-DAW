@@ -20,10 +20,25 @@ pub fn stretch(
     memory_frames: usize,
     keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<(Samples, Peaks)>, MediaError> {
+    stretch_part(audio, 0..audio.frames(), speed, semitones, memory_frames, keep_going)
+}
+
+/// [`stretch`] of only the frames in `part`. The result starts at the first of
+/// them. The sound just past the end of `part` is still heard by the library
+/// (it looks ahead a little), so the end is not cut dry.
+pub fn stretch_part(
+    audio: &Samples,
+    part: std::ops::Range<usize>,
+    speed: f64,
+    semitones: f64,
+    memory_frames: usize,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<Option<(Samples, Peaks)>, MediaError> {
     let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
     let channels = audio.channel_count().max(1);
     let rate = audio.sample_rate();
-    let frames = audio.frames();
+    let base = part.start.min(audio.frames());
+    let frames = part.end.min(audio.frames()).saturating_sub(base);
     let out_frames = (frames as f64 / speed).round() as usize;
 
     let mut stretcher = Stretch::preset_default(channels as u32, rate);
@@ -33,7 +48,7 @@ pub fn stretch(
 
     // As the library's own `exact`: start on the first frames, feed the rest
     // with silence after the end, and drop the output's own delay.
-    stretcher.seek(read(audio, 0, input_latency, channels)?, speed);
+    stretcher.seek(read(audio, base, input_latency, channels)?, speed);
     let mut sink = Sink::new(channels, rate, out_frames, memory_frames);
     let mut skip = output_latency;
     let mut fed = 0;
@@ -43,7 +58,7 @@ pub fn stretch(
             return Ok(None);
         }
         let count = PIECE.min(frames - fed);
-        let input = read(audio, input_latency + fed, count, channels)?;
+        let input = read(audio, base + input_latency + fed, count, channels)?;
         let made = (((fed + count) as f64 / speed).round() - (fed as f64 / speed).round()) as usize;
         out.clear();
         out.resize(made * channels, 0.0);
@@ -244,6 +259,68 @@ mod tests {
         let (mut left, mut right) = (vec![0.0; held.frames()], vec![0.0; held.frames()]);
         disk.read(0, &mut left, &mut right).unwrap();
         assert_eq!(left, held.left());
+    }
+
+    #[test]
+    fn a_plucked_note_slowed_to_seventy_percent_stays_clean() {
+        // A string at G3 with its harmonics, dying away: pitch kept, the same
+        // loudness, and no clicks or steps added.
+        let hz = 196.0;
+        let frames = 3 * RATE as usize;
+        let wave: Vec<f32> = (0..frames)
+            .map(|i| {
+                let t = i as f64 / f64::from(RATE);
+                let sum: f64 = (1..=6).map(|k| (std::f64::consts::TAU * hz * f64::from(k) * t).sin() / f64::from(k)).sum();
+                (0.35 * sum * (-t * 1.2).exp()) as f32
+            })
+            .collect();
+        let jump = |s: &[f32]| s.windows(2).fold(0.0_f32, |m, w| m.max((w[1] - w[0]).abs()));
+        let source = Samples::Memory(AudioData::new(vec![wave.clone()], RATE));
+        let (out, _) = stretch(&source, 0.7, 0.0, usize::MAX, &|| true).unwrap().unwrap();
+        let out = memory(&out).left();
+        assert_eq!(out.len(), (frames as f64 / 0.7).round() as usize);
+        // How much of the middle second is at a given pitch. Counting zero
+        // crossings would be fooled by the harmonics changing their phase.
+        let strength = |at: f64| {
+            let middle = &out[out.len() / 4..out.len() / 4 + RATE as usize];
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, s) in middle.iter().enumerate() {
+                let phase = std::f64::consts::TAU * at * i as f64 / f64::from(RATE);
+                re += f64::from(*s) * phase.cos();
+                im += f64::from(*s) * phase.sin();
+            }
+            (re * re + im * im).sqrt()
+        };
+        let (right, below, above) = (strength(hz), strength(hz * 0.97), strength(hz * 1.03));
+        assert!(right > below * 8.0 && right > above * 8.0, "pitch moved: {right} at {hz} Hz, {below} below, {above} above");
+        // The first second of the original, and the same sound in the copy.
+        let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+        let same_sound = &out[..(f64::from(RATE) / 0.7) as usize];
+        assert!((rms(same_sound) / rms(&wave[..RATE as usize]) - 1.0).abs() < 0.15, "level {} against {}", rms(same_sound), rms(&wave[..RATE as usize]));        assert!(jump(out) <= jump(&wave) * 1.3, "a step of {} where the original has {}", jump(out), jump(&wave));
+        assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn only_the_asked_for_part_is_stretched() {
+        // One second of 440 Hz, then two of 880 Hz.
+        let mut wave = sine(440.0, 1.0).left().to_vec();
+        wave.extend(sine(880.0, 2.0).left());
+        let source = Samples::Memory(AudioData::new(vec![wave], RATE));
+        let part = RATE as usize..RATE as usize * 3;
+        let (out, _) = stretch_part(&source, part, 0.5, 0.0, usize::MAX, &|| true).unwrap().unwrap();
+        let out = memory(&out);
+        assert_eq!(out.frames(), 4 * RATE as usize, "two seconds at half speed");
+        assert!((pitch(out.left()) - 880.0).abs() < 8.0, "{} Hz", pitch(out.left()));
+        // The very start is the part's own start, not the earlier tone.
+        let head = &out.left()[2000..8000];
+        let ups = head.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        assert!((ups as f64 / (6000.0 / f64::from(RATE)) - 880.0).abs() < 90.0, "start heard at {ups} cycles in 6000 frames");
+
+        // Asking for more than there is, or nothing, is safe.
+        let (past, _) = stretch_part(&source, RATE as usize * 2..RATE as usize * 9, 1.0, 0.0, usize::MAX, &|| true).unwrap().unwrap();
+        assert_eq!(memory(&past).frames(), RATE as usize);
+        let (none, _) = stretch_part(&source, 10 * RATE as usize..20 * RATE as usize, 1.0, 0.0, usize::MAX, &|| true).unwrap().unwrap();
+        assert_eq!(memory(&none).frames(), 0);
     }
 
     #[test]

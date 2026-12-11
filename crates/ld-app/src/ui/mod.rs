@@ -17,6 +17,7 @@ pub(super) mod levels;
 mod piano;
 mod metronome;
 mod practice;
+mod song;
 #[cfg(feature = "ui-test")]
 mod screenshot;
 mod shortcuts;
@@ -467,8 +468,15 @@ impl App {
                         .place_audio(path, duration, channels, source_rate, track, position, "Import audio");
                     self.batch_ends.insert(batch, position + duration);
                 }
+                Purpose::Song => {
+                    let new_file = !self.session.project.media.iter().any(|m| m.path == path);
+                    if new_file && file_channels > 2 {
+                        self.many_channels.push((path.clone(), file_channels));
+                    }
+                    self.song_loaded(path, duration, channels, source_rate);
+                }
                 Purpose::Take { track, start, looped } => {
-                    let lanes = |s: &Session| s.project.track(track).map_or(0, |t| t.takes.len());
+                    let lanes =|s: &Session| s.project.track(track).map_or(0, |t| t.takes.len());
                     let before = lanes(&self.session);
                     self.session.place_take(path, duration, channels, source_rate, track, start, looped);
                     // New takes are shown, to be comped.
@@ -1002,6 +1010,18 @@ impl App {
             self.ask_then(dialogs::Pending::Open(Some(project)), ctx);
             return;
         }
+        // On the Practice screen, an audio file is the song to practise.
+        if self.screen == practice::Screen::Practice {
+            match audio.iter().find(|p| has_extension(p, ld_media::IMPORT_EXTENSIONS)) {
+                Some(song) => self.open_song_file(song.clone()),
+                None => {
+                    if let Some(path) = audio.first() {
+                        self.report_error(format!("{} is not a supported audio file", path.display()));
+                    }
+                }
+            }
+            return;
+        }
         let (midi, audio): (Vec<_>, Vec<_>) = audio.into_iter().partition(|p| has_extension(p, ld_media::MIDI_EXTENSIONS));
         if !midi.is_empty() {
             let at = pointer.and_then(|p| self.view.lane_at(p, &self.session.project)).map(|(_, t)| self.snapped(t, false));
@@ -1119,7 +1139,7 @@ impl App {
             Action::Properties => self.properties = self.session.selection.iter().next().copied(),
             Action::ZoomIn => self.view.zoom_about_center(1.25),
             Action::ZoomOut => self.view.zoom_about_center(0.8),
-            Action::Click | Action::TempoUp | Action::TempoDown | Action::Tap => {
+            Action::Click | Action::TempoUp | Action::TempoDown | Action::Tap | Action::SongPlay => {
                 practice::shortcut(self, action, ctx);
             }
         }

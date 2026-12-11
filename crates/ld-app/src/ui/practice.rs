@@ -3,7 +3,7 @@
 //! to play through.
 
 use super::goal::{Beat, Goal};
-use super::{Action, App, hearing, metronome, theme, tracks};
+use super::{Action, App, hearing, metronome, song, theme, tracks};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, Vec2,
@@ -51,6 +51,8 @@ pub(super) struct Practice {
     tapped_at: f64,
     /// The celebration at the target tempo.
     pub goal: Goal,
+    /// The song to loop and slow down.
+    pub song: song::SongUi,
     /// Where Start was drawn last, so tests can click it.
     #[cfg(test)]
     pub start_rect: Option<Rect>,
@@ -188,6 +190,7 @@ pub(super) fn shortcut(app: &mut App, action: Action, ctx: &egui::Context) {
         Action::TempoUp => app.nudge_bpm(1.0),
         Action::TempoDown => app.nudge_bpm(-1.0),
         Action::Tap => app.tap(ctx.input(|i| i.time)),
+        Action::SongPlay => app.toggle_song(),
         _ => {}
     }
 }
@@ -336,6 +339,8 @@ fn sheet(app: &mut App, ui: &mut Ui, width: f32, state: &PracticeState) {
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 let inner = width - 2.0 * PAD - 2.0;
                 ui.set_width(inner);
+                song::show(app, ui);
+                divider(ui, PAD);
                 let side_by_side = inner >= 820.0;
                 let gap = 2.0 * PAD + 1.0;
                 let column = if side_by_side { (inner - gap) / 2.0 } else { inner };
@@ -402,7 +407,7 @@ fn divider(ui: &mut Ui, pad: f32) {
 }
 
 /// A section's name, with one plain line saying what it is for.
-fn section_title(ui: &mut Ui, title: &str, purpose: &str) {
+pub(super) fn section_title(ui: &mut Ui, title: &str, purpose: &str) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.label(RichText::new(title).size(15.0).strong().color(P.text));
@@ -739,9 +744,9 @@ fn segmented<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options:
     changed
 }
 
-const LABEL_WIDTH: f32 = 64.0;
+pub(super) const LABEL_WIDTH: f32 = 64.0;
 
-fn field_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+pub(super) fn field_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_WIDTH, 26.0), Sense::hover());
         ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), P.text_dim);
@@ -945,7 +950,10 @@ fn trainer_card(app: &mut App, ui: &mut Ui, state: &PracticeState) {
 }
 
 fn guitar_card(app: &mut App, ui: &mut Ui) {
-    let tracks: Vec<(TrackId, String)> = app.session.project.tracks.iter().map(|t| (t.id, t.name.clone())).collect();
+    // The song's own track is not the one the guitar plays through.
+    let song_track = app.session.project.song.as_ref().map(|s| s.track);
+    let tracks: Vec<(TrackId, String)> =
+        app.session.project.tracks.iter().filter(|t| Some(t.id) != song_track).map(|t| (t.id, t.name.clone())).collect();
     if tracks.is_empty() {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Add a track to play your guitar through its effects.").color(P.text_dim));
@@ -957,7 +965,7 @@ fn guitar_card(app: &mut App, ui: &mut Ui) {
     }
     let valid = app.practice.track.filter(|id| tracks.iter().any(|(t, _)| t == id));
     let chosen = valid
-        .or_else(|| app.session.project.tracks.iter().find(|t| t.armed).map(|t| t.id))
+        .or_else(|| app.session.project.tracks.iter().find(|t| t.armed && Some(t.id) != song_track).map(|t| t.id))
         .or(app.session.selected_track.filter(|id| tracks.iter().any(|(t, _)| t == id)))
         .unwrap_or(tracks[0].0);
     app.practice.track = Some(chosen);

@@ -57,7 +57,9 @@ impl From<serde_json::Error> for PersistError {
 pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
     let mut stored = project.clone();
     // The oldest format that holds everything, so older builds open what they can.
-    stored.format_version = if project.has_takes() || project.has_automation() || project.has_stretched_clips() || project.has_midi() {
+    stored.format_version = if project.song.is_some() {
+        5
+    } else if project.has_takes() || project.has_automation() || project.has_stretched_clips() || project.has_midi() {
         4
     } else if project.has_routing() {
         3
@@ -214,6 +216,9 @@ pub(crate) fn sanitize(project: &mut Project) {
                 clip.offset = time(clip.offset);
                 clip.speed = if clip.speed.is_finite() { clip.speed.clamp(MIN_CLIP_SPEED, MAX_CLIP_SPEED) } else { 1.0 };
                 clip.pitch = if clip.pitch.is_finite() { clip.pitch.clamp(-MAX_CLIP_PITCH, MAX_CLIP_PITCH) } else { 0.0 };
+                clip.part = clip
+                    .part
+                    .filter(|(from, to)| from.is_finite() && to.is_finite() && *from >= 0.0 && to > from && !clip.is_midi());
                 if clip.is_midi() {
                     (clip.speed, clip.pitch) = (1.0, 0.0);
                     let mut notes: Vec<crate::Note> = clip.notes.drain(..).filter_map(crate::Note::sanitized).collect();
@@ -223,6 +228,7 @@ pub(crate) fn sanitize(project: &mut Project) {
                     clip.notes.clear();
                 }
                 clip.length = time(clip.length).max(MIN_CLIP_LENGTH);
+                clip.fit_part();
                 clip.gain_db = volume(clip.gain_db);
                 clip.fade_in = time(clip.fade_in);
                 clip.fade_out = time(clip.fade_out);
@@ -306,6 +312,7 @@ pub(crate) fn sanitize(project: &mut Project) {
         highest = highest.max(marker.id.0);
         marker.position = time(marker.position);
     }
+    project.sanitize_song();
     project.next_id = project.next_id.max(highest.saturating_add(1));
 }
 
@@ -505,6 +512,98 @@ pub(crate) mod tests {
         let version = serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap()["format_version"].clone();
         assert_eq!(version, 4, "an older build would drop the automation when saving");
         assert_eq!(load(&file).unwrap(), project);
+    }
+
+    fn format_of(file: &Path) -> u64 {
+        serde_json::from_str::<serde_json::Value>(&fs::read_to_string(file).unwrap()).unwrap()["format_version"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn a_practice_song_with_its_loops_survives_saving_and_needs_format_5() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 1, "a project without a song is written as before");
+        assert!(!fs::read_to_string(&file).unwrap().contains("song"));
+
+        let media = project.add_media(dir.0.join("audio").join("practice.wav"), 180.0, 2, 44_100);
+        assert!(project.open_song(media));
+        project.set_song_range(61.5, 77.25);
+        project.add_song_loop();
+        project.set_song_range(100.0, 112.0);
+        project.rename_song_loop(1, "Solo");
+        project.set_song_speed(0.7);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 5, "an older build would lose the loops when saving");
+        let loaded = load(&file).unwrap();
+        assert_eq!(loaded, project);
+        let song = loaded.song.as_ref().unwrap();
+        assert_eq!((song.speed, song.current, song.loops.len()), (0.7, 1, 2));
+        assert_eq!((song.loops[0].start, song.loops[0].end), (61.5, 77.25));
+        assert_eq!(song.loops[1].name, "Solo");
+        // The clip that plays it came back as it was, ready to stretch the same part.
+        let clip = loaded.song_clip().unwrap();
+        assert_eq!((clip.offset, clip.speed, clip.part), (100.0, 0.7, Some((99.5, 112.5))));
+        assert_eq!(loaded.loop_region, Some(Region::new(0.0, 12.0 / 0.7)));
+    }
+
+    #[test]
+    fn a_song_file_is_turned_away_by_a_build_that_reads_up_to_format_4() {
+        // Older builds compare the number before reading anything else, so a
+        // format 5 file gets their "newer format" message, not a silent loss.
+        let value: serde_json::Value = serde_json::from_str(r#"{"format_version": 5}"#).unwrap();
+        let found = value.get("format_version").and_then(|v| v.as_u64()).unwrap();
+        assert!(found > 4 && found <= u64::from(FORMAT_VERSION));
+        let newer: serde_json::Value = serde_json::from_str(r#"{"format_version": 6}"#).unwrap();
+        assert!(matches!(check_version(&newer), Err(PersistError::NewerFormat { found: 6 })));
+    }
+
+    #[test]
+    fn projects_from_before_the_song_still_open() {
+        let dir = TempDir::new();
+        let file = dir.0.join("old.wren");
+        fs::write(
+            &file,
+            r#"{
+              "format_version": 4,
+              "media": [{"id": 1, "path": "a.wav", "name": "a", "duration": 8, "channels": 1, "sample_rate": 48000}],
+              "tracks": [{"id": 2, "clips": [{"id": 3, "name": "a", "start": 0, "length": 8, "speed": 0.5, "source": {"type": "audio", "media": 1}}]}]
+            }"#,
+        )
+        .unwrap();
+        let p = load(&file).unwrap();
+        assert!(p.song.is_none());
+        assert_eq!(p.tracks[0].clips[0].part, None, "a clip stretched whole stays so");
+        assert_eq!(p.tracks[0].clips[0].speed, 0.5);
+    }
+
+    #[test]
+    fn a_damaged_song_and_clip_part_are_repaired_when_loading() {
+        let dir = TempDir::new();
+        let file = dir.0.join("bad.wren");
+        fs::write(
+            &file,
+            r#"{
+              "format_version": 5,
+              "media": [{"id": 1, "path": "a.wav", "name": "a", "duration": 60, "channels": 1, "sample_rate": 48000}],
+              "tracks": [{"id": 2, "clips": [
+                {"id": 3, "name": "a", "start": 0, "offset": 10, "length": 10, "speed": 0.5, "part": [20, 30], "source": {"type": "audio", "media": 1}},
+                {"id": 4, "name": "b", "start": 20, "offset": 10, "length": 5, "speed": 0.5, "part": [9, 13], "source": {"type": "audio", "media": 1}}
+              ]}],
+              "song": {"media": 1, "track": 2, "clip": 4, "speed": 9, "current": 5,
+                       "loops": [{"name": "x", "start": 70, "end": 5}]}
+            }"#,
+        )
+        .unwrap();
+        let p = load(&file).unwrap();
+        // Clip 3 plays 10..15 of the file, outside the part 20..30: the part goes.
+        assert_eq!(p.tracks[0].clips[0].part, None);
+        // Clip 4 plays 10..12.5, inside 9..13: the part stays.
+        assert_eq!(p.tracks[0].clips[1].part, Some((9.0, 13.0)));
+        let song = p.song.unwrap();
+        assert_eq!((song.speed, song.current), (2.0, 0));
+        assert_eq!((song.loops[0].start, song.loops[0].end), (5.0, 60.0));
     }
 
     #[test]

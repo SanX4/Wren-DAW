@@ -1179,6 +1179,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
                 let longest = app.session.project.source_duration(source).map_or(0.0, |d| (d - length).max(0.0));
                 if let Some(c) = app.session.project.clip_mut(*clip) {
                     c.offset = (from_offset - (time - anchor_time) * c.speed).clamp(0.0, longest);
+                    c.fit_part();
                 }
             }
         }

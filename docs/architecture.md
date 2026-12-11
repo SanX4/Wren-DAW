@@ -200,6 +200,53 @@ In the editor, `stretcher.rs` makes copies on two worker threads for every key
 the project uses, and stops work on keys it no longer uses. The library lets go
 of copies no clip plays. Projects with stretched clips are format 4.
 
+A clip can also name a `part` of its file, `(from, to)` in the file's seconds.
+`StretchKey::of` then includes it, and the copy is made of only those frames
+(`ld_media::stretch_part`), starting at `from`. The graph reads such a copy with
+`source_delta` from `Clip::copy_from`, which is `part.0` for a stretched clip and
+0 otherwise. `Clip::fit_part` drops the `part` when trimming or slipping makes the
+clip play outside it, which falls back to a copy of the whole file. A build that
+does not know `part` plays the same clip from a whole copy, so the field is not
+what needs a newer format.
+
+## The practice song
+
+`ld-core/src/song.rs`, `ld-app/src/ui/song.rs`. `Project::song` (`PracticeSong`)
+holds one file, its loops (`SongLoop`: a name and a start and end in the file's
+seconds, at least one, at most 12), the chosen loop and the speed (0.25 to 2,
+kept to whole hundredths so that a speed always names the same copy). The song
+plays as an ordinary clip on a track of its own; nothing in the engine knows
+about it, so playing, the timeline loop, recording takes and export all work as
+they do for any clip.
+
+- **Keeping the clip right.** `Project::apply_song` rewrites the clip from the
+  song: it starts at 0, plays the loop (`offset` = loop start, `length` = loop
+  length / speed, no pitch change) with 4 ms fades, and has a `part` of the loop
+  plus half a second on each side so the stretched copy's ends are not cut dry.
+  At speed 1 there is no `part` and the file plays as it is. It also sets the
+  timeline loop to `0..length` and switches looping on, and makes the clip, and
+  its track, again if the user deleted them. Every operation that changes the
+  song ends in it: `open_song`, `set_song_speed`, `set_song_range`,
+  `add_song_loop`, `select_song_loop`, `remove_song_loop`.
+- **Quick to ready.** Because only the loop is stretched, a slowed loop of 20 s
+  is made in about a third of a second, on the stretcher's worker threads. Until
+  its copy exists the clip is silent; the screen says *Slowing the loop down...*
+  and disables Play and Record (`song::readiness`).
+- **UI.** Dragging on the waveform keeps its range in `SongUi::drag` and changes
+  the project once, when the pointer is let go. Other changes go through
+  `Session::edit_song`, which labels the undo step but leaves it to the frame's
+  `checkpoint`, so a value dragged through many numbers is one step. A change while
+  playing starts the loop again from 0. Controls are locked while recording.
+  Opening a file uses `Purpose::Song` in the loader and `Session::open_song`.
+- **Recording.** `Record` seeks to 0 and calls the ordinary `start_recording`;
+  the loop is on, so each time round becomes a take (see Takes and comping).
+  The song's own track is left out of the Guitar list on the Practice screen.
+- **Loading.** `sanitize_song` keeps the song in range and drops it if its file is
+  not in the project; the clip is left as the file has it, and `apply_song`
+  puts it back when it is missing.
+- **File format.** A song needs format 5, so that an earlier build refuses the
+  file rather than dropping the loops when it saves.
+
 ## MIDI
 
 A MIDI item is a clip whose source is `ClipSource::Midi`; its notes are in

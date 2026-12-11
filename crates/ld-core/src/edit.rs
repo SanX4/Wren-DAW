@@ -23,6 +23,7 @@ impl Project {
             && self.loop_region == other.loop_region
             && self.loop_enabled == other.loop_enabled
             && self.markers == other.markers
+            && self.song == other.song
     }
 
     // ---- tracks ---------------------------------------------------------
@@ -145,6 +146,7 @@ impl Project {
             fade_out: 0.0,
             speed: 1.0,
             pitch: 0.0,
+            part: None,
             notes: Vec::new(),
             source: ClipSource::Audio { media },
         };
@@ -210,6 +212,7 @@ impl Project {
         clip.offset = clip.source_time(new_start).max(0.0);
         clip.start = new_start;
         clip.length = end - new_start;
+        clip.fit_part();
         clamp_fades(clip);
         true
     }
@@ -221,6 +224,7 @@ impl Project {
         let Some(clip) = self.clip_mut(id) else { return false };
         let longest = duration.map_or(f64::MAX, |d| ((d - clip.offset) / clip.speed).max(MIN_CLIP_LENGTH));
         clip.length = (new_end - clip.start).clamp(MIN_CLIP_LENGTH, longest);
+        clip.fit_part();
         clamp_fades(clip);
         true
     }

@@ -2,7 +2,7 @@
 //! memory, long ones as working copies on disk.
 
 use ld_core::Clip;
-use ld_media::{AudioData, MediaError, Peaks, Samples, open, resample, stretch};
+use ld_media::{AudioData, MediaError, Peaks, Samples, open, resample, stretch_part};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,10 +47,23 @@ impl LoadedMedia {
     }
 
     /// A copy played `speed` times as fast and moved by `pitch` semitones,
-    /// or `None` if `keep_going` stopped it. Slow: call it off the UI thread.
-    pub fn stretched(&self, speed: f64, pitch: f64, keep_going: &dyn Fn() -> bool) -> Result<Option<Self>, MediaError> {
+    /// or `None` if `keep_going` stopped it. With a `part` (seconds of the
+    /// file), the copy is of only that and starts at its start. Slow: call it
+    /// off the UI thread.
+    pub fn stretched(
+        &self,
+        speed: f64,
+        pitch: f64,
+        part: Option<(f64, f64)>,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, MediaError> {
+        let rate = f64::from(self.audio.sample_rate());
         let memory_frames = MEMORY_SECONDS * self.audio.sample_rate() as usize;
-        let Some((audio, peaks)) = stretch(&self.audio, speed, pitch, memory_frames, keep_going)? else {
+        let frames = match part {
+            Some((from, to)) => (from.max(0.0) * rate).round() as usize..(to.max(0.0) * rate).round() as usize,
+            None => 0..self.audio.frames(),
+        };
+        let Some((audio, peaks)) = stretch_part(&self.audio, frames, speed, pitch, memory_frames, keep_going)? else {
             return Ok(None);
         };
         Ok(Some(Self { audio, peaks, ..*self }))
@@ -88,15 +101,28 @@ pub struct StretchKey {
     pub path: PathBuf,
     speed: u64,
     pitch: u64,
+    /// Only this stretch of the file, as the bits of its start and end in
+    /// seconds.
+    part: Option<(u64, u64)>,
 }
 
 impl StretchKey {
     pub fn new(path: &Path, speed: f64, pitch: f64) -> Self {
-        Self { path: path.to_path_buf(), speed: speed.to_bits(), pitch: pitch.to_bits() }
+        Self { path: path.to_path_buf(), speed: speed.to_bits(), pitch: pitch.to_bits(), part: None }
+    }
+
+    /// The same copy, but of only `part` (seconds of the file).
+    pub fn with_part(mut self, part: Option<(f64, f64)>) -> Self {
+        self.part = part.map(|(from, to)| (from.to_bits(), to.to_bits()));
+        self
     }
 
     pub fn of(path: &Path, clip: &Clip) -> Self {
-        Self::new(path, clip.speed, clip.pitch)
+        Self::new(path, clip.speed, clip.pitch).with_part(clip.part)
+    }
+
+    pub fn part(&self) -> Option<(f64, f64)> {
+        self.part.map(|(from, to)| (f64::from_bits(from), f64::from_bits(to)))
     }
 
     pub fn speed(&self) -> f64 {

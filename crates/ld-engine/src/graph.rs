@@ -650,8 +650,9 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                     end: to_samples(clip.end()),
                     // Computed from the difference so both halves of a split
                     // read exactly the same source samples.
-                    // The stretched copy is `speed` times shorter than the file.
-                    source_delta: to_samples(clip.offset / clip.speed - clip.start),
+                    // The stretched copy is `speed` times shorter than the file,
+                    // and starts where its `part` does, if it has one.
+                    source_delta: to_samples((clip.offset - clip.copy_from()) / clip.speed - clip.start),
                     gain: fader_gain(clip.gain_db),
                     fade_in: to_samples(clip.fade_in),
                     fade_out: to_samples(clip.fade_out),

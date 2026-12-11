@@ -135,6 +135,7 @@ impl Project {
             fade_out: 0.0,
             speed: 1.0,
             pitch: 0.0,
+            part: None,
             notes,
             source: ClipSource::Midi,
         };

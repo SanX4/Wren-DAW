@@ -1744,3 +1744,138 @@ fn the_calibration_window_silences_the_song_until_it_is_gone() {
     h.settle();
     assert!(hear(&mut h) > 0.1);
 }
+
+/// The Practice screen with the 8 s test file open as the song.
+fn practising() -> Harness {
+    let (mut h, ..) = Harness::new();
+    let file = h.app.session.project.media[0].path.clone();
+    h.app.song_loaded(file, 8.0, 1, RATE);
+    let ctx = h.ctx.clone();
+    h.app.switch_screen(super::practice::Screen::Practice, &ctx, false);
+    h.settle();
+    h
+}
+
+/// Runs frames until the slowed copy the song's clip plays has been made.
+fn wait_for_the_slowed_copy(h: &mut Harness) -> std::sync::Arc<LoadedMedia> {
+    let began = Instant::now();
+    loop {
+        let project = &h.app.session.project;
+        let (clip, path) = (project.song_clip().unwrap().clone(), project.song_media().unwrap().path.clone());
+        if let Some(copy) = h.app.audio.library.for_clip(&path, &clip) {
+            return copy.clone();
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "the slowed loop was not made");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+}
+
+#[test]
+fn opening_a_song_loops_all_of_it_and_a_track_of_its_own_plays_it() {
+    let h = practising();
+    let project = &h.app.session.project;
+    let song = project.song.as_ref().expect("the song is open");
+    assert_eq!((song.loops.len(), song.speed), (1, 1.0));
+    close(song.loops[0].end, 8.0, 1.0e-9);
+    assert!(project.loop_enabled);
+    let guitar_candidates = project.tracks.iter().filter(|t| t.id != song.track).count();
+    assert_eq!(guitar_candidates, 2, "the song's track is kept apart from the others");
+    assert_eq!(h.app.session.undo_label(), Some("Open song"));
+}
+
+#[test]
+fn dragging_on_the_waveform_picks_the_loop_and_its_edges_adjust_it() {
+    let mut h = practising();
+    let wave = h.app.practice.song.wave_rect.expect("the waveform is drawn");
+    let at = |t: f64| Pos2::new(wave.left() + (t / 8.0) as f32 * wave.width(), wave.center().y);
+    let range = |h: &Harness| {
+        let song = h.app.session.project.song.clone().unwrap();
+        (song.loops[0].start, song.loops[0].end)
+    };
+
+    h.drag(at(2.0), at(4.0));
+    let (start, end) = range(&h);
+    close(start, 2.0, 0.05);
+    close(end, 4.0, 0.05);
+    let clip = h.app.session.project.song_clip().unwrap().clone();
+    close(clip.offset, start, 1.0e-9);
+    close(clip.length, end - start, 1.0e-9);
+    assert_eq!(h.app.session.undo_label(), Some("Change loop"));
+    assert_eq!(h.app.session.project.loop_region.map(|r| r.end), Some(clip.length));
+
+    // Taking hold of the right edge moves only that edge.
+    h.drag(at(end) + Vec2::new(-3.0, 0.0), at(6.0));
+    let (moved_start, moved_end) = range(&h);
+    close(moved_start, start, 1.0e-9);
+    close(moved_end, 6.0, 0.05);
+
+    // Double-clicking takes the whole song back.
+    h.double_click(at(1.0));
+    assert_eq!(range(&h), (0.0, 8.0));
+
+    // Each change is one step back.
+    h.ctrl(Key::Z);
+    close(range(&h).1, 6.0, 0.05);
+    h.ctrl(Key::Z);
+    close(range(&h).1, end, 1.0e-9);
+}
+
+#[test]
+fn a_slowed_loop_is_made_in_the_background_from_only_its_part_and_plays() {
+    let mut h = practising();
+    h.app.change_song("Change loop", |p| p.set_song_range(3.0, 5.0));
+    h.app.change_song("Change song speed", |p| p.set_song_speed(0.7));
+    h.settle();
+    let clip = h.app.session.project.song_clip().unwrap().clone();
+    close(clip.length, 2.0 / 0.7, 1.0e-9);
+    assert_eq!(clip.part, Some((2.5, 5.5)));
+
+    let copy = wait_for_the_slowed_copy(&mut h);
+    assert_eq!(copy.audio.frames(), (3.0 * f64::from(RATE) / 0.7).round() as usize, "3 s of the 8 s file, slowed");
+    assert_eq!(h.app.stretcher.busy(), 0);
+
+    h.app.toggle_song();
+    h.loudest = 0.0;
+    h.settle();
+    assert!(h.app.playing);
+    assert!(h.loudest > 0.1, "the loop is heard: {}", h.loudest);
+    h.app.toggle_song();
+    assert!(!h.app.playing);
+
+    // Back to the original speed: nothing is kept that nobody plays.
+    h.app.change_song("Change song speed", |p| p.set_song_speed(1.0));
+    h.settle();
+    assert_eq!(h.app.audio.library.stretched_count(), 0);
+}
+
+#[test]
+fn a_loop_and_its_speed_come_back_after_the_project_is_saved_and_opened() {
+    let mut h = practising();
+    h.app.change_song("Change loop", |p| p.set_song_range(1.0, 4.5));
+    h.app.change_song("Change song speed", |p| p.set_song_speed(0.6));
+    h.app.change_song("Add loop", |p| {
+        p.add_song_loop();
+    });
+    h.app.change_song("Change loop", |p| p.set_song_range(5.0, 7.0));
+    h.app.session.edit_song("Rename loop", |p| p.rename_song_loop(1, "Solo"));
+    h.settle();
+    let before = h.app.session.project.clone();
+
+    let dir = std::env::temp_dir().join(format!("wren-song-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("practice.wren");
+    ld_core::persist::save(&before, &file).unwrap();
+    let after = ld_core::persist::load(&file).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(after, before);
+
+    // The project opens again, and the loop is ready to play at its speed.
+    h.app.session = Session::open(after, None);
+    h.settle();
+    let song = h.app.session.project.song.clone().unwrap();
+    assert_eq!((song.speed, song.current, song.loops.len()), (0.6, 1, 2));
+    assert_eq!(song.loops[1].name, "Solo");
+    let copy = wait_for_the_slowed_copy(&mut h);
+    assert_eq!(copy.audio.frames(), (3.0 * f64::from(RATE) / 0.6).round() as usize, "2 s with half a second on each side, slowed");
+}

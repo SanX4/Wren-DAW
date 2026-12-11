@@ -30,7 +30,8 @@ way: one window, one kind of track, and a practice room one key press away.
 - **Low delay.** With your interface's ASIO® driver you can play through those
   plugins live.
 - **Made for practice.** A metronome with a Speed Trainer that raises the tempo for
-  you, and a rock-show surprise when you reach your goal.
+  you, and a rock-show surprise when you reach your goal. Open a song, loop the
+  hard part and play it slower at the same pitch, then record yourself over it.
 - **Free and open.** No account, no licence key. The source is all here.
 
 <p>
@@ -62,6 +63,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click, a count-in of one to four bars. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports, and you can measure what that leaves out with a loopback cable. |
 | **Takes and comping** | Record over a part and both versions are kept as takes, in lanes under the track. With a loop on, each time round the loop is a take. Drag across a take to play that part of it; Wren crossfades the pieces where they meet. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
+| **Loop and slow a song** | Open a song file on the Practice screen and see its waveform. Drag out the hard part and it loops. Play it at 50, 60, 70, 80, 90 or 100 percent, or any speed from 25 to 200, and the pitch stays the same. Keep up to 12 named loops for each song; they are saved with the project. Record yourself over the loop with the guitar track's effects: each time round is a take. |
 | **Export** | WAV (16-bit, 24-bit or 32-bit float), FLAC (16 or 24-bit) or MP3 (128 to 320 kbps), at the sample rate you choose (MP3: 32, 44.1 or 48 kHz), for the whole song or the loop, with effect tails. |
 | **Projects** | Readable `.wren` files, safe saving, 200 levels of undo. Imported audio is copied into the song's folder, **Collect files** gathers audio from elsewhere, and files that have gone missing can be found again. When you open Wren, it offers to reopen your last project. |
 | **Autosave** | Every 30 seconds Wren keeps a recovery copy of unsaved work, apart from your project file. If Wren closes without warning, it offers the work back the next time it starts. |
@@ -287,6 +289,29 @@ is kept for next time.
 4. To hear your guitar here, pick your track under **Guitar**, then click the **R**
    button and **Mon**.
 
+### Loop and slow down a song
+
+1. On the Practice screen, drop a song file on the window, or press **Open a
+   song...** in the **Song** part. The whole song shows as a waveform and loops.
+2. Drag across the waveform to pick the part to practise. Drag the edge of the
+   violet part to adjust it, scroll over the waveform to zoom, and double-click
+   to take the whole song again. The **Part** boxes take exact times such as
+   `1:05.3`.
+3. Pick a speed: **50%** to **100%**, or type any speed from 25 to 200. The
+   pitch stays the same. For a moment after a change the loop says *Slowing the
+   loop down...*; then **Play loop** (or **Enter**) plays it round and round.
+4. **+ New loop** keeps this loop and starts another from it. Click a loop's
+   name to use it, double-click to rename it, and **Delete** removes it.
+5. To record yourself over it, pick your guitar track under **Guitar**, press its
+   **R** button, then press **Record** in the **Song** part. Each time round the
+   loop is a take: open the Arrange screen to pick the best parts.
+6. The loops and the speed are saved with the project and are back when you open
+   it again.
+
+The song plays on a track of its own, as one item, from the start of the
+timeline, and the timeline's loop is set to the loop you picked. Practising in
+a project of its own keeps your other work out of the way.
+
 ### Shortcuts
 
 **Help > Shortcuts and mouse** shows them all, and **Options > Keyboard
@@ -305,6 +330,7 @@ are. These are the keys Wren starts with:
 | Ctrl+M | Show or hide the mixer |
 | Wheel / Alt+wheel | Zoom / scroll sideways |
 | Ctrl+P | Switch between Arrange and Practice |
+| Enter (Practice) | Play or stop the song's loop |
 
 ## What it cannot do yet
 
@@ -343,6 +369,13 @@ are. These are the keys Wren starts with:
   markers to stretch one part of an item. After a change, an item is silent
   until its new version is made. Comping puts the pieces of takes in at normal
   speed and pitch.
+- A project holds one practice song. Opening another replaces it and its loops
+  (the same file again keeps its loops). A loop is at least half a second long,
+  and a song keeps up to 12 loops. Opening a song sets the timeline's loop to
+  it, and anything else in the project plays along with the song. The song's
+  speed is set by hand: unlike the click, it has no Speed Trainer yet. A project
+  with a practice song is saved in a newer file format, which earlier versions
+  of Wren refuse to open.
 - Only one track is dragged at a time. A closed folder does not show the items
   of the tracks inside it. The mixer lists every track, closed folders' too.
 - Automation is drawn with the mouse. Moving a fader or knob while playing does

@@ -14,6 +14,7 @@ pub mod midi;
 pub mod history;
 pub mod model;
 pub mod persist;
+pub mod song;
 pub mod takes;
 pub mod time;
 

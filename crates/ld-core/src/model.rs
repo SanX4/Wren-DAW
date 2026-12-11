@@ -7,10 +7,11 @@ use std::path::PathBuf;
 /// Bumped only when an older build could no longer read a newer file correctly.
 /// Version 2 added plugin settings ([`FxSlot::state`]), version 3 routing
 /// between tracks ([`Track::output`], [`Track::sends`], [`FxSlot::sidechain`]),
-/// version 4 takes ([`Track::takes`]) and automation ([`Track::automation`]).
+/// version 4 takes ([`Track::takes`]) and automation ([`Track::automation`]),
+/// version 5 a song to practise ([`Project::song`]).
 /// A project is written in the oldest version that holds what it uses, so
 /// older builds can open it when nothing would be lost.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 /// Faders at or below this level are treated as silent.
 pub const MIN_VOLUME_DB: f32 = -90.0;
@@ -49,6 +50,9 @@ pub struct Project {
     pub loop_region: Option<Region>,
     pub loop_enabled: bool,
     pub markers: Vec<Marker>,
+    /// The song on the Practice screen, with its loops. See [`crate::song`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub song: Option<PracticeSong>,
     /// Source of every id in the project. It only ever grows, so an id is never
     /// reused for a different object, not even after undo.
     pub(crate) next_id: u64,
@@ -66,6 +70,7 @@ impl Default for Project {
             loop_region: None,
             loop_enabled: false,
             markers: Vec::new(),
+            song: None,
             next_id: 1,
         }
     }
@@ -246,6 +251,11 @@ pub struct Clip {
     /// Semitones the pitch is moved by, without changing the speed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pitch: f64,
+    /// Stretch only this stretch of the file, `(from, to)` in the file's own
+    /// seconds, instead of all of it. It must hold everything the clip plays.
+    /// A long song is then ready after a moment, not after all of it is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<(f64, f64)>,
     /// A MIDI item's notes, in order of start. Empty for audio.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<crate::midi::Note>,
@@ -283,6 +293,49 @@ impl Clip {
     pub fn source_length(&self) -> f64 {
         self.length * self.speed
     }
+
+    /// Where the clip's stretched copy begins in the file: the start of its
+    /// `part`, or the start of the file.
+    pub fn copy_from(&self) -> f64 {
+        if self.is_stretched() { self.part.map_or(0.0, |(from, _)| from) } else { 0.0 }
+    }
+
+    /// Gives up `part` if the clip now plays something outside it.
+    pub fn fit_part(&mut self) {
+        if let Some((from, to)) = self.part {
+            let (a, b) = (self.offset, self.offset + self.source_length());
+            if a < from - 1.0e-6 || b > to + 1.0e-6 {
+                self.part = None;
+            }
+        }
+    }
+}
+
+/// The song on the Practice screen: one file, its loops and the speed it plays
+/// at. The song plays as one clip on its own track, which the Practice screen
+/// keeps in step with this (see [`crate::song`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PracticeSong {
+    pub media: MediaId,
+    /// The track the song plays on.
+    pub track: TrackId,
+    /// The song's clip on that track.
+    pub clip: ClipId,
+    /// How fast it plays: 1 is the original speed, 0.7 is 70 percent. The
+    /// pitch stays the same.
+    pub speed: f64,
+    /// At least one.
+    pub loops: Vec<SongLoop>,
+    /// The loop that plays: an index into `loops`.
+    pub current: usize,
+}
+
+/// A named stretch of the song, in the file's own seconds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SongLoop {
+    pub name: String,
+    pub start: f64,
+    pub end: f64,
 }
 
 /// What a clip plays.

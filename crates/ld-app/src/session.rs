@@ -579,6 +579,30 @@ impl Session {
         self.checkpoint();
     }
 
+    /// Makes a loaded file the song to practise, with its own track, looped
+    /// from the start. `false` if the file is too short to loop.
+    pub fn open_song(&mut self, path: PathBuf, duration: f64, channels: u16, sample_rate: u32) -> bool {
+        if duration < ld_core::song::MIN_SONG_LOOP {
+            return false;
+        }
+        self.begin("Open song");
+        let media = self.project.add_media(path, duration, channels, sample_rate);
+        let opened = self.project.open_song(media);
+        self.selection.clear();
+        self.cursor = 0.0;
+        self.checkpoint();
+        opened
+    }
+
+    /// Changes the song's loop, speed or loops. It is made one undo step by
+    /// the next `checkpoint`, with whatever else the same drag changes, so
+    /// a field dragged through many values is one step.
+    pub fn edit_song(&mut self, label: &'static str, edit: impl FnOnce(&mut Project)) {
+        self.label = Some(label);
+        edit(&mut self.project);
+        self.cursor = 0.0;
+    }
+
     pub fn set_loop(&mut self, a: f64, b: f64) {
         let region = Region::new(a, b);
         if region.length() > 0.0 {

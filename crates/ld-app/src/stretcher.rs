@@ -48,7 +48,7 @@ impl Stretcher {
                     let Ok(Job { key, source }) = next else { break };
                     let still_wanted = || wanted.lock().unwrap_or_else(PoisonError::into_inner).contains(&key);
                     let result = if still_wanted() {
-                        let work = || source.stretched(key.speed(), key.pitch(), &still_wanted);
+                        let work = || source.stretched(key.speed(), key.pitch(), key.part(), &still_wanted);
                         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
                             Ok(Ok(Some(made))) => Some(Ok(made)),
                             Ok(Ok(None)) => None,

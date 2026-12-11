@@ -61,6 +61,7 @@ pub(super) enum Action {
     TempoUp,
     TempoDown,
     Tap,
+    SongPlay,
 }
 
 pub(super) struct Info {
@@ -114,6 +115,7 @@ pub(super) const ACTIONS: &[Info] = &[
     info(Action::TempoUp, "tempo-up", "Tempo up by 1 BPM", Practice, &["Plus", "Equals", "Up"]),
     info(Action::TempoDown, "tempo-down", "Tempo down by 1 BPM", Practice, &["Minus", "Down"]),
     info(Action::Tap, "tap", "Tap the tempo", Practice, &["T"]),
+    info(Action::SongPlay, "song-play", "Play or stop the song's loop", Practice, &["Enter"]),
 ];
 
 impl Action {
@@ -548,7 +550,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ACTIONS.len(), Action::Tap as usize + 1);
+        assert_eq!(ACTIONS.len(), Action::SongPlay as usize + 1);
     }
 
     #[test]
