@@ -1922,6 +1922,25 @@ fn one_press_arms_a_new_idea_track_and_says_why_it_cannot_record() {
 }
 
 #[test]
+fn record_on_the_song_arms_the_guitar_track_itself() {
+    let mut h = practising();
+    h.ctx.enable_accesskit();
+    h.settle();
+    let song = h.app.session.project.song.as_ref().unwrap().track;
+    assert!(h.app.session.project.tracks.iter().all(|t| !t.armed), "nothing is armed to begin with");
+    let guitar = h.app.practice.track.expect("the Guitar section has a track");
+    assert_ne!(guitar, song);
+    let record = h.widgets("Record");
+    assert_eq!(record.len(), 1, "one Record button, named for screen readers");
+    h.click(record[0]);
+    let track = h.app.session.project.track(guitar).unwrap();
+    assert!(track.armed && track.monitor, "one press arms the Guitar section's track");
+    assert!(!h.app.session.project.track(song).unwrap().armed, "never the song's own track");
+    // The test has no sound card: the reason is shown, not swallowed.
+    assert!(h.app.status.as_ref().is_some_and(|s| s.2), "{:?}", h.app.status);
+}
+
+#[test]
 fn the_button_is_in_the_toolbar() {
     let (mut h, ..) = Harness::new();
     h.ctx.enable_accesskit();

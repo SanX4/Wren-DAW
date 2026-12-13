@@ -21,7 +21,7 @@ release may change how things work.
   it loops. Play it at 50 to 100 percent, or any speed from 25 to 200, with the
   pitch unchanged. A song keeps up to 12 named loops, saved with the project
   along with the speed. **Record** puts you over the loop on the guitar track,
-  and each time round is a take. Only the loop is slowed down, so it is ready in
+  arming it first if nothing is armed, and each time round is a take. Only the loop is slowed down, so it is ready in
   a moment however long the song is. **Enter** on the Practice screen plays and
   stops the loop. A project with a practice song is saved in file format 5,
   which Wren 0.4.0 and older do not open: they say it is too new instead of
@@ -51,17 +51,24 @@ release may change how things work.
   four bars of clicks before a recording that starts from standing still. The
   song and the recording wait for the last click, so the first note lands on the
   beat. The clicks follow the project's tempo and time signature and sound even
-  with **Click** off. The clock shows **Count-in** and the beat. Stop during it
+  with **Click** off. The clock shows **Count-in** and the beat of the bar, and
+  which bar when there are more than one. Stop during it
   records nothing, and recording while the song is already playing starts at
   once. It is off until chosen, and the choice is kept.
 - Punch-in, to redo part of a recording. Drag in the ruler to mark the part,
   turn **Punch** on and record. The song plays from two bars before the mark,
   the old recording is silent inside it, only the marked part is replaced and
   recording stops by itself. The old version is kept as a take. Audio tracks
-  only.
+  only. With **Punch** on, the mark is red, with **In** and **Out** flags and a
+  red tint down through the tracks, and the clock counts the beats left to it.
 
 ### Changed
 
+- Messages show in a box over the bottom of the timeline, in full, instead of
+  in the transport bar, where a normal-sized window had no room for them.
+  Problems stay 20 seconds, and the box has a close button.
+- Buttons Wren draws itself, such as the loop and speed choices, show a ring
+  when the keyboard is on them, and screen readers can name them.
 - Copying imports is on by default. Before, Wren always used files where they
   were.
 - **Save as** into another folder copies the song's audio there, unless copying

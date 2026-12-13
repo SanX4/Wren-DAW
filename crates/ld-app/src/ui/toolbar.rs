@@ -259,19 +259,22 @@ fn transport_button(ui: &mut Ui, icon: Icon, lit: Option<Color32>, hint: &str) -
             triangle(tip + along * 4.5, tip + across * 3.5, tip - across * 3.5);
         }
     }
+    theme::focus(ui, &response, rect, 6, hint);
     response.on_hover_text(hint).clicked()
 }
 
 /// The small "Record idea" button: one press to save a riff before it is lost.
 pub(super) fn idea_button(ui: &mut Ui, recording: bool, hint: &str) -> bool {
-    let (label, color) = if recording { ("Stop idea", theme::RECORD) } else { ("Record idea", theme::RECORD) };
-    let text = RichText::new(label).color(color).size(13.0);
+    // The same words as the Track menu and the Practice screen, whatever is
+    // being recorded.
+    let label = if recording { "Stop recording" } else { "Record idea" };
+    let text = RichText::new(label).color(theme::RECORD).size(13.0);
     let button = egui::Button::new(text).small().fill(if recording { theme::RECORD.gamma_multiply(0.25) } else { egui::Color32::TRANSPARENT });
     ui.add(button).on_hover_text(hint).clicked()
 }
 
 pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
-    egui::Panel::bottom("transport").exact_size(42.0).show(ui, |ui| {
+    let bar = egui::Panel::bottom("transport").exact_size(42.0).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             let keys: Vec<String> = [
                 ("Go to start", Action::GoToStart),
@@ -316,9 +319,17 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
             let bars = app.session.project.format_bar_beat(position);
             // The song stands still while the count-in plays, so the clock says so.
             let counting = app.audio.controller.as_ref().and_then(|c| c.counting_in());
-            let clock = match counting {
-                Some(beat) => RichText::new(format!("{:^22}", format!("Count-in {beat}"))).monospace().size(15.0).color(theme::RECORD),
-                None => RichText::new(format!("{bars:>9}  {}", format_clock(position))).monospace().size(15.0),
+            // Before a punch-in's mark the song plays but nothing is replaced
+            // yet: the clock counts the beats left to the mark.
+            let run_up = app.punching.as_ref().filter(|p| position < p.from).map(|p| {
+                let beat = app.session.project.beat_seconds();
+                ((p.from - position) / beat).ceil().max(1.0) as u32
+            });
+            let note = |words: String| RichText::new(format!("{words:^22}")).monospace().size(15.0).color(theme::RECORD);
+            let clock = match (counting, run_up) {
+                (Some(beat), _) => note(count_in_words(beat, app.settings.count_in_bars, app.session.project.time_signature.numerator)),
+                (None, Some(beats)) => note(format!("Punch in {beats}")),
+                (None, None) => RichText::new(format!("{bars:>9}  {}", format_clock(position))).monospace().size(15.0),
             };
             ui.add_sized([196.0, 28.0], egui::Label::new(clock).selectable(false));
             ui.separator();
@@ -367,6 +378,19 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
                         only the marked part is replaced, and recording stops by itself.";
             if theme::toggle(ui, app.punch, "Punch", theme::RECORD, hint) {
                 app.punch = !app.punch;
+                // The mark is the loop's, so an old loop becomes what is
+                // replaced: say what is marked now.
+                if app.punch {
+                    let words = match app.session.project.loop_region {
+                        Some(r) => format!(
+                            "Punch is on: recording replaces only the red part, {} to {}. Drag in the ruler to change it.",
+                            app.session.project.format_bar_beat(r.start),
+                            app.session.project.format_bar_beat(r.end)
+                        ),
+                        None => "Punch is on: drag in the ruler to mark the part to replace, then record.".to_string(),
+                    };
+                    app.info(words);
+                }
             }
             if theme::toggle(ui, app.snap, "Snap", theme::ACCENT, "Snap to grid (hold Shift to bypass)") {
                 app.snap = !app.snap;
@@ -394,32 +418,69 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
                     let text = format!("Scanning plugins {}/{total}: {file}", (done + 1).min(total));
                     ui.label(RichText::new(text).color(theme::ACCENT));
                 }
-                if let Some((message, since, is_error)) = &app.status {
-                    // Slides up and fades in, then fades out before it goes.
-                    let age = since.elapsed().as_secs_f32();
-                    let left = super::STATUS_SECONDS as f32 - age;
-                    let appear = (age / 0.25).clamp(0.0, 1.0);
-                    let opacity = appear.min((left / 1.0).clamp(0.0, 1.0));
-                    if opacity < 1.0 {
-                        ui.ctx().request_repaint();
-                    }
-                    let color = if *is_error { theme::SOLO } else { theme::TEXT_DIM };
-                    let lift = (1.0 - appear) * (1.0 - appear) * 8.0;
-                    ui.scope(|ui| {
-                        ui.set_opacity(opacity);
-                        let label = egui::Label::new(RichText::new(message).color(color)).truncate();
-                        let rect = ui.available_rect_before_wrap().translate(Vec2::new(0.0, lift));
-                        ui.put(rect.with_max_y(rect.max.y), label).on_hover_text(message);
-                    });
-                }
             });
         });
     });
+    message_note(app, ui.ctx(), bar.response.rect);
+}
+
+/// Widest a message gets before it wraps onto another line.
+const MESSAGE_WIDTH: f32 = 620.0;
+
+/// The latest message, in a box over the bottom of the timeline just above the
+/// transport bar, where there is room for all of it. The bar itself has no
+/// room left at ordinary window sizes. It floats, so nothing moves when it
+/// comes and goes.
+fn message_note(app: &mut App, ctx: &egui::Context, bar: Rect) {
+    let Some((message, since, is_error)) = app.status.clone() else { return };
+    // Slides up and fades in, then fades out before it goes.
+    let age = since.elapsed().as_secs_f32();
+    let left = super::status_seconds(is_error) as f32 - age;
+    let appear = (age / 0.25).clamp(0.0, 1.0);
+    let opacity = appear.min(left.clamp(0.0, 1.0));
+    if opacity < 1.0 {
+        ctx.request_repaint();
+    }
+    let lift = (1.0 - appear) * (1.0 - appear) * 8.0;
+    let (color, edge) = if is_error { (theme::SOLO, theme::shade(theme::SOLO, 0.6)) } else { (theme::TEXT, theme::EDGE) };
+    let mut close = false;
+    egui::Area::new(egui::Id::unique("message-note"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(Pos2::new(bar.left() + 8.0, bar.top() - 8.0 + lift))
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.set_opacity(opacity);
+            egui::Frame::NONE
+                .fill(theme::PANEL)
+                .stroke(Stroke::new(1.0, edge))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_max_width(MESSAGE_WIDTH);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&message).size(13.0).color(color)).wrap());
+                        close = ui.add(egui::Button::new(RichText::new("×").size(15.0)).small().frame(false)).on_hover_text("Close").clicked();
+                    });
+                });
+        });
+    if close {
+        app.status = None;
+    }
 }
 
 /// How long the audio readout keeps its figures before looking again.
 /// Bars of count-in on offer.
 const COUNT_IN_CHOICES: [u32; 4] = [0, 1, 2, 4];
+
+/// What the clock says during the count-in: the beat within its bar, as a
+/// player counts it, and which bar of how many when there are several.
+/// `beat` counts every beat of the count-in from 1.
+fn count_in_words(beat: u32, bars: u32, beats_per_bar: u32) -> String {
+    let per_bar = beats_per_bar.max(1);
+    let (bar, in_bar) = ((beat - 1) / per_bar + 1, (beat - 1) % per_bar + 1);
+    if bars > 1 { format!("Count-in {in_bar}  bar {bar}/{bars}") } else { format!("Count-in {in_bar}") }
+}
 
 fn count_in_label(bars: u32) -> String {
     match bars {
@@ -544,7 +605,15 @@ fn audio_summary(app: &mut App, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::Readout;
+    use super::{Readout, count_in_words};
+
+    #[test]
+    fn the_count_in_is_counted_bar_by_bar() {
+        assert_eq!(count_in_words(3, 1, 4), "Count-in 3");
+        assert_eq!(count_in_words(1, 2, 4), "Count-in 1  bar 1/2");
+        assert_eq!(count_in_words(6, 2, 4), "Count-in 2  bar 2/2");
+        assert_eq!(count_in_words(12, 4, 3), "Count-in 3  bar 4/4");
+    }
 
     const ASIO: (u32, bool, bool) = (48_000, true, true);
 

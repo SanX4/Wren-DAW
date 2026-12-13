@@ -142,7 +142,10 @@ impl App {
         self.play();
     }
 
-    /// Records over the loop, on the armed tracks.
+    /// Records over the loop, on the armed tracks. With none armed, the
+    /// Guitar section's track is armed first, so one press is enough; with no
+    /// track to use, one is made as for Record idea. The press is the user's
+    /// yes to opening the input.
     fn record_over_song(&mut self) {
         if self.recording_from.is_some() {
             self.stop();
@@ -151,9 +154,45 @@ impl App {
         if self.playing {
             self.stop();
         }
+        if !song_armed(self) {
+            match guitar_track(self) {
+                Some(id) => {
+                    if let Some(track) = self.session.project.track_mut(id) {
+                        track.armed = true;
+                        track.monitor = true;
+                    }
+                }
+                None => {
+                    self.session.prepare_idea(self.settings.idea_setup.as_ref());
+                }
+            }
+            // The input is tried again, so that a failure is told again.
+            self.audio.retry_input();
+        }
         self.session.cursor = 0.0;
         self.start_recording();
     }
+}
+
+/// Whether a track other than the song's own is armed.
+fn song_armed(app: &App) -> bool {
+    let song = app.session.project.song.as_ref().map(|s| s.track);
+    app.session.project.tracks.iter().any(|t| t.armed && Some(t.id) != song)
+}
+
+/// The track Record would arm: the one chosen in the Guitar section, or else
+/// the first that records audio and is not the song's.
+fn guitar_track(app: &App) -> Option<ld_core::TrackId> {
+    let song = app.session.project.song.as_ref().map(|s| s.track);
+    let usable = |t: &ld_core::Track| !t.folder && !t.has_instrument() && Some(t.id) != song;
+    let tracks = &app.session.project.tracks;
+    app.practice
+        .track
+        .filter(|id| tracks.iter().any(|t| t.id == *id && usable(t)))
+        .or_else(|| tracks.iter().find(|t| usable(t)).map(|t| t.id))
+}
+
+impl App {
 
     /// Changes the song, and starts the loop over if it is playing.
     pub(super) fn change_song(&mut self, label: &'static str, edit: impl FnOnce(&mut Project)) {
@@ -175,11 +214,13 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     header(app, ui);
     ui.add_space(8.0);
     waveform(app, ui, locked);
-    ui.add_space(10.0);
+    // Play and Record come straight under the song, where they are seen in
+    // an ordinary window without scrolling; the settings follow.
+    ui.add_space(8.0);
+    transport(app, ui);
+    ui.add_space(8.0);
     loops(app, ui, locked);
     speed(app, ui, locked);
-    ui.add_space(4.0);
-    transport(app, ui);
 }
 
 /// Before a song is chosen: a place to drop one, and a button.
@@ -458,7 +499,14 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
                 p.add_song_loop();
             });
         }
-        if ui.add_enabled(!locked && names.len() > 1, egui::Button::new("Delete").small()).on_hover_text("Delete this loop").clicked() {
+        let renaming = app.practice.song.renaming.is_some();
+        let name = &names[current];
+        if ui.add_enabled(!locked && !renaming, egui::Button::new("Rename").small()).on_hover_text(format!("Rename \"{name}\"")).clicked() {
+            app.practice.song.renaming = Some((current, name.clone()));
+        }
+        let delete = egui::Button::new("Delete loop").small();
+        let hint = app.keys.hint(&format!("Delete \"{name}\". Undo brings it back"), Action::Undo);
+        if ui.add_enabled(!locked && names.len() > 1, delete).on_hover_text(hint).on_disabled_hover_text("A song keeps at least one loop").clicked() {
             app.change_song("Delete loop", |p| p.remove_song_loop(current));
         }
     });
@@ -505,15 +553,17 @@ fn chip(ui: &mut Ui, name: &str, chosen: bool, enabled: bool) -> egui::Response 
     let on = theme::fade(ui.ctx(), response.id.with("on"), chosen);
     let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered() && enabled);
     let painter = ui.painter();
+    // The chosen one is filled with the accent, so it stands out at a glance.
     painter.rect(
         rect,
         CornerRadius::same(12),
-        theme::mix(theme::mix(P.control, P.control_hover, hover), P.control_active, on),
+        theme::mix(theme::mix(P.control, P.control_hover, hover), P.accent, on),
         Stroke::new(1.0, theme::mix(P.edge, P.accent, on.max(hover * 0.5))),
         StrokeKind::Inside,
     );
-    let color = if enabled { theme::mix(P.text_dim, P.text, on.max(hover)) } else { P.edge };
+    let color = if enabled { theme::mix(theme::mix(P.text_dim, P.text, hover), P.on_accent, on) } else { P.edge };
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    theme::focus(ui, &response, rect, 12, name);
     response.on_hover_text("Click to use this loop. Double-click to rename it.")
 }
 
@@ -531,6 +581,9 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
                     chosen = Some(f64::from(quick));
                 }
             }
+            // Not one of the chips: a box to type in, with its own word.
+            ui.add_space(4.0);
+            ui.label(RichText::new("other").color(P.text_dim));
             let mut value = percent;
             let free = egui::DragValue::new(&mut value)
                 .range(MIN_SONG_SPEED * 100.0..=MAX_SONG_SPEED * 100.0)
@@ -552,14 +605,17 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
 fn transport(app: &mut App, ui: &mut Ui) {
     let state = readiness(app);
     let recording = app.recording_from.is_some();
-    let armed = app.session.project.tracks.iter().any(|t| t.armed && Some(t.id) != app.session.project.song.as_ref().map(|s| s.track));
     let ready = state == Ready::Ready;
+    let to_arm = (!song_armed(app)).then(|| {
+        guitar_track(app).and_then(|id| app.session.project.track(id)).map_or("a new Idea track".to_string(), |t| t.name.clone())
+    });
     let (play_hint, record_hint) = (
         app.keys.hint("Play the loop from its start, round and round", Action::SongPlay),
-        if armed {
-            "Record yourself over the loop. Each time round is a take; pick the best on the Arrange screen."
-        } else {
-            "Arm your guitar track first: press its R button in the Guitar section below."
+        match &to_arm {
+            None => "Record yourself over the loop. Each time round is a take; pick the best on the Arrange screen.".to_string(),
+            Some(name) => format!(
+                "Arms {name} and records you over the loop. Each time round is a take; pick the best on the Arrange screen."
+            ),
         },
     );
     ui.horizontal(|ui| {
@@ -569,7 +625,7 @@ fn transport(app: &mut App, ui: &mut Ui) {
             app.toggle_song();
         }
         let label = if recording { "Stop recording" } else { "Record" };
-        if pill(ui, label, recording, ready && (armed || recording), record_hint, theme::RECORD).clicked() {
+        if pill(ui, label, recording, ready, &record_hint, theme::RECORD).clicked() {
             app.record_over_song();
         }
         ui.add_space(6.0);
@@ -651,6 +707,7 @@ fn pill(ui: &mut Ui, label: &str, on: bool, enabled: bool, hint: &str, color: Co
         painter.rect_filled(Rect::from_center_size(icon, Vec2::splat(10.0)), CornerRadius::same(2), ink);
     }
     painter.galley(Pos2::new(rect.left() + 32.0, rect.center().y - galley.size().y / 2.0), galley, ink);
+    theme::focus(ui, &response, rect, 15, label);
     response.on_hover_text(hint)
 }
 

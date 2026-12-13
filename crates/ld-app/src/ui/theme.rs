@@ -179,6 +179,16 @@ pub fn press(ui: &Ui, response: &Response) -> f32 {
     ui.ctx().animate_bool_with_time_and_easing(response.id.with("press"), response.is_pointer_button_down_on(), 0.1, ease_out)
 }
 
+/// For the controls Wren draws itself: a ring round `rect` while the keyboard
+/// is on it, as egui's own widgets have, and the name a screen reader says.
+pub fn focus(ui: &Ui, response: &Response, rect: Rect, radius: u8, name: &str) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    if response.has_focus() {
+        let ring = Stroke::new(2.0, palette(ui).accent);
+        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(radius.saturating_add(2)), ring, egui::StrokeKind::Outside);
+    }
+}
+
 /// `rect` scaled about its centre: a pressed element shrinks to 97%.
 pub fn pressed(rect: Rect, press: f32) -> Rect {
     Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.03 * press))
@@ -342,6 +352,7 @@ pub fn toggle(ui: &mut Ui, on: bool, label: &str, lit: Color32, hint: &str) -> b
             mix(p.text, p.on_accent, lit_t),
         );
     }
+    focus(ui, &response, rect, 4, label);
     // A greyed button has to say why, which the plain hover text does not.
     response.on_hover_text(hint).on_disabled_hover_text(hint).clicked()
 }

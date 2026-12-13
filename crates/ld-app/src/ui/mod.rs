@@ -46,6 +46,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Displayed meters fall at this rate.
 const METER_FALL_DB_PER_SECOND: f32 = 30.0;
 const STATUS_SECONDS: u64 = 8;
+/// Problems stay longer, as they need reading and doing something about. The
+/// note has a close button for sooner.
+const ERROR_SECONDS: u64 = 20;
+
+/// How long a message stays.
+fn status_seconds(is_error: bool) -> u64 {
+    if is_error { ERROR_SECONDS } else { STATUS_SECONDS }
+}
 const STALLED: &str =
     "The audio driver stopped asking for audio, so nothing can play. To restart it, press Apply in Audio settings.";
 
@@ -1425,7 +1433,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
         }
-        if self.status.as_ref().is_some_and(|s| s.1.elapsed() > Duration::from_secs(STATUS_SECONDS)) {
+        if self.status.as_ref().is_some_and(|s| s.1.elapsed() > Duration::from_secs(status_seconds(s.2))) {
             self.status = None;
         }
         // This one stays for as long as it is true.

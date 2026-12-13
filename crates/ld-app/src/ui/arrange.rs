@@ -1247,6 +1247,17 @@ fn paint_ruler(app: &App, ui: &Ui, rect: Rect) {
             Pos2::new(app.view.x(region.end), rect.bottom() - 1.0),
         );
         painter.rect_filled(strip, CornerRadius::same(2), color);
+        // Where a punch-in starts and stops replacing, named.
+        if app.punch {
+            for (time, words, align) in [(region.start, "In", Align2::LEFT_BOTTOM), (region.end, "Out", Align2::RIGHT_BOTTOM)] {
+                let x = app.view.x(time);
+                let galley = painter.layout_no_wrap(words.to_string(), FontId::proportional(10.0), Color32::WHITE);
+                let size = galley.size() + Vec2::new(8.0, 0.0);
+                let flag = align.anchor_size(Pos2::new(x, rect.bottom() - 7.0), size);
+                painter.rect_filled(flag, CornerRadius::same(2), theme::RECORD);
+                painter.galley(flag.min + Vec2::new(4.0, 0.0), galley, Color32::WHITE);
+            }
+        }
     }
 
     let mut last_label = f32::NEG_INFINITY;
@@ -1318,9 +1329,18 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
     });
 
     if let Some(region) = project.loop_region {
-        let alpha = if project.loop_enabled { 30 } else { 14 };
         let area = Rect::from_x_y_ranges(view.x(region.start)..=view.x(region.end), rect.y_range());
-        painter.rect_filled(area, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, alpha / 2));
+        if app.punch {
+            // With Punch on, the mark is what a recording replaces: red, with
+            // its edges drawn down through the tracks.
+            painter.rect_filled(area, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(222, 74, 74, 18));
+            for x in [area.left(), area.right()] {
+                painter.vline(x, rect.y_range(), Stroke::new(1.0, theme::RECORD.gamma_multiply(0.7)));
+            }
+        } else {
+            let alpha = if project.loop_enabled { 30 } else { 14 };
+            painter.rect_filled(area, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, alpha / 2));
+        }
     }
 
     let moving = matches!(app.drag, Some(Drag::Move { .. }));
