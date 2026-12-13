@@ -53,6 +53,22 @@ const STALLED: &str =
 const PEAK_HOLD_SECONDS: f32 = 1.2;
 const PEAK_HOLD_FALL_DB_PER_SECOND: f32 = 14.0;
 
+/// How much of the song plays before a punch-in's mark, to get into the groove.
+const PUNCH_LEAD_BARS: f64 = 2.0;
+/// How long playing goes on after the mark before a punch-in stops itself. The
+/// input arrives a little late, so the end of the mark is not in yet at once.
+const PUNCH_TAIL_SECONDS: f64 = 1.0;
+
+/// A punch-in being recorded.
+struct Punch {
+    /// The marked part, in seconds: all that the recording replaces.
+    from: f64,
+    to: f64,
+    /// Capture has been seen under way before the mark's end, so the playhead
+    /// is this recording's and not where it was before.
+    running: bool,
+}
+
 #[derive(Default)]
 struct Level {
     peak: [f32; 2],
@@ -129,6 +145,10 @@ pub struct App {
     playing: bool,
     /// Timeline position where the current recording began.
     recording_from: Option<f64>,
+    /// Punch-in is on: recording replaces only the part marked in the ruler.
+    punch: bool,
+    /// The punch-in being recorded.
+    punching: Option<Punch>,
     /// The loop that was on when recording began. Each time round it makes a take.
     recording_loop: Option<(f64, f64)>,
     /// Whether audio is being recorded, besides any notes.
@@ -258,6 +278,8 @@ impl App {
             check_files: false,
             playing: false,
             recording_from: None,
+            punch: false,
+            punching: None,
             recording_loop: None,
             recording_audio: false,
             midi_taken: Vec::new(),
@@ -476,10 +498,17 @@ impl App {
                     }
                     self.song_loaded(path, duration, channels, source_rate);
                 }
-                Purpose::Take { track, start, looped } => {
+                Purpose::Take { track, start, looped, punch } => {
                     let lanes =|s: &Session| s.project.track(track).map_or(0, |t| t.takes.len());
                     let before = lanes(&self.session);
-                    self.session.place_take(path, duration, channels, source_rate, track, start, looped);
+                    match punch {
+                        Some(punch) => {
+                            self.session.place_punch(path, duration, channels, source_rate, track, start, punch);
+                        }
+                        None => {
+                            self.session.place_take(path, duration, channels, source_rate, track, start, looped);
+                        }
+                    }
                     // New takes are shown, to be comped.
                     if lanes(&self.session) > before {
                         self.view.takes_open.insert(track);
@@ -650,6 +679,21 @@ impl App {
             self.report_error("Arm a track (its R button) before recording.");
             return;
         }
+        // Record idea, which names its file, and the song on the Practice
+        // screen record as they always do.
+        let punch = if self.punch && name.is_none() && self.screen == practice::Screen::Arrange {
+            let Some(region) = self.session.project.loop_region else {
+                self.report_error("Punch is on: drag in the ruler to mark the part to replace, then record.");
+                return;
+            };
+            if armed.iter().any(|a| a.3) {
+                self.report_error("Punch-in records audio only. Turn Punch off to record notes.");
+                return;
+            }
+            Some((region.start, region.end))
+        } else {
+            None
+        };
         // Tracks with an instrument record notes; the others record audio.
         let (notes, audio): (Vec<_>, Vec<_>) = armed.into_iter().partition(|a| a.3);
         if !notes.is_empty() && self.audio.midi_input().is_none() {
@@ -690,6 +734,7 @@ impl App {
         let with_audio = !takes.is_empty();
         let was_playing = self.playing;
         let cursor = self.session.cursor;
+        let lead = PUNCH_LEAD_BARS * self.session.project.bar_seconds();
         // Notes left from before are not part of this take.
         let mut stale = Vec::new();
         self.audio.take_recorded_midi(&mut stale);
@@ -698,10 +743,21 @@ impl App {
             self.report_error("No audio device to record with.");
             return;
         };
-        if !was_playing {
-            controller.seek(cursor);
-        }
-        let from = controller.position();
+        let from = match punch {
+            // A punch-in starts from its own run-up, playing or not.
+            Some((mark, _)) => {
+                let from = (mark - lead).max(0.0);
+                controller.seek(from);
+                from
+            }
+            None => {
+                if !was_playing {
+                    controller.seek(cursor);
+                }
+                controller.position()
+            }
+        };
+        controller.set_punch(punch);
         let started = match &mut audio.io {
             Some(io) if with_audio => io.start_recording(controller, takes).map_err(|e| e.to_string()),
             None if with_audio => Err("No audio device to record from.".to_string()),
@@ -711,8 +767,11 @@ impl App {
         match started {
             Ok(()) => {
                 let project = &self.session.project;
-                self.recording_loop =
-                    project.loop_region.filter(|_| project.loop_enabled).map(|r| (r.start, r.end));
+                self.recording_loop = project
+                    .loop_region
+                    .filter(|_| project.loop_enabled && punch.is_none())
+                    .map(|r| (r.start, r.end));
+                self.punching = punch.map(|(from, to)| Punch { from, to, running: false });
                 self.playing = true;
                 self.recording_from = Some(from);
                 self.recording_audio = with_audio;
@@ -721,13 +780,30 @@ impl App {
                 if let Some(track) = recorded_on {
                     self.remember_setup(track);
                 }
-                if with_audio {
+                if punch.is_some() {
+                    self.info("Punch-in: play along. Only the marked part is replaced.");
+                } else if with_audio {
                     self.info(format!("Recording to {}", folder.display()));
                 } else {
                     self.info("Recording notes");
                 }
             }
-            Err(e) => self.report_error(e),
+            Err(e) => {
+                if let Some(controller) = &mut self.audio.controller {
+                    controller.set_punch(None);
+                }
+                self.report_error(e);
+            }
+        }
+    }
+
+    /// Stops a punch-in by itself once its mark is past.
+    fn follow_punch(&mut self) {
+        let (Some(punch), Some(controller)) = (&mut self.punching, &self.audio.controller) else { return };
+        let position = controller.position();
+        punch.running |= controller.is_capturing() && position < punch.to;
+        if punch.running && position >= punch.to + PUNCH_TAIL_SECONDS {
+            self.stop();
         }
     }
 
@@ -735,9 +811,10 @@ impl App {
         let from = self.recording_from.take();
         self.playing = false;
         let looped = self.recording_loop.take();
+        let punch = self.punching.take().map(|p| (p.from, p.to));
         let stopped_at = self.audio.controller.as_ref().map(|c| c.position());
         if std::mem::take(&mut self.recording_audio) {
-            self.stop_audio_recording(looped);
+            self.stop_audio_recording(looped, punch);
         } else if let Some(controller) = &mut self.audio.controller {
             controller.stop();
         }
@@ -746,14 +823,16 @@ impl App {
         }
     }
 
-    fn stop_audio_recording(&mut self, looped: Option<(f64, f64)>) {
+    fn stop_audio_recording(&mut self, looped: Option<(f64, f64)>, punch: Option<(f64, f64)>) {
         let (Some(io), Some(controller)) = (&mut self.audio.io, &mut self.audio.controller) else { return };
+        let short_of_mark = punch.is_some_and(|(from, _)| controller.position() <= from);
         let offset_ms = match io.input_info() {
             Some(_) => self.settings.record_offset(&io.setup_name("")),
             None => self.settings.record_offset_ms,
         };
         let offset = f64::from(offset_ms) / 1000.0;
         match io.stop_recording(controller, offset) {
+            Ok(_) if short_of_mark => self.info("Stopped before the mark, so nothing was replaced."),
             Ok(result) => {
                 // Playing only jumps back at the end of a loop it starts before.
                 let looped = looped.filter(|&(_, end)| result.played_from < end);
@@ -763,7 +842,7 @@ impl App {
                         sample_rate: self.audio.rate(),
                         mix_down: false,
                         generation: self.generation,
-                        purpose: Purpose::Take { track: take.track, start: result.start, looped },
+                        purpose: Purpose::Take { track: take.track, start: result.start, looped, punch },
                         copy_to: self.copy_folder(),
                     });
                 }
@@ -1331,6 +1410,7 @@ impl App {
         if self.recording_from.is_some() {
             self.audio.take_recorded_midi(&mut self.midi_taken);
         }
+        self.follow_punch();
         let options = LiveOptions { metronome: self.metronome, count_in_bars: self.settings.count_in_bars };
         self.audio.sync(&self.session.project, options, &mut self.plugins);
         // So that long files are ready where playing would start.

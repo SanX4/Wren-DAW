@@ -735,6 +735,34 @@ impl Session {
         id
     }
 
+    /// Places a punch-in: of a recording, only what falls in `punch` replaces
+    /// what the track had, which is kept as a take. `start` is where the
+    /// file's first sample belongs. Returns nothing, and changes nothing, if
+    /// the recording stopped before reaching the mark.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_punch(
+        &mut self,
+        path: PathBuf,
+        duration: f64,
+        channels: u16,
+        sample_rate: u32,
+        track: TrackId,
+        start: f64,
+        punch: (f64, f64),
+    ) -> Option<ClipId> {
+        let pass = ld_core::punch_pass(start, duration, punch.0, punch.1)?;
+        self.project.track(track)?;
+        self.begin("Punch in");
+        let media = self.project.add_media(path, duration, channels, sample_rate);
+        let id = self.project.record_takes(track, media, &[pass], 0);
+        if let Some(id) = id {
+            self.selection = [id].into();
+            self.selected_track = Some(track);
+        }
+        self.checkpoint();
+        id
+    }
+
     /// Comps in the whole of each take in a lane.
     pub fn use_take(&mut self, track: TrackId, lane: usize) {
         self.begin("Use take");
@@ -1097,6 +1125,29 @@ mod tests {
         s.undo();
         assert!(s.project.tracks[0].takes.is_empty());
         assert_eq!(starts(&s, 0), vec![1.0], "the clip is back as it was");
+    }
+
+    #[test]
+    fn a_punch_in_replaces_only_the_mark_and_keeps_the_old_take() {
+        let (mut s, track, _) = session_with_clip();
+        // The clip runs from 1 s; recorded from 0.5 s to 4 s with 2 to 2.5 marked.
+        s.place_punch("punch.wav".into(), 3.5, 1, 48_000, track, 0.5, (2.0, 2.5)).unwrap();
+        let fade = ld_core::COMP_CROSSFADE;
+        let clips = &s.project.tracks[0].clips;
+        let new = clips.iter().find(|c| c.offset == 1.5).expect("the punched piece");
+        assert_eq!((new.start, new.end()), (2.0, 2.5));
+        assert!(clips.iter().any(|c| c.start == 1.0 && (c.end() - (2.0 + fade)).abs() < 1e-9), "before it as it was");
+        assert!(clips.iter().any(|c| (c.start - (2.5 - fade)).abs() < 1e-9), "and after it");
+        assert_eq!(s.project.tracks[0].takes.len(), 2, "the old take is kept beside the new one");
+        assert_eq!(s.undo_label(), Some("Punch in"));
+        s.undo();
+        assert_eq!(starts(&s, 0), vec![1.0]);
+
+        // Stopped before the mark: nothing changes and there is nothing to undo.
+        let label = s.undo_label().map(str::to_string);
+        assert_eq!(s.place_punch("early.wav".into(), 1.0, 1, 48_000, track, 0.5, (2.0, 2.5)), None);
+        assert_eq!(starts(&s, 0), vec![1.0]);
+        assert_eq!(s.undo_label().map(str::to_string), label);
     }
 
     #[test]

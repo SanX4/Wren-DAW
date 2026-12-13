@@ -54,6 +54,11 @@ release may change how things work.
   with **Click** off. The clock shows **Count-in** and the beat. Stop during it
   records nothing, and recording while the song is already playing starts at
   once. It is off until chosen, and the choice is kept.
+- Punch-in, to redo part of a recording. Drag in the ruler to mark the part,
+  turn **Punch** on and record. The song plays from two bars before the mark,
+  the old recording is silent inside it, only the marked part is replaced and
+  recording stops by itself. The old version is kept as a take. Audio tracks
+  only.
 
 ### Changed
 

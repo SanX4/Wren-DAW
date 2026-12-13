@@ -46,6 +46,8 @@ pub(crate) enum Command {
     /// Plays the calibration clicks in place of everything else, or stops
     /// doing so.
     Calibrating(bool),
+    /// The samples a punch-in replaces, or none: see [`Processor::punch`].
+    Punch(Option<(i64, i64)>),
     /// Starts the practice click from its first beat.
     PracticeStart,
     PracticeStop,
@@ -136,6 +138,10 @@ pub struct Processor {
     waiting: Option<Waiting>,
     /// Clicks being heard before a recording begins.
     count_in: Option<CountIn>,
+    /// The samples a punch-in replaces. Between them the tracks being recorded
+    /// do not play what they had, so the player hears only themselves, and the
+    /// loop is off. Forgotten when the transport halts.
+    punch: Option<(i64, i64)>,
     position: i64,
     /// Transport declick level, 0 to 1.
     ramp: f32,
@@ -184,6 +190,7 @@ impl Processor {
             stopping: false,
             waiting: None,
             count_in: None,
+            punch: None,
             position: 0,
             ramp: 0.0,
             envelope: Box::new([0.0; MAX_BLOCK]),
@@ -251,6 +258,7 @@ impl Processor {
                 if self.stopping && self.ramp <= 0.0 {
                     self.playing = false;
                     self.stopping = false;
+                    self.punch = None;
                 }
             }
         }
@@ -301,7 +309,7 @@ impl Processor {
     /// Recording goes on through the jump back, so a take is one continuous
     /// file, which is cut into one take per time round afterwards.
     fn active_loop(&self) -> Option<(i64, i64)> {
-        if self.playing && !self.calibrating { self.graph.loop_samples } else { None }
+        if self.playing && !self.calibrating && self.punch.is_none() { self.graph.loop_samples } else { None }
     }
 
     fn render_calibration(&mut self, frames: usize) {
@@ -387,6 +395,7 @@ impl Processor {
                         // Nothing has been heard, so there is nothing to fade.
                         self.playing = false;
                         self.stopping = false;
+                        self.punch = None;
                     } else if self.playing {
                         self.stopping = true;
                     }
@@ -395,6 +404,7 @@ impl Processor {
                 Command::PracticeStart => self.practice.start(),
                 Command::PracticeStop => self.practice.stop(),
                 Command::Calibrating(on) => self.calibrating = on,
+                Command::Punch(range) => self.punch = range,
                 Command::Seek(position) => {
                     self.position = position.max(0);
                     self.ramp = 0.0;
@@ -567,6 +577,10 @@ impl Processor {
                     let found = add_clip(clip, position, limit, left, right, envelope, &mut self.from_disk, offline);
                     missed |= !found;
                 }
+                if let (Some(punch), true) = (self.punch, track.records_audio) {
+                    let fade = (ld_core::COMP_CROSSFADE * f64::from(self.sample_rate)) as i64;
+                    silence_between(punch, fade, self.position, left, right);
+                }
             }
             if let Some(routing) = track.monitor {
                 add_input(routing, &self.input, channels, self.input_frames, left, right);
@@ -718,6 +732,24 @@ fn add_clip(
         right[out] += source_right[index] * gain;
     }
     found
+}
+
+/// Silences `from..to` in a block that starts at `position`, fading out over the
+/// first `fade` samples of it and back in over the last, the same stretches the
+/// comp crossfades when the take is placed.
+fn silence_between((from, to): (i64, i64), fade: i64, position: i64, left: &mut [f32], right: &mut [f32]) {
+    let fade = fade.min((to - from) / 2).max(1);
+    for (index, (l, r)) in left.iter_mut().zip(right).enumerate() {
+        let t = position + index as i64;
+        if t < from || t >= to {
+            continue;
+        }
+        let out = 1.0 - (t - from) as f32 / fade as f32;
+        let back = 1.0 - (to - t) as f32 / fade as f32;
+        let gain = out.max(back).max(0.0);
+        *l *= gain;
+        *r *= gain;
+    }
 }
 
 fn add_input(

@@ -22,7 +22,7 @@ pub enum Purpose {
     /// Becomes the song on the Practice screen.
     Song,
     /// A finished recording, and the loop it went round, if any.
-    Take { track: TrackId, start: f64, looped: Option<(f64, f64)> },
+    Take { track: TrackId, start: f64, looped: Option<(f64, f64)>, punch: Option<(f64, f64)> },
 }
 
 #[derive(Clone, Debug)]

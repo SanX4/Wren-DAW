@@ -162,6 +162,13 @@ comp, and the engine, export and the item gestures only ever see that.
   sample. The next block begins capture and rolls from the position recording
   was asked for. Stop clears it, and `Shared::count_in_beat` tells the UI which
   beat is heard.
+- **Punch-in.** Capture runs straight through, from two bars before the mark to
+  a second after it, and the take is cut afterwards: `punch_pass` keeps the part
+  inside the mark, and `record_takes` comps it over what was there. While it
+  runs, `Command::Punch` makes the processor silence the clips of armed audio
+  tracks inside the mark (faded over the comp's crossfade, so what is heard is
+  what the comp will play) and switches the loop off. The processor forgets the
+  mark when the transport halts. `App::follow_punch` stops the recording.
 - **Comping.** `Project::comp` copies the stretch of a take into the comp, cuts
   what was there, and overlaps the neighbours by `COMP_CROSSFADE` (10 ms) with
   matching fades, kept inside the take's audio.

@@ -75,6 +75,15 @@ pub fn loop_passes(start: f64, duration: f64, looped: Option<(f64, f64)>) -> (Ve
     }
 }
 
+/// The part of a recording that a punch-in from `from` to `to` keeps, or none
+/// if the recording does not reach into it. `start` is where the file's first
+/// sample belongs.
+pub fn punch_pass(start: f64, duration: f64, from: f64, to: f64) -> Option<Pass> {
+    let a = from.max(start).max(0.0);
+    let b = to.min(start + duration.max(0.0));
+    (b - a >= MIN_CLIP_LENGTH).then(|| Pass { start: a, offset: a - start, length: b - a })
+}
+
 impl Track {
     /// The stretches of a take lane that the comp plays: where a clip of the
     /// comp plays the same audio at the same time as a clip in the lane.
@@ -511,5 +520,23 @@ mod tests {
         p.record_takes(t, new, &[whole(5.0, 4.0)], 0);
         let take = p.track(t).unwrap().takes[1].clips[0].id;
         assert!(p.clip(take).is_none());
+    }
+}
+
+#[cfg(test)]
+mod punch_tests {
+    use super::*;
+
+    #[test]
+    fn a_punch_keeps_only_what_falls_in_its_mark() {
+        // Recorded from 6 s for 10 s, marked 8 to 10.
+        assert_eq!(punch_pass(6.0, 10.0, 8.0, 10.0), Some(Pass { start: 8.0, offset: 2.0, length: 2.0 }));
+        // Stopped part way through the mark: that far is replaced.
+        assert_eq!(punch_pass(6.0, 3.0, 8.0, 10.0), Some(Pass { start: 8.0, offset: 2.0, length: 1.0 }));
+        // Stopped before it, and begun after it: nothing.
+        assert_eq!(punch_pass(6.0, 1.5, 8.0, 10.0), None);
+        assert_eq!(punch_pass(11.0, 2.0, 8.0, 10.0), None);
+        // A file moved back before the start of the song by the input's delay.
+        assert_eq!(punch_pass(-0.03, 4.0, 0.0, 2.0), Some(Pass { start: 0.0, offset: 0.03, length: 2.0 }));
     }
 }

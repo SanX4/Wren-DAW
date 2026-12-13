@@ -257,6 +257,8 @@ pub(crate) struct TrackNode {
     /// What the track's MIDI items play, in order of time.
     pub notes: Vec<NoteEvent>,
     pub monitor: Option<InputRouting>,
+    /// Armed to record audio: a punch-in silences its clips between its marks.
+    pub records_audio: bool,
     /// Armed with an instrument: notes played on a MIDI keyboard are heard.
     pub midi_monitor: bool,
     /// Where other tracks' sound for this one collects.
@@ -689,6 +691,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             clips,
             notes: compile_notes(track, &to_samples),
             monitor: (track.armed && track.monitor).then_some(track.input),
+            records_audio: track.armed && !track.has_instrument(),
             midi_monitor: track.armed && track.has_instrument(),
             input: input_bus.get(&track.id).copied(),
             own_delay: Delay::default(),

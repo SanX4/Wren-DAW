@@ -23,4 +23,4 @@ pub use blob::Blob;
 pub use history::History;
 pub use midi::{Note, note_name};
 pub use model::*;
-pub use takes::{Pass, loop_passes};
+pub use takes::{COMP_CROSSFADE, Pass, loop_passes, punch_pass};

@@ -1236,7 +1236,12 @@ fn paint_ruler(app: &App, ui: &Ui, rect: Rect) {
     let project = &app.session.project;
 
     if let Some(region) = project.loop_region {
-        let color = if project.loop_enabled { theme::LOOP } else { theme::BORDER };
+        // With Punch on, the mark is what a recording will replace.
+        let color = match (app.punch, project.loop_enabled) {
+            (true, _) => theme::RECORD,
+            (false, true) => theme::LOOP,
+            (false, false) => theme::BORDER,
+        };
         let strip = Rect::from_min_max(
             Pos2::new(app.view.x(region.start), rect.bottom() - 7.0),
             Pos2::new(app.view.x(region.end), rect.bottom() - 1.0),
@@ -1356,8 +1361,10 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
 
         if let (Some(from), true) = (app.recording_from, track.armed) {
             // Round a loop, the whole loop is being recorded.
-            let (from, to) = match app.recording_loop {
-                Some((start, end)) if from < end => (from.min(start), end),
+            let (from, to) = match (&app.punching, app.recording_loop) {
+                // A punch-in replaces only its mark, so only that lights up.
+                (Some(punch), _) => (punch.from, app.position().clamp(punch.from, punch.to)),
+                (None, Some((start, end))) if from < end => (from.min(start), end),
                 _ => (from, app.position()),
             };
             let area = Rect::from_min_max(

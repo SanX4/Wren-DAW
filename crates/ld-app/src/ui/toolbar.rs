@@ -363,6 +363,11 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
             if bars != app.settings.count_in_bars {
                 app.set_count_in(bars);
             }
+            let hint = "Punch-in: mark a part by dragging in the ruler, then record. The song plays from two bars before, \
+                        only the marked part is replaced, and recording stops by itself.";
+            if theme::toggle(ui, app.punch, "Punch", theme::RECORD, hint) {
+                app.punch = !app.punch;
+            }
             if theme::toggle(ui, app.snap, "Snap", theme::ACCENT, "Snap to grid (hold Shift to bypass)") {
                 app.snap = !app.snap;
             }

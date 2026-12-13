@@ -161,6 +161,16 @@ impl Controller {
         self.send(Command::Stop)
     }
 
+    /// Marks the seconds a punch-in replaces, for the recording that follows,
+    /// or clears the mark. Between the two the armed audio tracks do not play
+    /// what they had, and the loop is off. The mark is forgotten when playing
+    /// stops.
+    pub fn set_punch(&mut self, range: Option<(f64, f64)>) -> bool {
+        let sample = |seconds: f64| (seconds.max(0.0) * f64::from(self.sample_rate)).round() as i64;
+        let range = range.map(|(from, to)| (sample(from), sample(to)));
+        self.send(Command::Punch(range))
+    }
+
     /// Switches calibration mode, in which the output carries only the test
     /// clicks while the transport runs and is silent otherwise. See
     /// [`crate::calibrate`].
@@ -411,5 +421,72 @@ mod tests {
         run(&mut processor, 480);
         assert_eq!(controller.counting_in(), None);
         assert!(controller.position() > 0.0);
+    }
+
+    /// An armed track holding ten seconds of steady sound.
+    fn steady_armed() -> (Project, MediaLibrary) {
+        let path = std::env::temp_dir().join(format!("wren-punch-{}-{:?}.wav", std::process::id(), std::thread::current().id()));
+        write_wav(&path, &AudioData::new(vec![vec![0.5; 480_000]], RATE), WavFormat::Float32).unwrap();
+        let loaded = LoadedMedia::load_with_limit(&path, RATE, false, usize::MAX).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut library = MediaLibrary::new(RATE);
+        library.insert(path.clone(), loaded);
+        let mut project = Project::default();
+        let track = project.add_track("");
+        let media = project.add_media(path, 10.0, 1, RATE);
+        project.add_audio_clip(track, media, 0.0).unwrap();
+        project.tracks[0].armed = true;
+        (project, library)
+    }
+
+    fn quiet(samples: &[f32]) -> bool {
+        samples.iter().all(|s| *s == 0.0)
+    }
+
+    fn sounding(samples: &[f32]) -> bool {
+        samples.iter().all(|s| s.abs() > 0.1)
+    }
+
+    #[test]
+    fn a_punch_in_silences_the_old_take_only_between_its_marks() {
+        let (project, library) = steady_armed();
+        let (mut controller, mut processor) = engine(RATE);
+        assert!(controller.update(&project, &library, LiveOptions::default()));
+        assert!(controller.seek(0.5) && controller.set_punch(Some((1.0, 2.0))) && controller.record());
+        // From 0.5 s to 2.5 s of the song.
+        let heard = run(&mut processor, 96_000);
+        assert!(sounding(&heard[1_000..24_000]), "the run-up is the old take");
+        assert!(quiet(&heard[24_480..71_520]), "which is silent inside the mark");
+        assert!(sounding(&heard[72_000..]), "and back after it");
+        assert!(heard[24_240].abs() > 0.1 && heard[24_240].abs() < heard[23_000].abs(), "it fades rather than clicks");
+        assert!(controller.is_capturing(), "capture runs right through: the take is cut afterwards");
+    }
+
+    #[test]
+    fn a_punch_in_does_not_loop_and_is_forgotten_when_playing_stops() {
+        let (mut project, library) = steady_armed();
+        project.loop_region = Some(ld_core::Region::new(1.0, 2.0));
+        project.loop_enabled = true;
+        let (mut controller, mut processor) = engine(RATE);
+        assert!(controller.update(&project, &library, LiveOptions::default()));
+        assert!(controller.seek(0.0) && controller.set_punch(Some((1.0, 2.0))) && controller.record());
+        run(&mut processor, 3 * RATE as usize);
+        assert_eq!(controller.position(), 3.0, "it went past the mark instead of round it");
+        assert!(controller.stop());
+        run(&mut processor, 4_800);
+        // Plain playing through the same place hears the take again.
+        assert!(controller.seek(1.2) && controller.play());
+        let again = run(&mut processor, 4_800);
+        assert!(sounding(&again[1_000..]));
+    }
+
+    #[test]
+    fn a_punch_in_leaves_tracks_that_are_not_armed_alone() {
+        let (mut project, library) = steady_armed();
+        project.tracks[0].armed = false;
+        let (mut controller, mut processor) = engine(RATE);
+        assert!(controller.update(&project, &library, LiveOptions::default()));
+        assert!(controller.seek(1.0) && controller.set_punch(Some((1.0, 2.0))) && controller.record());
+        assert!(sounding(&run(&mut processor, 24_000)[1_000..]));
     }
 }

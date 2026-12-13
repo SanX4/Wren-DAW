@@ -60,7 +60,7 @@ It is young (still before version 1.0) and does less than a big studio program. 
 | **Built-in effects** | Gain, parametric EQ, high-pass and low-pass filter, compressor, limiter, delay (tempo sync, ping-pong), reverb. As many as you like on each track and on the master. |
 | **Plugins** | VST3 and CLAP effects and instruments with their own windows. Their settings are saved in the project and used in export, and Undo takes changes to them back. Delay added by a plugin is compensated, so tracks stay in time. Each plugin runs in its own process, so one that crashes goes quiet instead of closing Wren. |
 | **Audio** | Windows audio in shared or exclusive mode, or ASIO drivers for low delay. The reported delay is shown in Audio settings, and a button there opens an ASIO driver's control panel. Wren says so if the driver stops asking for audio. |
-| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click, a count-in of one to four bars. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports, and you can measure what that leaves out with a loopback cable. |
+| **Recording** | Arm tracks, pick mono or stereo inputs, software monitoring, a click, a count-in of one to four bars, punch-in. Recordings are 32-bit float WAV files. They are lined up using the delay the driver reports, and you can measure what that leaves out with a loopback cable. |
 | **Takes and comping** | Record over a part and both versions are kept as takes, in lanes under the track. With a loop on, each time round the loop is a take. Drag across a take to play that part of it; Wren crossfades the pieces where they meet. |
 | **Practice** | A metronome from 20 to 300 BPM with time signatures, 8ths, triplets and 16ths, an accented first beat, three sounds and tap tempo. The **Speed Trainer** raises the tempo every few bars or seconds up to your target, then holds there. Reach it and Wren celebrates with a quote from a great guitarist. Play through a track's effects along with the click. |
 | **Record idea** | One button, **Record idea**, saves a riff before you forget it: it arms a track with the input and effects you used last time, turns monitoring on, starts recording at once and names the file by the date and time, such as `Idea 2026-12-12 14-30`. It is in the toolbar and on the Practice screen, and Ctrl+Shift+R presses it. |
@@ -237,6 +237,21 @@ on by itself: pressing the button is the yes. If the input cannot be opened, for
 example because its sample rate does not fit the output's, the status bar says
 why and nothing is recorded. Instrument tracks record notes and are not
 used for ideas.
+
+### Fix a mistake without recording it all again (punch-in)
+
+1. Drag in the ruler over the part you want to redo.
+2. Click **Punch** in the toolbar. The mark turns red.
+3. Arm the track and press record. The song plays from two bars before the mark,
+   so you can play along. Inside the mark the track's old recording is silent,
+   and you hear only yourself.
+4. Recording stops by itself just after the mark.
+
+Only the marked part is replaced, and the old version is kept as a take in case
+you like it better. Pressing stop before the mark changes nothing; stopping
+inside it replaces that far. The loop does not go round during a punch-in. Punch
+works on audio tracks: turn it off to record notes on an instrument track.
+**Record idea** and the song on the Practice screen ignore it.
 
 ### Record several takes and keep the best parts
 

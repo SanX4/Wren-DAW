@@ -802,6 +802,17 @@ fn recording_needs_an_armed_track() {
 }
 
 #[test]
+fn punch_needs_a_marked_part_and_does_not_record_notes() {
+    let (mut h, first, ..) = Harness::new();
+    h.app.session.project.track_mut(first).unwrap().armed = true;
+    h.app.punch = true;
+    h.ctrl(Key::R);
+    assert_eq!(h.app.recording_from, None);
+    let (message, _, is_error) = h.app.status.as_ref().expect("a message");
+    assert!(*is_error && message.contains("drag in the ruler"), "{message}");
+}
+
+#[test]
 fn typing_a_name_does_not_trigger_shortcuts() {
     let (mut h, first, ..) = Harness::new();
     h.app.renaming = Some((first, "A".to_string()));
