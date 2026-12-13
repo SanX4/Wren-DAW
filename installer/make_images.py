@@ -3,7 +3,7 @@
 Usage: python installer/make_images.py   (needs Pillow and Windows' Segoe UI)
 
 The pictures are kept in installer/images, so building the setup does not need
-Python. Solid colours only, as the logo rules ask (docs/logo/README.md).
+Python. Solid colours only, as the logo rules ask (brand/README.md).
 """
 
 from pathlib import Path
@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
-LOGO = ROOT / "docs" / "logo" / "png"
+LOGO = ROOT / "brand" / "png"
 OUT = ROOT / "installer" / "images"
 FONTS = Path("C:/Windows/Fonts")
 

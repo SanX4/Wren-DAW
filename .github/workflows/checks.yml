@@ -1,0 +1,16 @@
+# Builds Wren without ASIO and runs the tests, none of which needs a sound card.
+name: checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo test --workspace --locked

@@ -1,0 +1,86 @@
+# What Wren cannot do yet
+
+- A plugin that crashes or stops responding stays quiet until **Restart**.
+  Restart gives it the settings last read from it, which are read half a second
+  after a change, so a change made just before the crash is lost. One that stops
+  responding drops out for two seconds before Wren cuts it off.
+- Each plugin in its own process uses a little more CPU than inside Wren, and
+  its window is a window of its own that can go behind Wren's. A plugin set to
+  **Run inside Wren** closes Wren if it crashes. `wren-cli` runs plugins inside
+  itself.
+- Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
+  still being recorded is not part of the recovery copy.
+- Wren never removes a file from a song's `audio` folder, so copies and takes the
+  song no longer plays stay there. Songs saved in one folder share its `audio`
+  folder. There is no single-file package of a song.
+- A missing file that has been renamed is found only by picking it yourself.
+  A found file stays where it is until **Collect files**. Files that a plugin
+  loads itself, such as a sampler's sounds, are not collected.
+- Calibration is started by hand, once for each audio setup; changing the setup
+  does not start it. It does not move takes already recorded, and it does not
+  apply to notes recorded from a MIDI keyboard. A setting changed on the
+  interface or in its driver that is not part of the setup's name keeps the old
+  figure.
+- MIDI is notes and how hard they are played. There is no sustain pedal, pitch
+  bend, controllers or program changes, from a keyboard or in files. One MIDI
+  input works at a time, and it plays only armed tracks with an instrument.
+  Recording round a loop puts every time round in one item. A `.mid` file's
+  tempo changes set when its notes play; an empty project takes its first
+  tempo. MIDI items are not stretched or faded, and a note that starts before
+  an item's start is not heard.
+- The built-in synth is one simple sound: four wave shapes, an envelope and a
+  brightness control. There is no sampler. No VST2.
+- Speed and pitch are set for a whole item, from 0.25x to 4x and up to 24
+  semitones either way. Items do not follow a change of tempo, and there are no
+  markers to stretch one part of an item. After a change, an item is silent
+  until its new version is made. Comping puts the pieces of takes in at normal
+  speed and pitch.
+- A project holds one practice song. Opening another replaces it and its loops
+  (the same file again keeps its loops). A loop is at least half a second long,
+  and a song keeps up to 12 loops. Opening a song sets the timeline's loop to
+  it, and anything else in the project plays along with the song. The song's
+  speed is set by hand: unlike the click, it has no Speed Trainer yet. A project
+  with a practice song is saved in a newer file format, which earlier versions
+  of Wren refuse to open.
+- Only one track is dragged at a time. A closed folder does not show the items
+  of the tracks inside it. The mixer lists every track, closed folders' too.
+- Automation is drawn with the mouse. Moving a fader or knob while playing does
+  not record it. Points are joined by straight lines. Plugin settings cannot be
+  automated, nor can the switches and lists of the built-in effects, such as the
+  filter's type. Automation stays where it is when items are moved. A setting
+  glides to a new value over a few milliseconds, as it does when a fader moves.
+- Takes are made only by recording. A take's own lane cannot be edited: its
+  pieces are moved, trimmed and faded once they are in the track. Each track is
+  comped on its own, so two tracks recorded together, such as two microphones on
+  one guitar, are comped one at a time. Deleting a take leaves the parts of it
+  that play.
+- Undo covers the changes a plugin reports, such as turned knobs. What a plugin
+  changes without reporting it is saved but not undone. Ctrl+Z works in Wren's
+  own window, not in a plugin's.
+- A sidechain key is taken after its track's effects and before its fader, pan,
+  mute and solo; there is no choice of another point. Of the built-in effects
+  only the compressor takes a key. Turning a VST3 plugin's sidechain on or off
+  loads the plugin again, which takes as long as adding it.
+- A key that goes through more plugin delay than the audio it drives reaches the
+  effect late by the difference.
+- Sends are stereo and have a level but no pan of their own.
+- A CLAP plugin that asks to be restarted, as some do when their delay changes,
+  is restarted only when it is loaded again, such as when the project is opened.
+- An export gives a CLAP plugin two seconds after the end to ring out, as CLAP
+  plugins cannot tell Wren how long they need.
+- A file of up to five minutes is held in memory, about 23 MB per minute of
+  stereo at 48 kHz. A longer one is copied to the Windows temporary folder and
+  played from there; the copy takes that much disk space per minute for as long
+  as the project is open.
+- Export builds the whole mix in memory before writing it, about 23 MB per minute
+  at 48 kHz, and takes at most three hours. Wren plays in mono or stereo.
+- ASIO uses one driver for both input and output, and its control panel opens only
+  while Wren is running that driver. When a driver stops asking for audio without
+  asking to be restarted, Wren says so but does not restart it by itself.
+- MP3 export uses the encoder that comes with Windows. Windows N editions need
+  Microsoft's Media Feature Pack for it; WAV and FLAC export work without it.
+- In exclusive mode Wren plays at a rate and sample format the device itself
+  accepts. If the device is busy or does not allow exclusive mode, Wren says so
+  and plays nothing rather than switching to shared mode. When the device is
+  unplugged or changed, Wren says so and does not reopen it by itself.
+- Windows only.

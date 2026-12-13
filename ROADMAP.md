@@ -1,7 +1,9 @@
 # Roadmap
 
+What is missing today. No dates are promised; ideas and reports are welcome in [issues](https://github.com/SanX4/Wren-DAW/issues).
+
 Ordered by what a person using Wren would miss first. See
-[architecture](architecture.md) for where each one plugs in.
+[architecture](docs/ARCHITECTURE.md) for where each one plugs in.
 
 ## 1. Trust it with real work
 
@@ -54,12 +56,13 @@ Next:
 - Restart a CLAP plugin when it asks to be, and ask CLAP plugins how long
   they ring out.
 - Follow fixes to the borrowed host code (see
-  [VENDORED.md](../vendor/soundcraft/VENDORED.md)).
+  [VENDORED.md](vendor/soundcraft/VENDORED.md)).
 
 ## 6. Larger projects
 
 - Export a long mix without holding all of it in memory.
-- Process independent tracks on several CPU cores.
+- Process independent tracks on several CPU cores while playing, as export
+  already does.
 - Time-stretching: items that follow a change of tempo, markers to stretch one
   part of an item, and a quicker first version while the full one is made.
 - Takes: comp tracks recorded together as a group, turn imported files into

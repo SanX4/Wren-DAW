@@ -1,4 +1,4 @@
-// What Windows shows about the programs: the icon (made from docs/logo;
+// What Windows shows about the programs: the icon (made from brand/;
 // regenerate it there) and the version details. build.rs writes version.h.
 #include "version.h"
 

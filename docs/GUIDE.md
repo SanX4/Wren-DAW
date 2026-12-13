@@ -1,0 +1,293 @@
+# How to use Wren
+
+- [Hear something in one minute](#hear-something-in-one-minute)
+- [Make your own song](#make-your-own-song)
+- [Keep a song's audio with the song](#keep-a-songs-audio-with-the-song)
+- [Play your guitar through an amp sim](#play-your-guitar-through-an-amp-sim)
+- [Line up your recordings](#line-up-your-recordings)
+- [Get ready before a recording starts](#get-ready-before-a-recording-starts)
+- [Record an idea in one press](#record-an-idea-in-one-press)
+- [Fix a mistake without recording it all again (punch-in)](#fix-a-mistake-without-recording-it-all-again-punch-in)
+- [Record several takes and keep the best parts](#record-several-takes-and-keep-the-best-parts)
+- [Group tracks in folders](#group-tracks-in-folders)
+- [Change an item's speed or pitch](#change-an-items-speed-or-pitch)
+- [Play notes with an instrument](#play-notes-with-an-instrument)
+- [Change volume, pan or an effect over time](#change-volume-pan-or-an-effect-over-time)
+- [Practise](#practise)
+- [Loop and slow down a song](#loop-and-slow-down-a-song)
+- [Shortcuts](#shortcuts)
+
+## Hear something in one minute
+
+1. Choose **File > Open demo project**. Wren makes a three-track song in
+   `Documents\Wren` (in its `Projects` folder if it is the portable edition).
+2. Press **Space** to play and stop.
+3. Click **FX** on a track to change its effects.
+
+## Make your own song
+
+1. Press **Ctrl+T** for a new track.
+2. Drag an audio file onto it, or press **Insert**.
+3. Drag items to move them and drag their edges to trim them. Drag a top corner for
+   a fade. Press **S** to split at the edit cursor.
+4. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
+
+## Keep a song's audio with the song
+
+A saved song keeps its audio in the `audio` folder beside its `.wren` file. Give
+each song a folder of its own, and moving that folder moves the whole song.
+
+- **Imports are copied** there. In a song you have not saved yet, they are copied
+  when you first save it, and so are takes recorded before then. **Save as** into
+  another folder copies the audio there too. Your original files stay where they
+  are.
+- To use files where they are instead, untick **Options > Copy imported audio into
+  the project folder**.
+- **File > Collect files** copies in all the audio the song plays from elsewhere,
+  including takes, and saves.
+- **Missing files** are listed when you open a song. **Find...** picks a file for
+  one of them, and also takes any others beside it that match. **Search a
+  folder...** looks by name in a folder and the folders in it, and takes a file
+  only if its length and format match. **File > Missing files...** brings the
+  list back, and Undo takes a choice back.
+
+## Play your guitar through an amp sim
+
+You need an audio interface, headphones and a VST3 or CLAP effect plugin.
+
+1. **Options > Audio settings:** choose **ASIO**, pick your interface's own ASIO
+   driver and press **Apply**.
+2. Press **Ctrl+T** for a new track.
+3. Click **FX** on it, choose **+ Add effect > Plugins**, and pick your amp
+   sim. Its window opens.
+4. Click the **R** button on the track to arm it. (The R *key* does something
+   else: it turns looping on and off.)
+5. Click **In** and pick the input your guitar is plugged into.
+6. Switch on **Mon**. Use headphones, so the microphone or speakers do not feed
+   back.
+
+**No sound?** Once a track is armed, Wren writes beside its name what is in the
+way, such as **Mon off**, **Muted** or **Rates differ**; point at the words for
+more. The **Practice** screen says the same in full. If the input and output run
+at different sample rates (say 44.1 kHz and 48 kHz), set both to one rate in
+Windows sound settings and press **Apply** in Audio settings. If Wren shows
+nothing, open **Options > Input levels**.
+
+**Input levels** shows a meter for every input, with or without a track armed.
+Pluck a string and click the input that moves to give it to your track. It also
+says when the signal arrives very low, or so loud that it hits full scale and
+distorts: set that with the gain knob on your interface.
+
+**The delay figure** at the bottom right is what the drivers report, not a
+measurement: from input to output once an input is open (**delay**), and the
+output alone before that (**out**). Wireless headphones add delay that Wren
+cannot see, so play live through wired headphones on your interface.
+
+Windows audio also works, but in its usual shared mode the delay is noticeable
+when you play live. Without an ASIO driver, tick **Exclusive (less delay)** under
+**Windows audio** in Audio settings and pick a small **Buffer size**. While Wren
+runs that way, no other program can play through the same device.
+
+**Driver settings.** With the driver running, **Options > Audio settings > Open
+control panel** shows its own window, for things like buffer size. Leave Wren's
+**Buffer size** on the driver's own setting, or Wren's choice replaces the
+panel's. Wren restarts the driver when the driver asks for it. If a change has no
+effect, or sound stops, press **Apply** there.
+
+**A plugin crashed?** Wren keeps running and that plugin goes quiet. Its effect
+window says it stopped; press **Restart** there to load it again with its
+settings. If a plugin misbehaves in its own process, tick **Run inside Wren** in
+its effect window. That applies to every copy of that plugin, and a crash of a
+plugin run that way closes Wren.
+
+## Line up your recordings
+
+Wren places a take using the delay your audio driver reports. If takes still land
+late or early, measure the difference once for your setup. You need a cable from
+an output of your interface to one of its inputs; a guitar cable works.
+
+1. Open **Options > Audio settings** and press **Calibrate...**. Check that the
+   **Setup** shown plays through your interface.
+2. Switch your speakers off, take your headphones off, and switch off the
+   interface's direct monitoring. Leave its output volume up.
+3. Plug the cable in, say which input it goes into, and press **Start**. Wren
+   plays short clicks three times over, which takes about ten seconds.
+4. Press **Use it**, then unplug the cable before you close the window.
+
+The figure is kept for that setup: its driver type, devices and sample rate, and
+with ASIO or exclusive mode its buffer size. You can also type it there by hand.
+Your song is not heard while the window is open.
+
+## Get ready before a recording starts
+
+Choose **Count-in** in the toolbar, beside **Click**: **1 bar**, **2 bars** or
+**4 bars**. Then when you press record with the song standing still, Wren plays
+that many bars of clicks, with a higher one on the first beat, and the clock
+counts the beats of each bar (**Count-in 3**, with **bar 1/2** when there is more
+than one). Nothing is recorded and the song does not
+move until the last click is over, so your first note lands on the beat. The
+clicks follow the project's tempo and time signature, and you hear them even with
+**Click** off. Pressing stop during the count-in records nothing. Recording from
+the middle of playing, with the song already running, starts at once. The choice
+is kept for next time.
+
+## Record an idea in one press
+
+Press **Record idea** (in the toolbar, in the **Track** menu, at the top of the
+Practice screen, or **Ctrl+Shift+R**). Wren does the rest:
+
+- If a track is armed already, it records on that one.
+- Otherwise it arms the track called **Idea**, or makes it (a new project's
+  empty **Track 1** is renamed **Idea**). A new **Idea** track gets the input and
+  effects of the last audio track you recorded on, copied. It has monitoring on,
+  so you hear yourself.
+- Recording starts at once, after the count-in if you set one. The file is called
+  `Idea 2026-12-12 14-30.wav` (a number follows if that minute is taken) and goes
+  in the project's `audio` folder. Each new idea goes after the earlier ones on
+  the **Idea** track.
+- Press the button, **Ctrl+Shift+R** or **Ctrl+R** again to stop.
+
+A project you open never has a track armed, so a file cannot switch your input
+on by itself: pressing the button is the yes. If the input cannot be opened, for
+example because its sample rate does not fit the output's, a message above the
+transport bar says why and nothing is recorded. Instrument tracks record notes and are not
+used for ideas.
+
+## Fix a mistake without recording it all again (punch-in)
+
+1. Drag in the ruler over the part you want to redo.
+2. Click **Punch** in the toolbar. The mark turns red, with **In** and **Out**
+   flags and a red tint down through the tracks, and a message says which bars
+   are marked.
+3. Arm the track and press record. The song plays from two bars before the mark,
+   so you can play along, and the clock counts the beats left to it
+   (**Punch in 4**). Inside the mark the track's old recording is silent, and
+   you hear only yourself.
+4. Recording stops by itself just after the mark.
+
+Only the marked part is replaced, and the old version is kept as a take in case
+you like it better. Pressing stop before the mark changes nothing; stopping
+inside it replaces that far. The loop does not go round during a punch-in. Punch
+works on audio tracks: turn it off to record notes on an instrument track.
+**Record idea** and the song on the Practice screen ignore it.
+
+## Record several takes and keep the best parts
+
+1. Arm a track and record a part. Record it again over the same place, as often
+   as you like. Or set a loop (drag in the ruler, press **R**) and record: each
+   time round the loop is a take.
+2. The takes show in lanes under the track. The parts that play are drawn in
+   the track's colour.
+3. Drag across a take to play that part of it, or click a take to play all of
+   it there. **Use** plays a take everywhere, **X** deletes it.
+4. When you are happy, right-click the track and choose **Crop to comp** to keep
+   only what plays. **Takes** on the track hides and shows the lanes.
+
+## Group tracks in folders
+
+1. Right-click a track and choose **Folder > Put in a new folder**. Or drag a
+   track's header (an empty part of it, or its name) onto a folder track.
+2. The tracks in a folder are indented under it and play into it, so the
+   folder's fader and effects work on all of them, like a bus.
+3. The arrow beside a folder's name closes it to hide its tracks. Drag a track
+   between other tracks to move it, or use **Folder > Move out of folder**.
+4. **Folder > Make an ordinary track** ends a folder and keeps its tracks.
+
+## Change an item's speed or pitch
+
+1. Hold **Alt** and drag an item's right edge. The same audio plays slower or
+   faster to fill the new length, at the same pitch.
+2. Or right-click the item and open **Speed and pitch** to type a speed (`2x`
+   is twice as fast and half as long) or a pitch in semitones. **Item
+   properties** (F2) has the same fields.
+3. While Wren makes the new version, the item says *stretching...* and is
+   silent for a moment. **Normal speed and pitch** in the same menu puts it
+   back.
+
+## Play notes with an instrument
+
+1. Right-click an empty part of a track's lane and choose **Insert MIDI item**.
+   The track gets the built-in synth, and the piano roll opens.
+2. Click in the piano roll to add a note. Drag a note to move it, or its right
+   end to lengthen it. Drag across empty space to select notes, and press
+   **Delete** to remove them; right-click a note to delete just that one.
+   **Ctrl+C** and **Ctrl+V** copy and paste notes. Drag up and down in the
+   **Velocity** lane to set how hard notes play.
+3. Double-click a MIDI item to open its notes again.
+4. To use a plugin, open the track's menu and choose **Instrument**. The same
+   menu goes back to the synth.
+5. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
+   settings** and arm the track (its **R** button). Recording puts what you play
+   in a new MIDI item.
+6. **File > Insert audio files** also takes `.mid` files: each part of the file
+   becomes a track with the synth.
+
+## Change volume, pan or an effect over time
+
+1. Right-click a track and choose **Automation**, then tick what should change,
+   such as **Volume**. A lane opens under the track. For the master, right-click
+   an empty part of the timeline and choose **Master automation**. In an effect
+   window, **A** beside a setting opens its lane.
+2. Click in the lane to add a point, and drag a point to move it. Hold **Shift**
+   to ignore the grid. Right-click a point to delete it.
+3. The setting follows the line from point to point. The track's fader and pan
+   knob still work: they move the whole line up or down.
+4. **X** on the lane hides it; its points still play. Right-click the lane for
+   **Delete all points**.
+
+## Practise
+
+1. Press **Ctrl+P** to open Practice.
+2. Set the tempo, time and feel. **Space** starts and stops the click, **+** and
+   **−** change the tempo, **T** taps it.
+3. For speed work, switch on the **Speed Trainer**: set a start tempo, a target,
+   and how fast to climb.
+4. To hear your guitar here, pick your track under **Guitar**, then click the **R**
+   button and **Mon**.
+
+## Loop and slow down a song
+
+1. On the Practice screen, drop a song file on the window, or press **Open a
+   song...** in the **Song** part. The whole song shows as a waveform and loops.
+2. Drag across the waveform to pick the part to practise. Drag the edge of the
+   violet part to adjust it, scroll over the waveform to zoom, and double-click
+   to take the whole song again. The **Part** boxes take exact times such as
+   `1:05.3`.
+3. Pick a speed: **50%** to **100%**, or type any speed from 25 to 200 in the
+   **other** box. The
+   pitch stays the same. For a moment after a change the loop says *Slowing the
+   loop down...*; then **Play loop** (or **Enter**) plays it round and round.
+4. **+ New loop** keeps this loop and starts another from it. Click a loop's
+   name to use it. **Rename** (or a double-click on the name) renames it, and
+   **Delete loop** removes it; undo brings it back.
+5. To record yourself over it, pick your guitar track under **Guitar** and press
+   **Record**, under the waveform. If no track is armed, Record arms that one
+   first. Each time round the loop is a take: open the Arrange screen to pick
+   the best parts.
+6. The loops and the speed are saved with the project and are back when you open
+   it again.
+
+The song plays on a track of its own, as one item, from the start of the
+timeline, and the timeline's loop is set to the loop you picked. Practising in
+a project of its own keeps your other work out of the way.
+
+## Shortcuts
+
+**Help > Shortcuts and mouse** shows them all, and **Options > Keyboard
+shortcuts** changes them. Copy, cut, paste, Esc and the mouse gestures stay as they
+are. These are the keys Wren starts with:
+
+| Keys | Action |
+|---|---|
+| Space / Enter | Play or stop / pause |
+| Ctrl+R | Record armed tracks |
+| Ctrl+Shift+R | Record an idea: arm a track and record at once |
+| R | Loop playback on or off |
+| S | Split at the edit cursor |
+| M | Add a marker |
+| Ctrl+T | New track |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+M | Show or hide the mixer |
+| Wheel / Alt+wheel | Zoom / scroll sideways |
+| Ctrl+P | Switch between Arrange and Practice |
+| Enter (Practice) | Play or stop the song's loop |

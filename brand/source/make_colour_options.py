@@ -1,6 +1,6 @@
-"""Builds docs/logo/colour-options.html: four palettes applied to the Wren logo.
+"""Builds brand/preview/colour-options.html: four palettes applied to the Wren logo.
 
-Run after make_kit.py: python make_colour_options.py <docs/logo folder>
+Run after make_kit.py: python make_colour_options.py <brand folder>
 """
 import base64
 import pathlib
@@ -104,5 +104,5 @@ section{{background:#fff;border:1px solid var(--line);border-radius:14px;padding
 {''.join(sections)}
 </main></body></html>
 """
-(OUT / "colour-options.html").write_text(html, encoding="utf-8")
+(OUT / "preview" / "colour-options.html").write_text(html, encoding="utf-8")
 print("written")

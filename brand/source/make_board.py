@@ -1,4 +1,4 @@
-"""Builds docs/logo/board.html: one self-contained page with the kit and mockups."""
+"""Builds brand/preview/board.html: one self-contained page with the kit and mockups."""
 import base64
 import pathlib
 import sys
@@ -134,5 +134,5 @@ p.lead{{color:var(--dim);margin:0 0 24px;max-width:640px}}
 <p class="note">Mockups only.</p>
 </main></body></html>
 """
-(OUT / "board.html").write_text(html, encoding="utf-8")
+(OUT / "preview" / "board.html").write_text(html, encoding="utf-8")
 print("board written")

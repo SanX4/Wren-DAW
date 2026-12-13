@@ -240,7 +240,7 @@ def main():
 
     # Windows .ico (app) and favicon
     ico_imgs = [png(icon_small if s <= 32 else icon_parts, 256, 256, s, VIOLET, INK, 56) for s in (16, 24, 32, 48, 64, 128, 256)]
-    ico_imgs[-1].save(OUT / "wren.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)], append_images=ico_imgs[:-1])
+    ico_imgs[-1].save(OUT / "ico" / "wren.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)], append_images=ico_imgs[:-1])
     fav = [png(icon_small, 256, 256, s, VIOLET, INK, 56) for s in (16, 32, 48)]
     fav[-1].save(webdir / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)], append_images=fav[:-1])
     (webdir / "favicon.svg").write_text(group_svg(icon_small, 256, 256, VIOLET, tile))
