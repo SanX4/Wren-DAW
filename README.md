@@ -209,7 +209,8 @@ Your song is not heard while the window is open.
 Choose **Count-in** in the toolbar, beside **Click**: **1 bar**, **2 bars** or
 **4 bars**. Then when you press record with the song standing still, Wren plays
 that many bars of clicks, with a higher one on the first beat, and the clock
-counts the beats (**Count-in 3**). Nothing is recorded and the song does not
+counts the beats of each bar (**Count-in 3**, with **bar 1/2** when there is more
+than one). Nothing is recorded and the song does not
 move until the last click is over, so your first note lands on the beat. The
 clicks follow the project's tempo and time signature, and you hear them even with
 **Click** off. Pressing stop during the count-in records nothing. Recording from
@@ -234,17 +235,20 @@ Practice screen, or **Ctrl+Shift+R**). Wren does the rest:
 
 A project you open never has a track armed, so a file cannot switch your input
 on by itself: pressing the button is the yes. If the input cannot be opened, for
-example because its sample rate does not fit the output's, the status bar says
-why and nothing is recorded. Instrument tracks record notes and are not
+example because its sample rate does not fit the output's, a message above the
+transport bar says why and nothing is recorded. Instrument tracks record notes and are not
 used for ideas.
 
 ### Fix a mistake without recording it all again (punch-in)
 
 1. Drag in the ruler over the part you want to redo.
-2. Click **Punch** in the toolbar. The mark turns red.
+2. Click **Punch** in the toolbar. The mark turns red, with **In** and **Out**
+   flags and a red tint down through the tracks, and a message says which bars
+   are marked.
 3. Arm the track and press record. The song plays from two bars before the mark,
-   so you can play along. Inside the mark the track's old recording is silent,
-   and you hear only yourself.
+   so you can play along, and the clock counts the beats left to it
+   (**Punch in 4**). Inside the mark the track's old recording is silent, and
+   you hear only yourself.
 4. Recording stops by itself just after the mark.
 
 Only the marked part is replaced, and the old version is kept as a take in case
@@ -335,14 +339,17 @@ works on audio tracks: turn it off to record notes on an instrument track.
    violet part to adjust it, scroll over the waveform to zoom, and double-click
    to take the whole song again. The **Part** boxes take exact times such as
    `1:05.3`.
-3. Pick a speed: **50%** to **100%**, or type any speed from 25 to 200. The
+3. Pick a speed: **50%** to **100%**, or type any speed from 25 to 200 in the
+   **other** box. The
    pitch stays the same. For a moment after a change the loop says *Slowing the
    loop down...*; then **Play loop** (or **Enter**) plays it round and round.
 4. **+ New loop** keeps this loop and starts another from it. Click a loop's
-   name to use it, double-click to rename it, and **Delete** removes it.
-5. To record yourself over it, pick your guitar track under **Guitar**, press its
-   **R** button, then press **Record** in the **Song** part. Each time round the
-   loop is a take: open the Arrange screen to pick the best parts.
+   name to use it. **Rename** (or a double-click on the name) renames it, and
+   **Delete loop** removes it; undo brings it back.
+5. To record yourself over it, pick your guitar track under **Guitar** and press
+   **Record**, under the waveform. If no track is armed, Record arms that one
+   first. Each time round the loop is a take: open the Arrange screen to pick
+   the best parts.
 6. The loops and the speed are saved with the project and are back when you open
    it again.
 

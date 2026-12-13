@@ -7,6 +7,8 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
 ### Added
 
 - **Record idea**: one button that saves a riff before you forget it. It arms
@@ -21,8 +23,8 @@ release may change how things work.
   it loops. Play it at 50 to 100 percent, or any speed from 25 to 200, with the
   pitch unchanged. A song keeps up to 12 named loops, saved with the project
   along with the speed. **Record** puts you over the loop on the guitar track,
-  arming it first if nothing is armed, and each time round is a take. Only the loop is slowed down, so it is ready in
-  a moment however long the song is. **Enter** on the Practice screen plays and
+  arming it first if nothing is armed, and each time round is a take. Only the
+  loop is slowed down, so it is ready in a moment however long the song is. **Enter** on the Practice screen plays and
   stops the loop. A project with a practice song is saved in file format 5,
   which Wren 0.4.0 and older do not open: they say it is too new instead of
   losing the loops when they save.
@@ -52,9 +54,9 @@ release may change how things work.
   song and the recording wait for the last click, so the first note lands on the
   beat. The clicks follow the project's tempo and time signature and sound even
   with **Click** off. The clock shows **Count-in** and the beat of the bar, and
-  which bar when there are more than one. Stop during it
-  records nothing, and recording while the song is already playing starts at
-  once. It is off until chosen, and the choice is kept.
+  which bar when there are more than one. Stop during it records nothing, and
+  recording while the song is already playing starts at once. It is off until
+  chosen, and the choice is kept.
 - Punch-in, to redo part of a recording. Drag in the ruler to mark the part,
   turn **Punch** on and record. The song plays from two bars before the mark,
   the old recording is silent inside it, only the marked part is replaced and
@@ -260,7 +262,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/SanX4/Wren-DAW/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/SanX4/Wren-DAW/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SanX4/Wren-DAW/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SanX4/Wren-DAW/compare/v0.1.1...v0.2.0
