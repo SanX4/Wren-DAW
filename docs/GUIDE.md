@@ -16,6 +16,7 @@
 - [Practise](#practise)
 - [Loop and slow down a song](#loop-and-slow-down-a-song)
 - [Shortcuts](#shortcuts)
+- [Get new versions](#get-new-versions)
 
 ## Hear something in one minute
 
@@ -291,3 +292,17 @@ are. These are the keys Wren starts with:
 | Wheel / Alt+wheel | Zoom / scroll sideways |
 | Ctrl+P | Switch between Arrange and Practice |
 | Enter (Practice) | Play or stop the song's loop |
+
+## Get new versions
+
+Choose **Help > Check for updates**. Wren asks GitHub for the latest release and
+says whether yours is the newest. If there is a newer one, **Open the download
+page** takes you to it.
+
+Tick **Check when Wren starts** to be told without asking: a note appears beside
+the menus when a new version is out. Wren goes online only for this, and nothing
+is downloaded or installed by itself.
+
+With the installed copy, close Wren and run the new setup; your songs and
+settings stay. With the portable copy, unzip the new version and move your
+`Data` and `Projects` folders into it.

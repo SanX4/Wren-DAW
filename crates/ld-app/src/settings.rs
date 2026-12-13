@@ -51,6 +51,8 @@ pub struct Settings {
     pub practice: PracticeSettings,
     /// The project file last opened or saved, offered again at the next start.
     pub last_project: Option<PathBuf>,
+    /// Ask GitHub at start whether there is a newer Wren. Off until chosen.
+    pub check_updates: bool,
     /// Keyboard shortcuts that differ from the defaults, by action.
     pub shortcuts: BTreeMap<String, Vec<String>>,
 }

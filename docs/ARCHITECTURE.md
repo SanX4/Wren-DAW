@@ -507,6 +507,15 @@ A real plugin may need Windows messages handled before its settings show a
 change (the one tried did not without them, in a helper program). Keep that in
 mind when testing outside the editor.
 
+## Update check
+
+`ld-app/src/update.rs` is the only code that goes online. On a thread of its own
+it asks `api.github.com` for the latest release through WinHTTP and compares the
+version numbers. It opens only the two fixed Wren pages, never an address from
+the reply, and downloads and installs nothing. `ui/updates.rs` has the window
+and the note in the menu bar. It runs when asked from Help, or at start when
+`check_updates` is set, which it is not until the user ticks it.
+
 ## Where new features go
 
 ### A new effect

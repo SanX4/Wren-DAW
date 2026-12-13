@@ -168,6 +168,10 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 ui.checkbox(&mut app.snap, "Snap to grid");
             });
             ui.menu_button("Help", |ui| {
+                if item(ui, "Check for updates...", "", true) {
+                    app.check_for_updates(&ctx);
+                    app.dialog = Some(dialogs::Dialog::Update);
+                }
                 if item(ui, "Shortcuts and mouse", "", true) {
                     app.dialog = Some(dialogs::Dialog::Help);
                 }
@@ -175,6 +179,7 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                     app.dialog = Some(dialogs::Dialog::About);
                 }
             });
+            super::updates::menu_note(app, ui);
             super::practice::tabs(app, ui);
         });
     });

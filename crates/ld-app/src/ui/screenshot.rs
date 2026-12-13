@@ -2,7 +2,7 @@
 //! It captures only this window's own pixels, never the rest of the screen.
 //!
 //! `wren project.wren --screenshot out.png
-//! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|practice|practice-running|practice-quote]
+//! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|practice|practice-running|practice-quote]
 //! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -151,6 +151,10 @@ impl App {
                 Some("calibrate") => self.dialog = Some(self.begin_calibration()),
                 Some("help") => self.dialog = Some(dialogs::Dialog::Help),
                 Some("about") => self.dialog = Some(dialogs::Dialog::About),
+                Some("update") => {
+                    self.check_for_updates(ctx);
+                    self.dialog = Some(dialogs::Dialog::Update);
+                }
                 Some("shortcuts") => self.dialog = Some(dialogs::Dialog::Shortcuts(Default::default())),
                 Some("practice") => self.screen = super::practice::Screen::Practice,
                 Some("practice-quote") => {

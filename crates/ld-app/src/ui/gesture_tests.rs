@@ -1978,3 +1978,46 @@ fn the_setup_of_the_track_recorded_on_is_remembered() {
     assert_eq!(h.app.session.project.tracks[1].input, ld_core::InputRouting::Mono { channel: 1 });
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("wren-setup-{}", std::process::id())));
 }
+
+#[test]
+fn a_newer_version_is_noted_in_the_menu_bar_and_opens_the_window() {
+    use crate::update::{Answer, Check};
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.update_check = Some(Check::answered(Answer::Newer("9.0.0".into())));
+    h.settle();
+    assert_eq!(h.app.update_answer, Some(Answer::Newer("9.0.0".into())));
+    assert!(h.app.dialog.is_none(), "nothing gets in the way");
+
+    let note = h.widgets("Wren 9.0.0 is out");
+    assert_eq!(note.len(), 1);
+    h.click(note[0]);
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Update)));
+    assert_eq!(h.widgets("Open the download page").len(), 1);
+
+    // Checking at start is off until it is ticked.
+    assert!(!h.app.settings.check_updates);
+    let tick = h.widgets("Check when Wren starts");
+    h.click(tick[0]);
+    assert!(h.app.settings.check_updates);
+    h.settle();
+    let close = h.widgets("Close");
+    h.click(close[0]);
+    h.settle();
+    assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn the_newest_version_is_not_noted() {
+    use crate::update::{Answer, Check};
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.update_check = Some(Check::answered(Answer::Newest));
+    h.app.dialog = Some(dialogs::Dialog::Update);
+    h.settle();
+    assert!(!h.widgets(&format!("You have the newest version, {}.", env!("CARGO_PKG_VERSION"))).is_empty());
+    assert!(h.widgets("Open the download page").is_empty());
+    h.key(Key::Escape);
+    assert!(h.app.dialog.is_none());
+}

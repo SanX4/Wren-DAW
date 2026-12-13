@@ -24,12 +24,14 @@ mod shortcuts;
 pub mod theme;
 mod toolbar;
 mod tracks;
+mod updates;
 
 use crate::clock;
 use crate::loader::{Loader, Purpose, Request};
 use crate::stretcher::Stretcher;
 use crate::session::Session;
 use crate::settings::{IdeaSetup, Settings, documents_dir, portable_root, recovery_dir};
+use crate::update;
 use audio::{Audio, Pulse, Restarts};
 use shortcuts::{Action, Keymap};
 use eframe::egui::{self, Key, Modifiers};
@@ -146,6 +148,9 @@ pub struct App {
     copied_notes: Vec<ld_core::Note>,
     renaming: Option<(TrackId, String)>,
     dialog: Option<dialogs::Dialog>,
+    /// Asking GitHub for the latest version, and what it said.
+    update_check: Option<update::Check>,
+    update_answer: Option<update::Answer>,
     /// A project has just been opened: say if any of its files are lost.
     check_files: bool,
 
@@ -206,6 +211,9 @@ impl App {
             app.load_project(&path);
         }
         app.offer_recovery(nothing_asked_for);
+        if app.settings.check_updates {
+            app.check_for_updates(&cc.egui_ctx);
+        }
         app
     }
 
@@ -283,6 +291,8 @@ impl App {
             copied_notes: Vec::new(),
             renaming: None,
             dialog: None,
+            update_check: None,
+            update_answer: None,
             check_files: false,
             playing: false,
             recording_from: None,
@@ -1376,6 +1386,7 @@ impl App {
             }
             practice::Screen::Practice => practice::show(self, ui),
         }
+        self.receive_update_answer();
         self.report_missing_files();
         self.ask_about_channels();
         fx::show(self, &ctx);

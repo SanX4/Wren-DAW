@@ -8,3 +8,4 @@ pub mod session;
 pub mod settings;
 pub mod stretcher;
 pub mod ui;
+pub mod update;

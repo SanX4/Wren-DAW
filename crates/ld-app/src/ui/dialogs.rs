@@ -4,6 +4,7 @@ use super::shortcuts::{self, ACTIONS, Keymap, Scope};
 use super::{App, autosave, files, hearing, theme};
 use crate::demo;
 use crate::session::Session;
+use crate::update::{self, HOME_PAGE};
 use crate::settings::{Settings, documents_dir};
 use eframe::egui::{self, Id, RichText, Ui};
 use ld_core::persist::{self, PROJECT_EXTENSION, PROJECT_EXTENSIONS};
@@ -105,6 +106,8 @@ pub(super) enum Dialog {
     Levels(super::levels::LevelsForm),
     Help,
     About,
+    /// Whether there is a newer version.
+    Update,
     /// At startup: whether to open the project from last time.
     Reopen(PathBuf),
     /// At startup: whether to bring back work that was never saved.
@@ -406,7 +409,8 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Calibrate(form) => super::calibrate::show(app, ctx, form),
         Dialog::Levels(form) => super::levels::show(app, ctx, form),
         Dialog::Help => help(&app.keys, ctx),
-        Dialog::About => about(ctx),
+        Dialog::About => about(app, ctx),
+        Dialog::Update => super::updates::window(app, ctx),
         Dialog::Reopen(path) => reopen(app, ctx, path),
         Dialog::Recover(offer) => autosave::show(app, ctx, offer),
         Dialog::Channels(files) => channels(app, ctx, files),
@@ -416,8 +420,6 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     };
 }
 
-/// Where the program and its source code are published.
-const HOME_PAGE: &str = "https://github.com/SanX4/Wren-DAW";
 const LOGO_WIDTH: f32 = 130.0;
 
 /// One of Steinberg's logos, which carry their own trademark notice. They are
@@ -461,7 +463,7 @@ fn vst_logo(ui: &mut Ui) {
 }
 
 /// The version, the licence and the credits.
-fn about(ctx: &egui::Context) -> Option<Dialog> {
+fn about(app: &mut App, ctx: &egui::Context) -> Option<Dialog> {
     let mut close = false;
     let modal = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
         ui.set_width(440.0);
@@ -473,7 +475,11 @@ fn about(ctx: &egui::Context) -> Option<Dialog> {
              GNU General Public License, version 3. It comes with no warranty. The licence is in the \
              file LICENSE.",
         );
-        ui.hyperlink(HOME_PAGE);
+        if ui.link(HOME_PAGE).clicked() {
+            if let Err(e) = update::open_page(HOME_PAGE) {
+                app.report_error(e);
+            }
+        }
         ui.add_space(8.0);
         let small = |text: &str| RichText::new(text).size(11.0).color(theme::TEXT_DIM);
         ui.label(small(

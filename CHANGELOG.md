@@ -7,6 +7,21 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-13
+
+### Added
+
+- **Help > Check for updates** asks GitHub for the latest release and, if it is
+  newer, offers to open the download page. Tick **Check when Wren starts** to
+  have a note appear in the menu bar when a new version is out. It is off until
+  you tick it, and Wren goes online for nothing else. Nothing is downloaded or
+  installed by itself.
+
+### Fixed
+
+- The link to Wren's page in **About Wren** did nothing when clicked. It now
+  opens in the web browser.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added
@@ -262,7 +277,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/SanX4/Wren-DAW/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SanX4/Wren-DAW/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/SanX4/Wren-DAW/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SanX4/Wren-DAW/compare/v0.2.0...v0.3.0
