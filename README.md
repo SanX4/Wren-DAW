@@ -181,7 +181,7 @@ Get Wren from the [latest release](https://github.com/SanX4/Wren-DAW/releases/la
 
 | File | What it is |
 |---|---|
-| `Wren-<version>-windows-x64-setup.exe` | Installs for your user, without administrator rights. Adds a Start menu entry, opens `.wren` files and has an uninstaller. Settings are in `%APPDATA%\Wren`, demo songs and unsaved recordings in `Documents\Wren`; uninstalling keeps both. |
+| `Wren-<version>-windows-x64-setup.exe` | Installs for your user in a folder you choose, without administrator rights. Adds a Start menu entry, opens `.wren` files and has an uninstaller. Settings are in `%APPDATA%\Wren`, demo songs and unsaved recordings in `Documents\Wren`; uninstalling keeps both. |
 | `Wren-<version>-windows-x64-portable.zip` | Unzip and run `wren.exe`, also from a USB drive. While `portable.txt` is beside it, settings and projects stay in the folder. |
 | `SHA256SUMS.txt` | Checksums of the files above. |
 

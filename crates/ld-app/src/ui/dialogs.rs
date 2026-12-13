@@ -420,7 +420,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     };
 }
 
-const LOGO_WIDTH: f32 = 130.0;
+const LOGO_WIDTH: f32 = 108.0;
 
 /// One of Steinberg's logos, which carry their own trademark notice. They are
 /// shown unchanged, as Steinberg's usage guidelines ask.
@@ -437,7 +437,9 @@ fn trademark_logo(ui: &mut Ui, name: &'static str, png: &[u8], notice: &str) {
         let size = texture.size_vec2() * (LOGO_WIDTH / texture.size_vec2().x);
         // The logos are black artwork meant for a light surface.
         egui::Frame::NONE.fill(egui::Color32::WHITE).inner_margin(4.0).show(ui, |ui| {
-            ui.add(egui::Image::new((texture.id(), size))).on_hover_text(notice);
+            // The notice is for screen readers: a tooltip would repeat what the
+            // logo already says, on top of it.
+            ui.add(egui::Image::new((texture.id(), size)).alt_text(notice));
         });
     }
 }
@@ -462,36 +464,54 @@ fn vst_logo(ui: &mut Ui) {
     );
 }
 
+/// A small heading over one part of a window.
+fn part(ui: &mut Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.label(RichText::new(title).strong());
+    ui.add_space(2.0);
+}
+
 /// The version, the licence and the credits.
 fn about(app: &mut App, ctx: &egui::Context) -> Option<Dialog> {
     let mut close = false;
     let modal = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
-        ui.set_width(440.0);
-        ui.heading(concat!("Wren ", env!("CARGO_PKG_VERSION")));
-        ui.label("A small multitrack studio and practice room for guitarists.");
-        ui.add_space(8.0);
-        ui.label(
-            "Copyright \u{a9} 2026 SanX4. Wren is free software: you may share and change it under the \
-             GNU General Public License, version 3. It comes with no warranty. The licence is in the \
-             file LICENSE.",
-        );
-        if ui.link(HOME_PAGE).clicked() {
-            if let Err(e) = update::open_page(HOME_PAGE) {
-                app.report_error(e);
-            }
-        }
-        ui.add_space(8.0);
+        ui.set_width(380.0);
+        let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
         let small = |text: &str| RichText::new(text).size(11.0).color(theme::TEXT_DIM);
-        ui.label(small(
-            "VST\u{ae} 3 plugin hosting is built on code from SoundCraft (MIT or Apache-2.0). Other \
-             libraries and their licences are listed in THIRD-PARTY-LICENSES.txt. VST is a registered \
-             trademark of Steinberg Media Technologies GmbH.",
-        ));
+        ui.heading(concat!("Wren ", env!("CARGO_PKG_VERSION")));
+        ui.label(dim("A multitrack studio and practice room for guitarists"));
+        ui.add_space(8.0);
+        egui::Grid::new("about-facts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+            ui.label(dim("Copyright"));
+            ui.label("\u{a9} 2026 SanX4");
+            ui.end_row();
+            ui.label(dim("Licence"));
+            ui.label("GNU GPL, version 3 (see LICENSE)");
+            ui.end_row();
+            ui.label(dim("Warranty"));
+            ui.label("None");
+            ui.end_row();
+            ui.label(dim("Website"));
+            if ui.link("github.com/SanX4/Wren-DAW").on_hover_text(HOME_PAGE).clicked() {
+                if let Err(e) = update::open_page(HOME_PAGE) {
+                    app.report_error(e);
+                }
+            }
+            ui.end_row();
+        });
+
+        part(ui, "Credits");
+        ui.label("VST\u{ae} 3 hosting: code from SoundCraft (MIT or Apache-2.0)");
+        ui.label("Other libraries: see THIRD-PARTY-LICENSES.txt");
+        ui.add_space(4.0);
         ui.label(small(
             "The guitarists quoted and pictured in Practice have no connection with Wren and have not \
              endorsed it.",
         ));
-        ui.add_space(8.0);
+
+        part(ui, "Trademarks");
         ui.horizontal(|ui| {
             vst_logo(ui);
             if asio_supported() {
@@ -499,8 +519,17 @@ fn about(app: &mut App, ctx: &egui::Context) -> Option<Dialog> {
                 asio_logo(ui);
             }
         });
+        ui.add_space(4.0);
+        ui.label(small(if asio_supported() {
+            "VST and ASIO are registered trademarks of Steinberg Media Technologies GmbH."
+        } else {
+            "VST is a registered trademark of Steinberg Media Technologies GmbH."
+        }));
+
         ui.add_space(8.0);
-        close = ui.button("Close").clicked();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            close = ui.button("Close").clicked();
+        });
     });
     (!close && !modal.should_close()).then_some(Dialog::About)
 }

@@ -156,6 +156,10 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Keyboard shortcuts...", "", true) {
                     app.dialog = Some(dialogs::Dialog::Shortcuts(Default::default()));
                 }
+                // What opens a window is above; what is on or off is below.
+                ui.separator();
+                ui.checkbox(&mut app.metronome, "Metronome");
+                ui.checkbox(&mut app.snap, "Snap to grid");
                 let mut copy = !app.settings.link_imports;
                 if ui
                     .checkbox(&mut copy, "Copy imported audio into the project folder")
@@ -164,8 +168,6 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 {
                     app.set_copy_imports(copy);
                 }
-                ui.checkbox(&mut app.metronome, "Metronome");
-                ui.checkbox(&mut app.snap, "Snap to grid");
             });
             ui.menu_button("Help", |ui| {
                 if item(ui, "Check for updates...", "", true) {

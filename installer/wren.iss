@@ -6,6 +6,8 @@
 #endif
 
 #define AppName "Wren"
+; Never change this: it is how a newer setup finds and updates an older one.
+#define AppGuid "CBFCEB07-B2F9-4A32-A298-A4930E734FED"
 #define AppPublisher "SanX4"
 #define AppUrl "https://github.com/SanX4/Wren-DAW"
 #define AppExe "wren.exe"
@@ -19,8 +21,7 @@
 #define SmallPictures "images\wizard-small-58.png,images\wizard-small-77.png,images\wizard-small-97.png,images\wizard-small-124.png,images\wizard-small-159.png"
 
 [Setup]
-; Never change AppId: it is how a newer setup finds and updates an older one.
-AppId={{CBFCEB07-B2F9-4A32-A298-A4930E734FED}
+AppId={{{#AppGuid}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -40,6 +41,9 @@ VersionInfoProductVersion={#AppVersion}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DefaultDirName={autopf}\{#AppName}
+; Ask where to install every time, also when updating, with the folder used
+; before filled in.
+DisableDirPage=no
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -104,3 +108,20 @@ Root: HKA; Subkey: "Software\Classes\{#ProjectType}\shell\open\command"; ValueTy
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// When an update goes to another folder, the copy in the old one is uninstalled
+// first, so that two are not left behind. Uninstalling removes only what Setup
+// put there: settings and songs stay.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Key, OldFolder, Uninstaller: String;
+  Code: Integer;
+begin
+  Result := '';
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
+  if RegQueryStringValue(HKA, Key, 'Inno Setup: App Path', OldFolder) and
+     (CompareText(RemoveBackslashUnlessRoot(OldFolder), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0) and
+     RegQueryStringValue(HKA, Key, 'UninstallString', Uninstaller) then
+    Exec(RemoveQuotes(Uninstaller), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;

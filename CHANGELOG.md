@@ -16,6 +16,14 @@ release may change how things work.
   have a note appear in the menu bar when a new version is out. It is off until
   you tick it, and Wren goes online for nothing else. Nothing is downloaded or
   installed by itself.
+- The setup asks where to install every time, also when updating. Choosing
+  another folder removes the old copy; your settings and songs stay.
+
+### Changed
+
+- **About Wren** is laid out in parts: the facts, the credits and the
+  trademarks. The **Options** menu has the windows it opens above a line and the
+  things you switch on and off below it.
 
 ### Fixed
 
