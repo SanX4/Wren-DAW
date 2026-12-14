@@ -24,6 +24,7 @@ mod shortcuts;
 pub mod theme;
 mod toolbar;
 mod tracks;
+mod twins;
 mod updates;
 
 use crate::clock;
@@ -150,6 +151,8 @@ pub struct App {
     dialog: Option<dialogs::Dialog>,
     /// Asking GitHub for the latest version, and what it said.
     update_check: Option<update::Check>,
+    /// Plugins that are there more than once, kept in step.
+    twins: twins::Twins,
     update_answer: Option<update::Answer>,
     /// A project has just been opened: say if any of its files are lost.
     check_files: bool,
@@ -292,6 +295,7 @@ impl App {
             renaming: None,
             dialog: None,
             update_check: None,
+            twins: Default::default(),
             update_answer: None,
             check_files: false,
             playing: false,
@@ -1432,6 +1436,7 @@ impl App {
         self.follow_punch();
         let options = LiveOptions { metronome: self.metronome, count_in_bars: self.settings.count_in_bars };
         self.audio.sync(&self.session.project, options, &mut self.plugins);
+        self.keep_twins_in_step();
         // So that long files are ready where playing would start.
         if let (false, Some(controller)) = (self.playing, &mut self.audio.controller) {
             controller.set_cursor(self.session.cursor);

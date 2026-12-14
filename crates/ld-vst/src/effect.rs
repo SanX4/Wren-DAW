@@ -122,6 +122,12 @@ impl Effect for PluginEffect {
         self.run(left, right, None);
     }
 
+    fn restart(&mut self) {
+        if let Some(plugin) = &mut self.plugin {
+            plugin.reset();
+        }
+    }
+
     fn process_keyed(&mut self, left: &mut [f32], right: &mut [f32], key_left: &[f32], key_right: &[f32]) {
         self.run(left, right, Some((key_left, key_right)));
     }

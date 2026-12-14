@@ -7,7 +7,7 @@ use crate::practice::{PracticeClick, PracticeSettings};
 use crate::shared::Shared;
 mod parallel;
 
-use ld_core::InputRouting;
+use ld_core::{FxId, InputRouting};
 use ld_dsp::Transport;
 use ld_dsp::util::smoothing_coefficient;
 use ld_media::Samples;
@@ -32,6 +32,8 @@ const START_SECONDS: f64 = 0.2;
 const LONGEST_WAIT_SECONDS: usize = 2;
 /// Notes from a MIDI keyboard taken in one block. More wait for the next.
 const LIVE_NOTES: usize = 256;
+/// Most effects restarted together.
+pub(crate) const MAX_RESTART: usize = 32;
 
 pub(crate) enum Command {
     Graph(Box<Graph>),
@@ -48,6 +50,9 @@ pub(crate) enum Command {
     Calibrating(bool),
     /// The samples a punch-in replaces, or none: see [`Processor::punch`].
     Punch(Option<(i64, i64)>),
+    /// Restarts these effects, all before the same block. The second number
+    /// says how many of the places are used.
+    Restart([FxId; MAX_RESTART], usize),
     /// Starts the practice click from its first beat.
     PracticeStart,
     PracticeStop,
@@ -405,6 +410,15 @@ impl Processor {
                 Command::PracticeStop => self.practice.stop(),
                 Command::Calibrating(on) => self.calibrating = on,
                 Command::Punch(range) => self.punch = range,
+                Command::Restart(ids, count) => {
+                    let graph = &mut *self.graph;
+                    let strips = graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master));
+                    for node in strips.flat_map(|s| &mut s.fx) {
+                        if let (true, Some(effect)) = (ids[..count].contains(&node.key.0), &mut node.effect) {
+                            effect.restart();
+                        }
+                    }
+                }
                 Command::Seek(position) => {
                     self.position = position.max(0);
                     self.ramp = 0.0;

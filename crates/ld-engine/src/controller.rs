@@ -4,10 +4,10 @@ use crate::external::{EffectProvider, NoPlugins};
 use crate::graph::{CompileContext, FxKey, MeterBank, compile};
 use crate::library::MediaLibrary;
 use crate::practice::PracticeSettings;
-use crate::processor::{Command, Garbage, MidiFeed, MonitorFeed, Processor};
+use crate::processor::{Command, Garbage, MAX_RESTART, MidiFeed, MonitorFeed, Processor};
 use crate::shared::Shared;
 use crate::stream::Streamer;
-use ld_core::{Project, TrackId};
+use ld_core::{FxId, Project, TrackId};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -169,6 +169,16 @@ impl Controller {
         let sample = |seconds: f64| (seconds.max(0.0) * f64::from(self.sample_rate)).round() as i64;
         let range = range.map(|(from, to)| (sample(from), sample(to)));
         self.send(Command::Punch(range))
+    }
+
+    /// Has these effects forget what they have heard and start again, all from
+    /// the same sample, so that copies of one plugin fed the same sound stay in
+    /// step. At most 32 at once.
+    pub fn restart_effects(&mut self, effects: &[FxId]) -> bool {
+        let mut ids = [FxId::default(); MAX_RESTART];
+        let count = effects.len().min(MAX_RESTART);
+        ids[..count].copy_from_slice(&effects[..count]);
+        self.send(Command::Restart(ids, count))
     }
 
     /// Switches calibration mode, in which the output carries only the test

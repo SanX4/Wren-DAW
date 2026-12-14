@@ -365,6 +365,8 @@ impl Plugin for Vst3Plugin {
         self.controls.clear();
         self.all_notes_off();
         self.held = [false; 128];
+        // Delay lines and pitch shifters keep what they heard until this.
+        self.inst.restart();
     }
 
     fn set_param(&mut self, id: &str, value: f32) -> bool {

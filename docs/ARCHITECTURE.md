@@ -516,6 +516,15 @@ the reply, and downloads and installs nothing. `ui/updates.rs` has the window
 and the note in the menu bar. It runs when asked from Help, or at start when
 `check_updates` is set, which it is not until the user ticks it.
 
+## Copies of one plugin
+
+A pitch shifter's place in its cycle depends on how long its instance has run, so
+two copies of a plugin fed the same sound differ if one was loaded later.
+`ui/twins.rs` asks the engine to restart such copies before the same block
+(`Command::Restart`) when one joins or a window closes, never while playing or
+recording. A restart switches a VST3 plugin off and on, which takes tens of
+milliseconds; the helper is given longer for that one block.
+
 ## Where new features go
 
 ### A new effect

@@ -17,6 +17,7 @@ struct Log {
     created: usize,
     dropped: usize,
     transports: Vec<Transport>,
+    restarts: usize,
 }
 
 /// Delays audio by `delay` samples, and says so.
@@ -34,6 +35,10 @@ impl Effect for Lag {
         if self.keep_transports {
             self.log.lock().unwrap().transports.push(*transport);
         }
+    }
+
+    fn restart(&mut self) {
+        self.log.lock().unwrap().restarts += 1;
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
@@ -249,4 +254,28 @@ fn plugins_are_told_the_tempo_and_position() {
     let second = log.transports[1];
     assert_eq!(second.sample, first.sample + 512);
     assert!((second.bar_start_quarters - 12.0).abs() < 1.0e-9);
+}
+
+#[test]
+fn a_restart_reaches_the_plugins_it_names_and_no_others() {
+    let mut f = Fixture::new();
+    let (a, _) = f.track_with(noise(100, 1), 0.0);
+    let (b, _) = f.track_with(noise(100, 2), 0.0);
+    let first = add_plugin(&mut f, Some(a), "test:lag1");
+    let second = add_plugin(&mut f, Some(b), "test:lag1");
+    let on_master = add_plugin(&mut f, None, "test:lag2");
+    let (mut controller, mut processor) = engine(SR);
+    let mut stand = Stand::default();
+    let log = stand.log.clone();
+    assert!(controller.update_with_plugins(&f.project, &f.library, LiveOptions::default(), &mut stand));
+    processor.process(&mut [0.0; 64], &mut [0.0; 64]);
+    assert_eq!(log.lock().unwrap().restarts, 0);
+
+    // Stopped, as while a guitar is only being listened to.
+    assert!(controller.restart_effects(&[first, second]));
+    processor.process(&mut [0.0; 64], &mut [0.0; 64]);
+    assert_eq!(log.lock().unwrap().restarts, 2);
+    assert!(controller.restart_effects(&[on_master]));
+    processor.process(&mut [0.0; 64], &mut [0.0; 64]);
+    assert_eq!(log.lock().unwrap().restarts, 3);
 }

@@ -65,6 +65,9 @@ Copy these again if the code is ever updated.
 14. `clap-host/tests`: the test plugin has a "Fixture Key" plugin
     (`org.soundcraft.test.key`) with a second, sidechain, input port, so the
     plugin counts in `tests/it/fixture_e2e.rs` and `tests/common/mod.rs` are 6.
+15. `vst3-host`: `Plugin::reset` also switches the plugin off and on again
+    (`Instance::restart`). Before, it only let go of held notes, so pitch
+    shifters and delay lines carried on where they were.
 
 ## Running its tests
 

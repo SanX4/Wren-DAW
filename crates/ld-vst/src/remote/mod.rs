@@ -53,6 +53,10 @@ const WINDOW_TIME: Duration = Duration::from_secs(15);
 /// Shortest wait for a block while playing, in milliseconds. Waiting at least
 /// this long rides over a moment when the helper was not scheduled.
 const LEAST_WAIT_MS: u32 = 20;
+/// Wait for the block in which a plugin is switched off and on again, which
+/// takes it tens of milliseconds. Giving up sooner would leave this instance a
+/// few blocks behind the ones it was restarted with.
+const RESTART_WAIT_MS: u32 = 1000;
 /// Wait for a block in an export, which has no deadline.
 const OFFLINE_WAIT_MS: u32 = 60_000;
 
@@ -491,6 +495,7 @@ impl RemotePlugin {
                 }
             }
         }
+        let restarting = self.flags & RESET != 0;
         self.change_count = 0;
         self.note_count = 0;
         self.flags = 0;
@@ -501,6 +506,8 @@ impl RemotePlugin {
 
         let ms = if self.offline {
             OFFLINE_WAIT_MS
+        } else if restarting {
+            RESTART_WAIT_MS
         } else {
             let block_ms = (frames as u64 * 2000 / u64::from(self.sample_rate.max(1))) as u32;
             block_ms.max(LEAST_WAIT_MS)

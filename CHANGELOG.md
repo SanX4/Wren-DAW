@@ -7,6 +7,14 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Fixed
+
+- Two copies of an amp sim with a pitch shifter, such as Archetype Nolly X with
+  **Transpose** on, panned left and right could sound as if the guitar were
+  moving around your head. Copies of one plugin are now restarted together after
+  one is added or switched back on, or its window is closed, so that they stay in
+  step. It waits while anything plays or records.
+
 ## [0.5.1] - 2026-12-13
 
 ### Added

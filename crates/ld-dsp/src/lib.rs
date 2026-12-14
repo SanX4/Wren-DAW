@@ -59,6 +59,10 @@ pub trait Effect: Send {
     /// waiting to be taken in.
     fn idle_bypassed(&mut self) {}
 
+    /// Forgets what has been heard and starts again as a new instance would,
+    /// keeping the settings. Called on the audio thread.
+    fn restart(&mut self) {}
+
     /// A note starts (velocity 1 to 127) or ends (velocity 0) `offset` frames
     /// into the next `process` block. Instruments play notes; effects ignore
     /// them.

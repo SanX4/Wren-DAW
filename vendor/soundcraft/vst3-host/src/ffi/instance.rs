@@ -390,6 +390,18 @@ impl Instance {
         Ok(layout)
     }
 
+    /// Switches the plugin off and on again, keeping its settings, so that what
+    /// it has heard is forgotten and it starts as a newly loaded one does.
+    /// Processing starts again with the next call of `process`.
+    pub fn restart(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.shutdown();
+        // SAFETY: valid component, set up by `configure` and only deactivated.
+        self.active = ok(unsafe { self.component.setActive(1) });
+    }
+
     /// `setProcessing(false)` + `setActive(false)` when needed.
     pub fn shutdown(&mut self) {
         if self.processing {
