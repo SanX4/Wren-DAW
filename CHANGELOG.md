@@ -7,13 +7,48 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Added
+
+- **Stereo double** effect. It plays one side a little later than the other, so a
+  single amp sim on one track sounds wide. The delay is fixed and both sides have
+  the same tone, so the sound does not move or lean between notes the way the
+  doubler inside some amp sims does. Choose the delay, which side is delayed, and
+  its level.
+
 ### Fixed
 
+- Opening **Options > Audio settings** could freeze Wren for ten seconds or
+  more, while Windows started its MIDI service. Devices are now looked up in the
+  background, and a chosen MIDI input is opened there too.
+- Applying audio settings, or a driver asking to be restarted, froze the window
+  while every plugin was loaded again. They now load in the background.
+- Comping or punching in over an item whose speed had been changed made what was
+  left of it play the wrong part of its file.
+- An item turned up by more than 12 dB came back at +12 dB when the project was
+  opened again.
+- An item removed by comping stayed selected.
 - Two copies of an amp sim with a pitch shifter, such as Archetype Nolly X with
   **Transpose** on, panned left and right could sound as if the guitar were
   moving around your head. Copies of one plugin are now restarted together after
-  one is added or switched back on, or its window is closed, so that they stay in
-  step. It waits while anything plays or records.
+  one is added or switched back on, or its window is closed. They still drift
+  apart again if one copy changes or misses audio; see **Stereo double** for a
+  wide sound that cannot.
+- Starting an export of a song with plugins froze the window for several seconds
+  while the export's own copies of the plugins loaded. They now load in the
+  background while the dialog says *Starting plugins...*, and can be cancelled.
+- The timeline drew every waveform one pixel column at a time, which with many
+  tracks took most of the time the window has for each picture. It is now about
+  five times faster to draw, so playback with 24 or more tracks stays smooth.
+- **Save as** and **Render to file** opened in whatever folder Windows used last,
+  which could be another song's folder. They now start in the project's own
+  folder, or `Documents\Wren` for a project never saved; **Open** starts in the
+  current project's folder.
+- A plugin's window opened on the main screen even when Wren was on another
+  one. It now opens over Wren's window.
+- On the Practice screen, a loop that covered only part of the song was still
+  called *Whole song*. It is now called *Loop 1*.
 
 ## [0.5.1] - 2026-12-13
 
@@ -293,7 +328,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/SanX4/Wren-DAW/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/SanX4/Wren-DAW/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SanX4/Wren-DAW/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/SanX4/Wren-DAW/compare/v0.3.0...v0.4.0

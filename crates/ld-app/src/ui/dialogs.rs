@@ -10,8 +10,8 @@ use eframe::egui::{self, Id, RichText, Ui};
 use ld_core::persist::{self, PROJECT_EXTENSION, PROJECT_EXTENSIONS};
 use ld_core::time::format_clock;
 use ld_core::ClipId;
-use ld_engine::device::{asio_driver_names, asio_supported, input_device_names, output_device_names};
-use ld_engine::render::{RenderOptions, prepare};
+use ld_engine::device::asio_supported;
+use ld_engine::render::{RenderOptions, export_project, prepare};
 use ld_media::{ExportFormat, FileType, MP3_BIT_RATES, MP3_RATES, WavFormat, write_audio};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,10 +71,36 @@ fn export_path(picked: PathBuf, file_type: FileType) -> Option<PathBuf> {
     (!Path::exists(&path)).then_some(path)
 }
 
+/// Where Save as and Render start: the project's own folder, or `Documents\Wren`
+/// for one never saved. Left to itself, Windows starts where any Wren dialog
+/// was last, which can be another song's folder, with its own `Untitled.wren`.
+fn save_folder(project: Option<&Path>) -> PathBuf {
+    match project.and_then(Path::parent).filter(|f| f.is_dir()) {
+        Some(folder) => folder.to_path_buf(),
+        None => {
+            let folder = documents_dir();
+            let _ = std::fs::create_dir_all(&folder);
+            folder
+        }
+    }
+}
+
 pub(super) struct RenderJob {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
     done: Receiver<Result<String, String>>,
+    /// Set while the export's own copies of the plugins are being started.
+    starting: Option<Starting>,
+}
+
+/// What an export needs once its plugins have started.
+struct Starting {
+    plugins: ld_vst::OfflineStart,
+    project: ld_core::Project,
+    options: RenderOptions,
+    path: PathBuf,
+    format: ExportFormat,
+    sender: std::sync::mpsc::Sender<Result<String, String>>,
 }
 
 impl Drop for RenderJob {
@@ -85,10 +111,6 @@ impl Drop for RenderJob {
 
 pub(super) struct AudioForm {
     settings: Settings,
-    outputs: Vec<String>,
-    inputs: Vec<String>,
-    midi_inputs: Vec<String>,
-    asio_drivers: Vec<String>,
     /// The driver's control panel was shown, so Apply starts the driver again
     /// in case it did not ask for that itself.
     panel_opened: bool,
@@ -139,9 +161,12 @@ impl App {
             Pending::New => self.replace_session(Session::new()),
             Pending::Open(path) => {
                 let path = path.or_else(|| {
-                    rfd::FileDialog::new()
-                        .add_filter("Wren project", PROJECT_EXTENSIONS)
-                        .pick_file()
+                    let mut picker = rfd::FileDialog::new().add_filter("Wren project", PROJECT_EXTENSIONS);
+                    // Without a saved project, Windows starts where it was last.
+                    if let Some(folder) = self.session.path.as_deref().and_then(Path::parent).filter(|f| f.is_dir()) {
+                        picker = picker.set_directory(folder);
+                    }
+                    picker.pick_file()
                 });
                 if let Some(path) = path {
                     self.load_project(&path);
@@ -242,6 +267,7 @@ impl App {
         let name = format!("{}.{PROJECT_EXTENSION}", stem.as_deref().unwrap_or("Untitled"));
         let Some(mut path) = rfd::FileDialog::new()
             .add_filter("Wren project", &[PROJECT_EXTENSION])
+            .set_directory(save_folder(self.session.path.as_deref()))
             .set_file_name(name)
             .save_file()
         else {
@@ -308,12 +334,9 @@ impl App {
     }
 
     pub(super) fn open_audio_settings(&mut self) {
+        self.devices.refresh();
         self.dialog = Some(Dialog::Audio(AudioForm {
             settings: self.settings.clone(),
-            outputs: output_device_names(),
-            inputs: input_device_names(),
-            midi_inputs: ld_engine::midi_in::midi_inputs(),
-            asio_drivers: asio_driver_names(),
             panel_opened: false,
             panel_error: None,
         }));
@@ -343,6 +366,7 @@ impl App {
         let extension = file_type.extension();
         let picked = rfd::FileDialog::new()
             .add_filter(format!("{} audio", extension.to_uppercase()), &[extension])
+            .set_directory(save_folder(self.session.path.as_deref()))
             .set_file_name(format!("{name}.{extension}"))
             .save_file()?;
         let Some(path) = export_path(picked, file_type) else {
@@ -358,22 +382,41 @@ impl App {
         let sample_rate = format.sample_rate_for(form.sample_rate);
         let options = RenderOptions { start, end, include_tail: form.tail, sample_rate };
         // The export gets its own plugin instances, with the settings of the
-        // ones being heard. They are created here, on the main thread.
+        // ones being heard. Those in helper processes start on other threads,
+        // so the window keeps going while they load.
         self.capture_plugins();
-        let mut offline = self.plugins.offline();
-        let prepared = prepare(&self.session.project, &self.audio.library, options, &mut offline);
+        let project = self.session.project.clone();
+        let slots: Vec<ld_core::FxSlot> = export_project(&project).fx_slots().cloned().collect();
+        let plugins = self.plugins.start_offline(&slots, self.audio.rate());
+        let (sender, done) = channel();
+        let mut job = RenderJob {
+            progress: Arc::new(AtomicU32::new(0)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            done,
+            starting: Some(Starting { plugins, project, options, path, format, sender }),
+        };
+        // Without plugins in helpers there is nothing to wait for.
+        self.continue_render(&mut job);
+        Some(job)
+    }
+
+    /// Once the export's plugins have started, makes the rest of them here
+    /// (those that run inside Wren can only be made on this thread) and renders
+    /// on a worker thread.
+    fn continue_render(&mut self, job: &mut RenderJob) {
+        let Some(ready) = job.starting.as_ref().and_then(|s| s.plugins.ready()) else { return };
+        let Some(Starting { project, options, path, format, sender, .. }) = job.starting.take() else { return };
+        let mut offline = self.plugins.offline_with(ready);
+        let prepared = prepare(&project, &self.audio.library, options, &mut offline);
         let problems = offline.problems().join(" ");
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
-                self.report_error(format!("Render failed: {e}. {problems}"));
-                return None;
+                let _ = sender.send(Err(format!("{e}. {problems}")));
+                return;
             }
         };
-        let progress = Arc::new(AtomicU32::new(0));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (sender, done) = channel();
-        let (shown, stop) = (progress.clone(), cancel.clone());
+        let (shown, stop) = (job.progress.clone(), job.cancel.clone());
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             let result = prepared.run(|fraction| {
@@ -393,7 +436,6 @@ impl App {
             });
             let _ = sender.send(result);
         });
-        Some(RenderJob { progress, cancel, done })
     }
 }
 
@@ -768,7 +810,13 @@ fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Opti
     Some(Dialog::Render(form))
 }
 
-fn rendering(app: &mut App, ctx: &egui::Context, job: RenderJob) -> Option<Dialog> {
+fn rendering(app: &mut App, ctx: &egui::Context, mut job: RenderJob) -> Option<Dialog> {
+    if job.starting.is_some() {
+        if job.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        app.continue_render(&mut job);
+    }
     match job.done.try_recv() {
         Ok(Ok(message)) => {
             if message.contains("warning") {
@@ -791,8 +839,13 @@ fn rendering(app: &mut App, ctx: &egui::Context, job: RenderJob) -> Option<Dialo
     let mut cancel = false;
     egui::Modal::new(Id::unique("rendering")).show(ctx, |ui| {
         ui.set_width(320.0);
-        ui.heading("Rendering...");
-        ui.add(egui::ProgressBar::new(f32::from_bits(job.progress.load(Ordering::Relaxed))).show_percentage());
+        if job.starting.is_some() {
+            ui.heading("Starting plugins...");
+            ui.add(egui::ProgressBar::new(0.0).animate(true));
+        } else {
+            ui.heading("Rendering...");
+            ui.add(egui::ProgressBar::new(f32::from_bits(job.progress.load(Ordering::Relaxed))).show_percentage());
+        }
         cancel = ui.button("Cancel").clicked();
     });
     if cancel {
@@ -831,9 +884,9 @@ fn panel_unavailable(chosen: Option<&str>, running: Option<&str>) -> Option<&'st
 }
 
 /// `running` is the ASIO driver in use. Returns whether its panel was asked for.
-fn asio_rows(ui: &mut Ui, form: &mut AudioForm, running: Option<&str>) -> bool {
+fn asio_rows(ui: &mut Ui, form: &mut AudioForm, drivers: &[String], running: Option<&str>) -> bool {
     ui.label("ASIO driver");
-    device_picker(ui, "asio-driver", &mut form.settings.asio_driver, &form.asio_drivers, "Choose a driver");
+    device_picker(ui, "asio-driver", &mut form.settings.asio_driver, drivers, "Choose a driver");
     ui.end_row();
     ui.label("Buffer size");
     let size = |buffer: Option<u32>| match buffer {
@@ -960,6 +1013,10 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
     let mut open_panel = false;
     let mut calibrate = false;
     let running = app.audio.io.as_ref().filter(|io| io.is_asio()).map(|io| io.output_name().to_string());
+    let looking = app.devices.poll();
+    if looking {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
     let modal = egui::Modal::new(Id::unique("audio-settings")).show(ctx, |ui| {
         ui.set_width(450.0);
         ui.heading("Audio settings");
@@ -976,19 +1033,19 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
             });
             ui.end_row();
             if form.settings.use_asio {
-                open_panel = asio_rows(ui, &mut form, running.as_deref());
+                open_panel = asio_rows(ui, &mut form, &app.devices.asio_drivers.names, running.as_deref());
             } else {
                 let settings = &mut form.settings;
                 ui.label("Output");
-                device_picker(ui, "output-device", &mut settings.output_device, &form.outputs, SYSTEM_DEFAULT);
+                device_picker(ui, "output-device", &mut settings.output_device, &app.devices.outputs.names, SYSTEM_DEFAULT);
                 ui.end_row();
                 ui.label("Input");
-                device_picker(ui, "input-device", &mut settings.input_device, &form.inputs, SYSTEM_DEFAULT);
+                device_picker(ui, "input-device", &mut settings.input_device, &app.devices.inputs.names, SYSTEM_DEFAULT);
                 ui.end_row();
                 exclusive_rows(ui, settings);
             }
             ui.label("MIDI input");
-            device_picker(ui, "midi-input", &mut form.settings.midi_input, &form.midi_inputs, "None")
+            device_picker(ui, "midi-input", &mut form.settings.midi_input, &app.devices.midi_inputs.names, "None")
                 .on_hover_text("A keyboard that plays armed tracks with an instrument");
             ui.end_row();
             ui.label("Recording delay");
@@ -1002,6 +1059,9 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
                 .clicked();
             ui.end_row();
         });
+        if looking {
+            ui.label(RichText::new("Looking for devices...").color(theme::TEXT_DIM));
+        }
         if let Some(error) = &form.panel_error {
             ui.label(RichText::new(error).color(theme::SOLO));
         }
@@ -1192,7 +1252,7 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
             return;
         }
         ui.label("Volume");
-        let gain = egui::DragValue::new(&mut clip.gain_db).range(-60.0..=24.0).speed(0.1).suffix(" dB");
+        let gain = egui::DragValue::new(&mut clip.gain_db).range(-60.0..=ld_core::MAX_CLIP_GAIN_DB).speed(0.1).suffix(" dB");
         if ui.add(gain).changed() {
             if let Some(c) = app.session.project.clip_mut(id) {
                 c.gain_db = clip.gain_db;
@@ -1238,6 +1298,16 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn save_and_render_start_in_the_projects_folder() {
+        let folder = std::env::temp_dir();
+        assert_eq!(super::save_folder(Some(&folder.join("song.wren"))), folder);
+        // Never saved, or its folder has gone: Wren's own folder.
+        let gone = folder.join("wren-no-such-folder").join("song.wren");
+        assert_eq!(super::save_folder(Some(&gone)), super::documents_dir());
+        assert_eq!(super::save_folder(None), super::documents_dir());
+    }
+
     use super::panel_unavailable;
 
     #[test]

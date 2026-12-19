@@ -539,6 +539,72 @@ impl PluginHost {
         Offline { host: self, problems: Vec::new(), started: HashMap::new() }
     }
 
+    /// Starts the export's instances of the plugins in `slots` that run in a
+    /// helper process, all at once on other threads, and returns at once. A
+    /// plugin takes a second or more to load, and the window would stand still
+    /// for as long. Plugins that run inside Wren are not started here: they
+    /// can only be made on the main thread, by [`PluginHost::offline_with`].
+    pub fn start_offline(&self, slots: &[FxSlot], sample_rate: u32) -> OfflineStart {
+        let (sender, results) = channel();
+        #[cfg(windows)]
+        if let Some(helper) = self.helper.clone() {
+            let jobs: Vec<(FxId, String, PathBuf, bool, Option<Vec<u8>>)> = slots
+                .iter()
+                .filter(|slot| crate::is_plugin(&slot.kind) && !self.inside.contains(&slot.kind))
+                .filter_map(|slot| {
+                    let entry = self.catalog.find(&slot.kind)?;
+                    let state = slot.state.as_ref().map(|s| s.bytes().to_vec());
+                    Some((slot.id, slot.kind.clone(), entry.file.clone(), slot.sidechain.is_some(), state))
+                })
+                .collect();
+            std::thread::spawn(move || {
+                let started: Vec<(FxId, Result<Loaded, String>)> = std::thread::scope(|scope| {
+                    let running: Vec<_> = jobs
+                        .iter()
+                        .map(|(id, kind, file, keyed, state)| {
+                            let helper = &helper;
+                            let job = scope.spawn(move || {
+                                crate::remote::start(&crate::remote::Request {
+                                    helper,
+                                    kind,
+                                    file,
+                                    sample_rate,
+                                    offline: true,
+                                    keyed: *keyed,
+                                    state: state.as_deref(),
+                                })
+                            });
+                            (*id, job)
+                        })
+                        .collect();
+                    running
+                        .into_iter()
+                        .map(|(id, job)| {
+                            let started = job.join().unwrap_or_else(|_| Err("its helper failed".to_string()));
+                            let loaded = started.map(|started| Loaded {
+                                plugin: Box::new(started.plugin),
+                                warning: started.warning.then_some(NOT_RESTORED),
+                                sidechain_input: started.sidechain_input,
+                                watch: Some(started.watch),
+                            });
+                            (id, loaded)
+                        })
+                        .collect()
+                });
+                let _ = sender.send(started);
+            });
+            return OfflineStart { results };
+        }
+        let _ = sender.send(Vec::new());
+        OfflineStart { results }
+    }
+
+    /// As [`PluginHost::offline`], with the instances [`PluginHost::start_offline`]
+    /// has made.
+    pub fn offline_with(&mut self, started: OfflineReady) -> Offline<'_> {
+        Offline { host: self, problems: Vec::new(), started: started.0.into_iter().collect() }
+    }
+
     /// Destroys instances the engine has let go of.
     pub fn collect(&mut self) {
         while self.dead.try_recv().is_ok() {}
@@ -768,8 +834,9 @@ impl PluginHost {
 
     // ---- leaving --------------------------------------------------------
 
-    /// Forgets every instance, for when another project replaces this one. The
-    /// next one numbers its slots from the start again.
+    /// Forgets every instance, for when another project replaces this one (the
+    /// next one numbers its slots from the start again) or another engine takes
+    /// this one's place.
     pub fn forget_all(&mut self) {
         for live in self.live.values_mut() {
             live.close_window();
@@ -967,6 +1034,26 @@ impl EffectProvider for PluginHost {
     }
 }
 
+/// An export's plugins being started; see [`PluginHost::start_offline`].
+/// Dropping it before they are ready ends their helpers once they are.
+pub struct OfflineStart {
+    results: Receiver<Vec<(FxId, Result<Loaded, String>)>>,
+}
+
+impl OfflineStart {
+    /// The started plugins, once every one has loaded or failed.
+    pub fn ready(&self) -> Option<OfflineReady> {
+        match self.results.try_recv() {
+            Ok(started) => Some(OfflineReady(started)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(OfflineReady(Vec::new())),
+        }
+    }
+}
+
+/// What [`OfflineStart::ready`] gives, for [`PluginHost::offline_with`].
+pub struct OfflineReady(Vec<(FxId, Result<Loaded, String>)>);
+
 /// See [`PluginHost::offline`].
 pub struct Offline<'a> {
     host: &'a mut PluginHost,
@@ -986,7 +1073,8 @@ impl EffectProvider for Offline<'_> {
     /// Each plugin that has a helper process of its own is started at once.
     #[cfg(windows)]
     fn prefetch(&mut self, slots: &[&FxSlot], sample_rate: u32) {
-        for (id, _, loaded) in start_together(self.host, slots, sample_rate, true) {
+        let new: Vec<&FxSlot> = slots.iter().copied().filter(|slot| !self.started.contains_key(&slot.id)).collect();
+        for (id, _, loaded) in start_together(self.host, &new, sample_rate, true) {
             self.started.insert(id, loaded);
         }
     }

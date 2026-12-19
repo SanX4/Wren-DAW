@@ -16,6 +16,8 @@ pub const FORMAT_VERSION: u32 = 5;
 /// Faders at or below this level are treated as silent.
 pub const MIN_VOLUME_DB: f32 = -90.0;
 pub const MAX_VOLUME_DB: f32 = 12.0;
+/// The most an item's own volume can be raised.
+pub const MAX_CLIP_GAIN_DB: f32 = 24.0;
 
 /// Shortest clip an edit can produce, in seconds.
 pub const MIN_CLIP_LENGTH: f64 = 0.001;

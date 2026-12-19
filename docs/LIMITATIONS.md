@@ -4,6 +4,14 @@
   Restart gives it the settings last read from it, which are read half a second
   after a change, so a change made just before the crash is lost. One that stops
   responding drops out for two seconds before Wren cuts it off.
+- Two copies of one plugin that has a pitch shifter, such as an amp sim with
+  **Transpose** on, drift apart when one of them changes or misses audio, and
+  panned left and right they then sound as if the guitar were moving. Wren
+  restarts such copies together when one is added, switched back on, or its
+  window is closed, but not at other times.
+- Starting an export holds the window while each plugin set to **Run inside
+  Wren** loads a second time. Plugins in their own processes load in the
+  background.
 - Each plugin in its own process uses a little more CPU than inside Wren, and
   its window is a window of its own that can go behind Wren's. A plugin set to
   **Run inside Wren** closes Wren if it crashes. `wren-cli` runs plugins inside

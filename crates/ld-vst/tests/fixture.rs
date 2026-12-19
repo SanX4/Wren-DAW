@@ -546,6 +546,33 @@ fn a_vst3_plugin_in_a_helper_exports_and_plays_like_one_inside() {
     assert!(song.project.same_content(&before), "reading them again changes nothing");
 }
 
+/// An export's plugins in helpers start on other threads, so the window does
+/// not wait for them, and then render as they would have.
+#[cfg(windows)]
+#[test]
+fn an_exports_plugins_start_without_holding_the_main_thread() {
+    let mut host = PluginHost::new(catalog());
+    host.set_helper(helper_program());
+    let song = song(Some(settings(0.25)));
+    let slots: Vec<_> = ld_engine::render::export_project(&song.project).fx_slots().cloned().collect();
+    let began = std::time::Instant::now();
+    let starting = host.start_offline(&slots, SR);
+    assert!(began.elapsed() < std::time::Duration::from_millis(100), "it returned at once");
+    let ready = loop {
+        if let Some(ready) = starting.ready() {
+            break ready;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(30), "the plugin started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let mut offline = host.offline_with(ready);
+    let prepared = prepare(&song.project, &song.library, options(), &mut offline).unwrap();
+    assert!(offline.problems().is_empty(), "{:?}", offline.problems());
+    let left = std::thread::spawn(move || prepared.run(|_| true).unwrap().audio.left().to_vec()).join().unwrap();
+    host.collect();
+    assert_gain(&left, 0.5);
+}
+
 /// The example program built with the tests, which runs plugins for them.
 #[cfg(windows)]
 fn helper_program() -> PathBuf {

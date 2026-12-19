@@ -133,6 +133,28 @@ pub struct PreparedRender {
     output_rate: u32,
 }
 
+/// The project as an export plays it: no loop or live monitoring, and only the
+/// effects that are switched on and can be heard. Its plugin slots are the
+/// ones an export loads, so they can be started ahead of [`prepare`].
+pub fn export_project(project: &Project) -> Project {
+    let mut project = project.clone();
+    project.loop_enabled = false;
+    let audible = project.audible_tracks();
+    let keys: HashSet<TrackId> = project.fx_slots().filter_map(|f| f.sidechain).collect();
+    for track in &mut project.tracks {
+        // Live monitoring has no place in an export.
+        track.monitor = false;
+        // Effects that cannot be heard are not worth loading, unless the
+        // track drives another effect.
+        if !audible.contains(&track.id) && !keys.contains(&track.id) {
+            track.fx.clear();
+        }
+        track.fx.retain(|f| !f.bypass);
+    }
+    project.master.fx.retain(|f| !f.bypass);
+    project
+}
+
 /// Checks the range and creates the effects. Plugins are usually only safe to
 /// create on the main thread; the result can then [`PreparedRender::run`] on
 /// any thread.
@@ -165,21 +187,7 @@ pub fn prepare(
         return Err(RenderError::EmptyRange);
     }
 
-    let mut project = project.clone();
-    project.loop_enabled = false;
-    let audible = project.audible_tracks();
-    let keys: HashSet<TrackId> = project.fx_slots().filter_map(|f| f.sidechain).collect();
-    for track in &mut project.tracks {
-        // Live monitoring has no place in an export.
-        track.monitor = false;
-        // Effects that cannot be heard are not worth loading, unless the
-        // track drives another effect.
-        if !audible.contains(&track.id) && !keys.contains(&track.id) {
-            track.fx.clear();
-        }
-        track.fx.retain(|f| !f.bypass);
-    }
-    project.master.fx.retain(|f| !f.bypass);
+    let project = export_project(project);
 
     let (mut controller, mut processor) = engine(rate);
     controller.render_offline();

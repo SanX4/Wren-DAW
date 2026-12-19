@@ -37,7 +37,11 @@ use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInfor
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::TerminateProcess;
-use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+};
 
 /// The program runs as a plugin's helper when this is its first argument.
 pub const HOST_FLAG: &str = "--plugin-host";
@@ -655,12 +659,35 @@ struct RemoteEditor {
     control: Arc<Control>,
 }
 
+/// Where Wren's window is, as left, top, right and bottom, if it is the one in
+/// front, as it is when a plugin's window is asked for.
+fn own_window_rect() -> Option<[i32; 4]> {
+    // SAFETY: plain queries; a window that has gone just makes them fail.
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut process = 0;
+        GetWindowThreadProcessId(window, &mut process);
+        if window.is_null() || process != GetCurrentProcessId() {
+            return None;
+        }
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        (GetWindowRect(window, &mut r) != 0).then_some([r.left, r.top, r.right, r.bottom])
+    }
+}
+
 impl PluginEditor for RemoteEditor {
     fn open(&mut self) -> Result<(), String> {
         // The helper's window may come to the front.
         // SAFETY: takes any process id.
         unsafe { AllowSetForegroundWindow(self.control.process.id) };
-        match self.control.ask(|id| Writer::new(wire::OPEN_WINDOW).u32(id), WINDOW_TIME) {
+        // The window opens over Wren's, on the same screen.
+        let over = own_window_rect();
+        let request = |id| {
+            let writer = Writer::new(wire::OPEN_WINDOW).u32(id).bool(over.is_some());
+            let [left, top, right, bottom] = over.unwrap_or_default();
+            writer.u32(left as u32).u32(top as u32).u32(right as u32).u32(bottom as u32)
+        };
+        match self.control.ask(request, WINDOW_TIME) {
             Some(Answer::Opened(None)) => {
                 if let Ok(mut inner) = self.control.inner.lock() {
                     inner.window_open = true;

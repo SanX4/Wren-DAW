@@ -5,6 +5,7 @@ mod audio;
 mod automation;
 mod autosave;
 mod calibrate;
+mod devices;
 mod dialogs;
 mod files;
 mod fx;
@@ -151,6 +152,8 @@ pub struct App {
     dialog: Option<dialogs::Dialog>,
     /// Asking GitHub for the latest version, and what it said.
     update_check: Option<update::Check>,
+    /// The audio and MIDI devices there are, for Audio settings.
+    devices: devices::Devices,
     /// Plugins that are there more than once, kept in step.
     twins: twins::Twins,
     update_answer: Option<update::Answer>,
@@ -295,6 +298,7 @@ impl App {
             renaming: None,
             dialog: None,
             update_check: None,
+            devices: Default::default(),
             twins: Default::default(),
             update_answer: None,
             check_files: false,
@@ -1081,8 +1085,11 @@ impl App {
     fn reopen_audio(&mut self) {
         self.stop();
         self.close_calibration();
-        // New instances are made for the new device, from these settings.
+        // New instances are made for the new device, from these settings. The
+        // old ones are let go of, so that the new ones load in the background
+        // and the window stays in use meanwhile.
         self.capture_plugins();
+        self.plugins.forget_all();
         let old_rate = self.audio.rate();
         // The old streams must close before the device is opened again.
         self.audio.io = None;

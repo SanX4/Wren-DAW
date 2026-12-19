@@ -195,6 +195,7 @@ pub static EFFECTS: &[EffectSpec] = &[
     EffectSpec { instrument: false, kind: "compressor", name: "Compressor", params: dynamics::COMPRESSOR_PARAMS, keyed: true, create: dynamics::Compressor::boxed },
     EffectSpec { instrument: false, kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, keyed: false, create: dynamics::Limiter::boxed },
     EffectSpec { instrument: false, kind: "delay", name: "Delay", params: space::DELAY_PARAMS, keyed: false, create: space::Delay::boxed },
+    EffectSpec { instrument: false, kind: "double", name: "Stereo double", params: space::DOUBLE_PARAMS, keyed: false, create: space::Double::boxed },
     EffectSpec { instrument: false, kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, keyed: false, create: space::Reverb::boxed },
     EffectSpec { instrument: true, kind: "synth", name: "Synth", params: synth::SYNTH_PARAMS, keyed: false, create: synth::Synth::boxed },
 ];

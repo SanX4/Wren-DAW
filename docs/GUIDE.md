@@ -95,6 +95,14 @@ control panel** shows its own window, for things like buffer size. Leave Wren's
 panel's. Wren restarts the driver when the driver asks for it. If a change has no
 effect, or sound stops, press **Apply** there.
 
+**A wide guitar that stays put.** Two tracks with the same amp sim and the same
+input, one panned left and one right, sound like one guitar in the middle, and a
+pitch shifter in the amp sim (such as **Transpose**) can make the two copies
+drift apart until the guitar seems to move around your head. Use one track in
+the middle instead, and add **+ Add effect > Stereo double** after the amp sim.
+It plays the right side 20 ms later, which widens the sound without moving
+it. Turn the amp sim's own doubler off.
+
 **A plugin crashed?** Wren keeps running and that plugin goes quiet. Its effect
 window says it stopped; press **Restart** there to load it again with its
 settings. If a plugin misbehaves in its own process, tick **Run inside Wren** in
@@ -253,7 +261,8 @@ works on audio tracks: turn it off to record notes on an instrument track.
 2. Drag across the waveform to pick the part to practise. Drag the edge of the
    violet part to adjust it, scroll over the waveform to zoom, and double-click
    to take the whole song again. The **Part** boxes take exact times such as
-   `1:05.3`.
+   `1:05.3`. The first loop is called *Whole song* until it is a part of it,
+   and then *Loop 1*.
 3. Pick a speed: **50%** to **100%**, or type any speed from 25 to 200 in the
    **other** box. The
    pitch stays the same. For a moment after a change the loop says *Slowing the

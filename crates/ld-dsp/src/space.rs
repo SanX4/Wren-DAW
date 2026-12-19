@@ -1,6 +1,6 @@
-//! Delay and reverb. All buffers are allocated up front.
+//! Delay, stereo double and reverb. All buffers are allocated up front.
 
-use crate::util::{Smoothed, flush};
+use crate::util::{Smoothed, db_to_gain, flush};
 use crate::{Effect, ParamSpec};
 
 const MAX_DELAY_SECONDS: f32 = 4.0;
@@ -119,6 +119,75 @@ impl Effect for Delay {
             0.0
         };
         (seconds * (repeats + 1.0)).min(MAX_TAIL_SECONDS)
+    }
+}
+
+const MAX_DOUBLE_SECONDS: f32 = 0.05;
+
+pub(crate) const DOUBLE_PARAMS: &[ParamSpec] = &[
+    ParamSpec::linear("delay", "Delay", 5.0, 40.0, 20.0, "ms"),
+    ParamSpec::choice("side", "Delayed side", &["Right", "Left"]),
+    ParamSpec::linear("level", "Level of the delayed side", -6.0, 6.0, 0.0, "dB"),
+];
+
+/// Widens a sound by playing one side a little later than the other. The delay
+/// never changes by itself, and both sides keep the same tone, so nothing in it
+/// moves or leans from one note to the next.
+pub(crate) struct Double {
+    buffers: [Vec<f32>; 2],
+    write: usize,
+    delay: Smoothed,
+    gain: Smoothed,
+    sample_rate: f32,
+    /// Which channel is delayed: 0 is the left.
+    delayed: usize,
+}
+
+impl Double {
+    pub(crate) fn boxed(sample_rate: f32) -> Box<dyn Effect> {
+        let len = (sample_rate * MAX_DOUBLE_SECONDS) as usize + 4;
+        Box::new(Double {
+            buffers: [vec![0.0; len], vec![0.0; len]],
+            write: 0,
+            delay: Smoothed::new(0.08, sample_rate),
+            gain: Smoothed::new(0.02, sample_rate),
+            sample_rate,
+            delayed: 1,
+        })
+    }
+}
+
+impl Effect for Double {
+    fn set_params(&mut self, v: &[f32], _tempo: f64) {
+        let longest = (self.buffers[0].len() - 3) as f32;
+        self.delay.set((v[0] / 1000.0 * self.sample_rate).round().clamp(1.0, longest));
+        self.delayed = usize::from(v[1] < 0.5);
+        self.gain.set(db_to_gain(v[2]));
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let len = self.buffers[0].len();
+        for (l, r) in left.iter_mut().zip(right) {
+            let delay = self.delay.tick();
+            let gain = self.gain.tick();
+            self.buffers[0][self.write] = *l;
+            self.buffers[1][self.write] = *r;
+            let heard = Delay::read(&self.buffers[self.delayed], self.write, delay) * gain;
+            if self.delayed == 0 {
+                *l = heard;
+            } else {
+                *r = heard;
+            }
+            self.write = (self.write + 1) % len;
+        }
+    }
+
+    fn restart(&mut self) {
+        self.buffers.iter_mut().for_each(|b| b.fill(0.0));
+    }
+
+    fn tail_seconds(&self) -> f64 {
+        f64::from(self.delay.target() / self.sample_rate)
     }
 }
 
@@ -289,6 +358,55 @@ mod tests {
         let (l, r) = run(make("delay", &params).as_mut(), &impulse(1200));
         assert!(l[480].abs() > 0.5 && r[480] == 0.0, "first echo is on the left");
         assert!(r[960].abs() > 0.4 && l[960].abs() < 0.05, "second echo is on the right");
+    }
+
+    #[test]
+    fn double_plays_one_side_later_and_leaves_the_other_alone() {
+        let (l, r) = run(make("double", &[("delay", 20.0)]).as_mut(), &impulse(2000));
+        assert_eq!(l, impulse(2000), "the left is untouched");
+        assert!(r[..960].iter().all(|s| *s == 0.0), "the right waits");
+        assert_eq!(r[960], 1.0, "20 ms later at 48 kHz");
+        let (l, r) = run(make("double", &[("side", 1.0)]).as_mut(), &impulse(2000));
+        assert_eq!(r, impulse(2000));
+        assert_eq!(l[960], 1.0);
+    }
+
+    #[test]
+    fn double_keeps_both_sides_equally_loud_at_every_pitch() {
+        let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+        for hz in [55.0, 82.4, 110.0, 440.0, 1_000.0, 3_000.0] {
+            let (l, r) = run(make("double", &[]).as_mut(), &sine(SR as usize, hz, 0.5));
+            let (l, r) = (&l[4_800..], &r[4_800..]);
+            assert!((rms(l) - rms(r)).abs() < 1.0e-3, "{hz} Hz is louder on one side");
+        }
+    }
+
+    #[test]
+    fn double_never_drifts() {
+        // However long it plays and however the blocks fall, the right side is
+        // exactly the left, 20 ms late.
+        let input = noise(SR as usize * 20, 0.5, 9);
+        for block in [1, 64, 256, 1_000] {
+            let mut double = make("double", &[]);
+            let (mut l, mut r) = (input.clone(), input.clone());
+            for (a, b) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+                double.process(a, b);
+            }
+            assert_eq!(l, input, "block {block}");
+            assert_eq!(&r[960..], &input[..input.len() - 960], "block {block}");
+        }
+    }
+
+    #[test]
+    fn double_level_and_restart() {
+        let (_, r) = run(make("double", &[("level", 6.0)]).as_mut(), &impulse(2000));
+        assert!((r[960] - 1.995).abs() < 0.01, "6 dB louder: {}", r[960]);
+        let mut double = make("double", &[]);
+        run(double.as_mut(), &impulse(500));
+        double.restart();
+        let (_, r) = run(double.as_mut(), &vec![0.0; 2000]);
+        assert!(r.iter().all(|s| *s == 0.0), "nothing is left after a restart");
+        assert!((double.tail_seconds() - 0.02).abs() < 1.0e-6);
     }
 
     #[test]

@@ -1166,7 +1166,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
             }
         }
         Drag::Gain { clip, from_y, from_db } => {
-            let mut db = (from_db - (pointer.y - from_y) * 0.2).clamp(-60.0, 24.0);
+            let mut db = (from_db - (pointer.y - from_y) * 0.2).clamp(-60.0, ld_core::MAX_CLIP_GAIN_DB);
             if db.abs() < 0.5 {
                 db = 0.0;
             }
@@ -1510,6 +1510,12 @@ fn paint_clip(
             let lane = wave.height() / channels as f32;
             let gain = db_to_gain(clip.gain_db);
             let color = theme::shade(base, 1.45);
+            // One mesh of thin rectangles: a shape per pixel column costs far
+            // more to lay out on every frame.
+            let mut mesh = egui::Mesh::default();
+            let columns = (visible.width().max(0.0) as usize + 1) * channels;
+            mesh.reserve_triangles(columns * 2);
+            mesh.reserve_vertices(columns * 4);
             let mut x = visible.left().floor();
             while x < visible.right() {
                 let from = (view.time(x) - clip.start).max(0.0);
@@ -1527,11 +1533,13 @@ fn paint_clip(
                         let half = lane * 0.47;
                         let y_high = middle - (high * level).clamp(-1.0, 1.0) * half;
                         let y_low = middle - (low * level).clamp(-1.0, 1.0) * half;
-                        painter.vline(x + 0.5, y_high..=y_low.max(y_high + 1.0), Stroke::new(1.0, color));
+                        let column = Rect::from_min_max(Pos2::new(x, y_high), Pos2::new(x + 1.0, y_low.max(y_high + 1.0)));
+                        mesh.add_colored_rect(column, color);
                     }
                 }
                 x += 1.0;
             }
+            painter.add(egui::Shape::mesh(mesh));
         }
         None => {
             painter.with_clip_rect(visible).text(

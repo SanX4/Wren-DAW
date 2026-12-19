@@ -104,7 +104,7 @@
       <br>
       <sub>The compressor on a track.</sub>
       <h3>Effects and amp sims</h3>
-      EQ, compressor, delay, reverb and more are built in, and your VST 3 and CLAP plugins open in their own windows. Delay added by a plugin is compensated.
+      EQ, compressor, delay, reverb, stereo double and more are built in, and your VST 3 and CLAP plugins open in their own windows. Delay added by a plugin is compensated.
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/export.png" alt="The Render to file dialog with range, file type, quality and sample rate" width="100%">

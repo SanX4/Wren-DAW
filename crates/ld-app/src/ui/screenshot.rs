@@ -97,7 +97,11 @@ impl App {
             return;
         }
         ctx.request_repaint();
-        if self.loader.pending() > 0 || self.stretcher.busy() > 0 || self.plugins.scan_progress().is_some() {
+        if self.loader.pending() > 0
+            || self.stretcher.busy() > 0
+            || self.plugins.scan_progress().is_some()
+            || self.devices.poll()
+        {
             return;
         }
         let Some(shot) = &mut self.screenshot else { return };

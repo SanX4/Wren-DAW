@@ -229,7 +229,7 @@ pub(crate) fn sanitize(project: &mut Project) {
                 }
                 clip.length = time(clip.length).max(MIN_CLIP_LENGTH);
                 clip.fit_part();
-                clip.gain_db = volume(clip.gain_db);
+                clip.gain_db = finite_or_f32(clip.gain_db, 0.0).clamp(MIN_VOLUME_DB, MAX_CLIP_GAIN_DB);
                 clip.fade_in = time(clip.fade_in);
                 clip.fade_out = time(clip.fade_out);
                 clamp_fades(clip);

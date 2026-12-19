@@ -51,7 +51,9 @@ impl App {
             }
         }
         let copies = kinds.values().filter(|c| c.len() > 1).flatten();
-        let running = copies.clone().map(|c| c.0).collect();
+        // Sorted, so that moving a track about is not taken for a new copy.
+        let mut running: Vec<FxId> = copies.clone().map(|c| c.0).collect();
+        running.sort_unstable();
         let open = copies.filter(|c| c.1).map(|c| c.0).collect();
         let busy = self.playing || self.recording_from.is_some() || self.practice_state().running;
         if let Some(ids) = self.twins.look(running, open, busy) {

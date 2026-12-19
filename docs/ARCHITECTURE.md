@@ -445,8 +445,10 @@ scanning, which picks the host crate by the file's extension.
   first state it hands out names no preset.
 - **Slot ids restart in every project**, so replacing the project drops all
   instances (`PluginHost::forget_all`).
-- **Export** makes new instances in offline mode on the main thread
-  (`render::prepare`), then renders on a worker. It refuses to run if an active
+- **Export** makes new instances in offline mode. Those in helper processes
+  start on other threads first (`PluginHost::start_offline`, for the slots of
+  `render::export_project`), while the window keeps going; the rest are made on
+  the main thread in `render::prepare`, which then hands the mix to a worker. It refuses to run if an active
   plugin is missing or its settings cannot be restored.
 - **Delay compensation.** Along every way to the master, sound is delayed to
   match the slowest (see Routing), and the export trims the delay from the

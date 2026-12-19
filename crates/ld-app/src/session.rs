@@ -191,6 +191,8 @@ impl Session {
             self.history.commit(&self.project);
         }
         self.baseline = self.project.clone();
+        // An edit can take clips away, such as comping another take over them.
+        self.prune_selection();
     }
 
     fn time_travel(
@@ -234,7 +236,11 @@ impl Session {
 
     pub fn prune_selection(&mut self) {
         let project = &self.project;
-        self.selection.retain(|id| project.clip(*id).is_some());
+        if !self.selection.is_empty() {
+            // Looked up once for all, as a whole big song can be selected.
+            let there: BTreeSet<ClipId> = project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+            self.selection.retain(|id| there.contains(id));
+        }
         if self.selected_track.is_some_and(|t| project.track(t).is_none()) {
             self.selected_track = project.tracks.first().map(|t| t.id);
         }

@@ -19,14 +19,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    GetCurrentThread, GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetTimer, TranslateMessage, WM_APP, WM_TIMER, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumThreadWindows, GetMessageW, GetWindowRect, HWND_MESSAGE,
+    IsWindowVisible, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SetTimer, SetWindowPos, TranslateMessage, WM_APP, WM_TIMER, WNDCLASSW,
 };
 
 /// How often the plugin's window is looked after, in milliseconds.
@@ -293,10 +296,22 @@ fn answer(main: &mut Main, tag: u8, r: &mut Reader) -> Option<Writer> {
         }
         wire::OPEN_WINDOW => {
             let id = r.u32()?;
+            let over = match r.bool() {
+                Some(true) => Some([r.u32()? as i32, r.u32()? as i32, r.u32()? as i32, r.u32()? as i32]),
+                _ => None,
+            };
+            let shown_before = shown_windows();
             let result = match &mut main.editor {
                 Some(editor) => editor.open(),
                 None => Err("This plugin has no window of its own.".to_string()),
             };
+            // A window that has just appeared goes over Wren's, on its screen.
+            // Without this it opens on the main screen, wherever Wren is.
+            if let (Ok(()), Some(over)) = (&result, over) {
+                for window in shown_windows().into_iter().filter(|w| !shown_before.contains(w)) {
+                    place_over(window, over);
+                }
+            }
             main.window_open |= result.is_ok();
             Some(Writer::new(wire::OPENED).u32(id).opt_str(result.err().as_deref()))
         }
@@ -428,4 +443,69 @@ fn audio_thread(
         done.set();
     }
     plugin
+}
+
+/// This thread's top-level windows that are on screen.
+fn shown_windows() -> Vec<usize> {
+    unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector passed below, alive for the whole call.
+        let list = unsafe { &mut *(list as *mut Vec<usize>) };
+        // SAFETY: a window of this thread.
+        if unsafe { IsWindowVisible(window) } != 0 {
+            list.push(window as usize);
+        }
+        1
+    }
+    let mut list: Vec<usize> = Vec::new();
+    // SAFETY: the callback only adds to `list`, which outlives the call.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(add), &mut list as *mut Vec<usize> as LPARAM) };
+    list
+}
+
+/// Moves `window` over the middle of `over` (left, top, right, bottom), kept
+/// inside the usable part of the screen `over` is on. Its size stays.
+fn place_over(window: usize, [left, top, right, bottom]: [i32; 4]) {
+    let window = window as HWND;
+    let over = RECT { left, top, right, bottom };
+    let mut now = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain queries and a move of this thread's own window.
+    unsafe {
+        if GetWindowRect(window, &mut now) == 0 {
+            return;
+        }
+        let monitor = MonitorFromRect(&over, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let (x, y) = centred((now.right - now.left, now.bottom - now.top), over, info.rcWork);
+        SetWindowPos(window, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// The top left corner for a `size` window over the middle of `over`, moved as
+/// little as needed to be inside `area`. One too big for it starts at the
+/// area's top left, so that its title bar can be dragged.
+fn centred((w, h): (i32, i32), over: RECT, area: RECT) -> (i32, i32) {
+    let x = over.left + (over.right - over.left - w) / 2;
+    let y = over.top + (over.bottom - over.top - h) / 2;
+    (x.min(area.right - w).max(area.left), y.min(area.bottom - h).max(area.top))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_windows_open_over_wren_on_its_screen() {
+        // Wren maximised on a second screen to the right of a 1920-wide one.
+        let second = RECT { left: 1920, top: 0, right: 3840, bottom: 1040 };
+        assert_eq!(centred((800, 600), second, second), (2480, 220));
+        // Too tall: the title bar stays on screen.
+        assert_eq!(centred((1016, 1200), second, second), (2372, 0));
+        // Wren half off the screen's right edge.
+        let wren = RECT { left: 3400, top: 100, right: 4400, bottom: 900 };
+        assert_eq!(centred((800, 600), wren, second), (3040, 200));
+    }
 }

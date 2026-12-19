@@ -1289,6 +1289,68 @@ fn a_file_longer_than_five_minutes_is_drawn_and_played_from_disk() {
     }
 }
 
+/// How long a frame takes to build and tessellate on a full HD screen while
+/// playing, with more and more tracks of audio in view.
+/// `cargo test --release --offline -p ld-app frame_time -- --ignored --nocapture`
+#[test]
+#[ignore = "a timing to read, not a check"]
+fn frame_time() {
+    let seconds = 30;
+    let noise: Vec<Vec<f32>> = (0..2)
+        .map(|c| (0..RATE * seconds).map(|i| ((i.wrapping_mul(2_654_435_761).wrapping_add(c) >> 8) as f32 / 16_777_216.0 - 0.5) * 0.5).collect())
+        .collect();
+    for (tracks, mixer) in [(1, false), (8, false), (24, false), (24, true), (64, false)] {
+        let file = PathBuf::from("C:\\wren-test\\noise.wav");
+        let mut project = Project::default();
+        let media = project.add_media(file.clone(), f64::from(seconds), 2, RATE);
+        for t in 0..tracks {
+            let track = project.add_track(&format!("Track {t}"));
+            for k in 0..8 {
+                project.add_audio_clip(track, media, f64::from(k * seconds) + 0.5 * f64::from(t % 3)).expect("clip");
+            }
+        }
+        let ctx = egui::Context::default();
+        let (controller, processor) = engine(RATE);
+        let mut app = App::with_audio(&ctx, Settings::default(), Audio::detached(controller));
+        app.audio.insert(file, LoadedMedia::new(AudioData::new(noise.clone(), RATE), RATE));
+        app.session = Session::open(project, None);
+        app.show_mixer = mixer;
+        let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None };
+        h.settle();
+        h.app.view.zoom = 1500.0 / 60.0;
+        h.key(Key::Space);
+        let mut times = Vec::new();
+        for _ in 0..240 {
+            h.time += 1.0 / 60.0;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0))),
+                time: Some(h.time),
+                focused: true,
+                ..RawInput::default()
+            };
+            let began = Instant::now();
+            let app = &mut h.app;
+            let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
+            let shapes = std::mem::take(&mut output.shapes);
+            let meshes = h.ctx.tessellate(shapes, output.pixels_per_point);
+            times.push(began.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(meshes);
+            output.textures_delta.clear();
+            let (mut left, mut right) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+            h.processor.process(&mut left, &mut right);
+        }
+        times.drain(..40);
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        println!(
+            "{tracks:>3} tracks{}: mean {mean:.2} ms, median {:.2} ms, worst {:.2} ms",
+            if mixer { " + mixer" } else { "" },
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
+    }
+}
+
 #[test]
 fn the_mixer_and_effect_window_set_up_buses_sends_and_sidechains() {
     let (mut h, first, second, _) = Harness::new();

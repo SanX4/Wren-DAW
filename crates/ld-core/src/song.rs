@@ -93,7 +93,7 @@ impl Project {
                 track,
                 clip: ClipId::default(),
                 speed: 1.0,
-                loops: vec![SongLoop { name: "Whole song".to_string(), start: 0.0, end: duration }],
+                loops: vec![SongLoop { name: WHOLE_SONG.to_string(), start: 0.0, end: duration }],
                 current: 0,
             },
         };
@@ -170,6 +170,10 @@ impl Project {
         let Some(song) = self.song.as_mut() else { return };
         let (start, end) = fit_loop(a, b, duration);
         let current = song.current.min(song.loops.len() - 1);
+        // "Whole song" would be wrong for a part of it.
+        if song.loops[current].name == WHOLE_SONG && (start > 0.0 || end < duration) {
+            song.loops[current].name = free_loop_name(&song.loops, 1);
+        }
         song.loops[current].start = start;
         song.loops[current].end = end;
         self.apply_song();
@@ -180,11 +184,8 @@ impl Project {
     pub fn add_song_loop(&mut self) -> bool {
         let Some(song) = self.song.as_mut().filter(|s| s.loops.len() < MAX_SONG_LOOPS) else { return false };
         let (start, end) = (song.current_loop().start, song.current_loop().end);
-        let mut number = song.loops.len() + 1;
-        while song.loops.iter().any(|l| l.name == format!("Loop {number}")) {
-            number += 1;
-        }
-        song.loops.push(SongLoop { name: format!("Loop {number}"), start, end });
+        let name = free_loop_name(&song.loops, song.loops.len() + 1);
+        song.loops.push(SongLoop { name, start, end });
         song.current = song.loops.len() - 1;
         self.apply_song();
         true
@@ -229,11 +230,19 @@ impl Project {
             }
         }
         if song.loops.is_empty() {
-            song.loops.push(SongLoop { name: "Whole song".to_string(), start: 0.0, end: duration });
+            song.loops.push(SongLoop { name: WHOLE_SONG.to_string(), start: 0.0, end: duration });
         }
         song.current = song.current.min(song.loops.len() - 1);
         self.song = Some(song);
     }
+}
+
+/// The name of a new song's first loop.
+const WHOLE_SONG: &str = "Whole song";
+
+/// "Loop n" for the first n from `from` that no loop is called yet.
+fn free_loop_name(loops: &[SongLoop], from: usize) -> String {
+    (from..).map(|n| format!("Loop {n}")).find(|name| !loops.iter().any(|l| l.name == *name)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -331,7 +340,7 @@ mod tests {
         p.select_song_loop(0);
         assert_eq!(p.song_clip().unwrap().offset, 10.0);
         p.rename_song_loop(0, "   ");
-        assert_eq!(p.song.as_ref().unwrap().loops[0].name, "Whole song", "a blank name is ignored");
+        assert_eq!(p.song.as_ref().unwrap().loops[0].name, "Loop 1", "a blank name is ignored");
 
         p.select_song_loop(1);
         p.remove_song_loop(0);
@@ -340,6 +349,23 @@ mod tests {
         assert_eq!(song.loops[0].name, "Solo");
         p.remove_song_loop(0);
         assert_eq!(p.song.as_ref().unwrap().loops.len(), 1, "the last loop stays");
+    }
+
+    #[test]
+    fn a_part_of_the_song_is_not_called_the_whole_song() {
+        let (mut p, media) = project();
+        p.open_song(media);
+        assert_eq!(p.song.as_ref().unwrap().loops[0].name, "Whole song");
+        p.set_song_range(0.0, 200.0);
+        assert_eq!(p.song.as_ref().unwrap().loops[0].name, "Whole song", "still all of it");
+        p.set_song_range(60.0, 80.0);
+        assert_eq!(p.song.as_ref().unwrap().loops[0].name, "Loop 1");
+        assert!(p.add_song_loop());
+        assert_eq!(p.song.as_ref().unwrap().loops[1].name, "Loop 2");
+        // A name of the user's own is kept.
+        p.rename_song_loop(1, "Solo");
+        p.set_song_range(100.0, 110.0);
+        assert_eq!(p.song.as_ref().unwrap().loops[1].name, "Solo");
     }
 
     #[test]

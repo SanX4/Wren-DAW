@@ -91,8 +91,10 @@ impl Track {
         let Some(lane) = self.takes.get(lane) else { return Vec::new() };
         let mut parts = Vec::new();
         for take in &lane.clips {
+            // Where the file's first sample would be on the timeline.
+            let begins = |c: &Clip| c.start - c.offset / c.speed;
             let aligned = |c: &&Clip| {
-                c.source == take.source && ((c.start - c.offset) - (take.start - take.offset)).abs() < SAME_PLACE
+                c.source == take.source && c.speed == take.speed && (begins(c) - begins(take)).abs() < SAME_PLACE
             };
             for clip in self.clips.iter().filter(aligned) {
                 let (a, b) = (clip.start.max(take.start), clip.end().min(take.end()));
@@ -228,6 +230,7 @@ impl Project {
                 let mut left = clip.clone();
                 left.length = end.min(in_to) - start;
                 left.fade_out = if end > in_to { left.end() - in_from } else { left.fade_out.max(end - in_from) };
+                left.fit_part();
                 clamp_fades(&mut left);
                 if left.length >= MIN_CLIP_LENGTH {
                     kept.push(left);
@@ -241,9 +244,10 @@ impl Project {
                 }
                 let new_start = start.max(out_from);
                 right.fade_in = if new_start > start { out_to - new_start } else { right.fade_in.max(out_to - start) };
-                right.offset += new_start - start;
+                right.offset += (new_start - start) * right.speed;
                 right.start = new_start;
                 right.length = end - new_start;
+                right.fit_part();
                 clamp_fades(&mut right);
                 if right.length >= MIN_CLIP_LENGTH {
                     kept.push(right);
@@ -256,7 +260,7 @@ impl Project {
         let id = ClipId(self.alloc_id());
         let mut piece = take.clone();
         piece.id = id;
-        piece.offset = take.offset + (start - take.start);
+        piece.offset = take.source_time(start).max(0.0);
         piece.start = start;
         piece.length = end - start;
         piece.fade_in = match () {
@@ -269,6 +273,7 @@ impl Project {
             _ if end >= take.end() => take.fade_out,
             _ => fade,
         };
+        piece.fit_part();
         clamp_fades(&mut piece);
         kept.push(piece);
         kept.sort_by(|p, q| p.start.total_cmp(&q.start));
@@ -373,6 +378,26 @@ mod tests {
                 .flat_map(|l| &l.clips)
                 .any(|k| k.source == c.source && close(k.start - k.offset, c.start - c.offset))
         })
+    }
+
+    #[test]
+    fn taking_over_part_of_a_stretched_clip_keeps_the_rest_in_place() {
+        let (mut p, _, a, b) = fixture();
+        let t = p.add_track("stretched");
+        let whole = p.add_audio_clip(t, a, 0.0).unwrap();
+        assert!(p.set_clip_speed(whole, 0.5));
+        p.record_takes(t, b, &[Pass { start: 2.0, offset: 0.0, length: 1.0 }], 0).unwrap();
+        // At half speed, what is heard at a time is half that far into the file.
+        let in_place = |p: &Project| {
+            let track = p.track(t).unwrap();
+            let of_a = track.clips.iter().filter(|c| c.source == ClipSource::Audio { media: a });
+            of_a.clone().count() > 0 && of_a.clone().all(|c| close(c.offset, c.start * 0.5) && c.speed == 0.5)
+        };
+        assert!(in_place(&p), "{:?}", p.track(t).unwrap().clips);
+        let kept = p.track(t).unwrap().takes.iter().position(|l| l.clips[0].source == ClipSource::Audio { media: a });
+        assert!(!p.track(t).unwrap().heard_parts(kept.unwrap()).is_empty(), "the lane shows what still plays of it");
+        assert!(p.use_take(t, kept.unwrap()));
+        assert!(in_place(&p), "{:?}", p.track(t).unwrap().clips);
     }
 
     #[test]

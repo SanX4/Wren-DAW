@@ -27,7 +27,7 @@ mod host;
 pub mod remote;
 pub mod scan;
 
-pub use host::{Offline, PluginHost, PluginStatus, Polled, UserChange};
+pub use host::{Offline, OfflineReady, OfflineStart, PluginHost, PluginStatus, Polled, UserChange};
 
 /// Every VST3 effect's [`ld_core::FxSlot::kind`] starts with this, followed by
 /// the plugin's 32-digit class id.
