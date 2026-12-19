@@ -2,10 +2,10 @@
   <img src="brand/png/wren-app-icon-256.png" width="128" height="128" alt="Wren icon: a round violet bird whose raised tail makes it a music note">
 </p>
 
-<h1 align="center">Wren</h1>
+<h1 align="center">Wren DAW</h1>
 
 <p align="center">
-  <b>A free, open-source multitrack studio and practice room for guitarists, written in Rust.</b><br>
+  <b>A free, open-source DAW for guitarists: a multitrack studio and practice room, written in Rust.</b><br>
   Plug in, load your amp sim, play. Then slow the hard part down until you have it.
 </p>
 
