@@ -32,10 +32,18 @@
 <br>
 
 <p align="center">
+  <a href="docs/video/wren-ad.mp4"><img src="docs/images/wren-ad.webp" alt="Moving preview of the Wren video: the app flies in, an idea is recorded, takes are combined, the metronome speeds up" width="100%"></a>
+  <br>
+  <a href="docs/video/wren-ad.mp4"><b>▶ Watch the video with sound</b></a> <sub>(31 seconds; the app is redrawn for it)</sub>
+</p>
+
+<br>
+
+<p align="center">
   <img src="docs/images/arrange.png" alt="The Wren editor: drum, bass and pad tracks on a timeline with markers, the transport bar with Record idea, count-in and punch, and the mixer below" width="100%">
   <br>
   <sub>A song on the timeline with the mixer below.<br>
-  Every picture here is the real app, playing made-up demo songs.</sub>
+  Every screenshot here is the real app, playing made-up demo songs.</sub>
 </p>
 
 <br>
