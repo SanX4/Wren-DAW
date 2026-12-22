@@ -1,8 +1,8 @@
 # Wren: logo kit
 
-**Mark: "Note bird".** A round body with a raised tail. It is a wren, and it is also a music note (an eighth note with its stem leaning back). A wren is a tiny bird with a very loud song, which suits a small program that makes a lot of sound. The mark uses no gradient, no glow and no outline effects. It is flat and works in one colour.
+**Mark: "Pick wren".** A wren with its tail up, whose body is a guitar pick. The tail and wing are one light leaf, the head and breast one darker shape. A wren is a tiny bird with a very loud song, which suits a small program that makes a lot of sound.
 
-See `preview/kit-board.png` for everything on one sheet and `concepts/overview.html` for the three directions explored.
+See `preview/kit-board.png` for everything on one sheet.
 
 ![The logo kit: horizontal and stacked logos on dark and light, the app icon from 256 to 16 px, and the four colours](preview/kit-board.png)
 
@@ -10,43 +10,42 @@ See `preview/kit-board.png` for everything on one sheet and `concepts/overview.h
 
 | Folder | Contents |
 |---|---|
-| `svg/` | Masters (all shapes, no live text). `symbol` (black, white, violet, deep violet) and its small cut, `wordmark`, `horizontal` and `stacked` logos, `app-icon` and `app-icon-small`. |
-| `png/` | The same at fixed sizes with transparent backgrounds. The app icon from 16 to 1024 px. |
+| `svg/` | Masters (all shapes, no live text): `symbol` and its small cut, `wordmark`, `horizontal`, `stacked`, `app-icon` and `app-icon-small`. |
+| `png/` | The same at fixed sizes with clear backgrounds. The app icon from 16 to 1024 px. |
 | `ico/` | `wren.ico` (16 to 256 px) for the Windows programs. |
 | `web/` | `favicon.ico`, `favicon.svg`, touch and manifest icons, `site.webmanifest`, `head-snippet.html`. |
-| `concepts/` | The three first ideas, kept for reference. |
-| `preview/` | The kit board, a page with everything at once (`board.html`) and the other palettes that were considered (`colour-options.html`). |
-| `source/` | The scripts that drew all of this (`make_kit.py <folder>`, then `make_board.py <folder>`; they need Python with Pillow) and the page behind the kit board. Change the numbers there, not the SVGs by hand. |
+| `github/` | `social-preview.png` (1280 x 640), the picture shown when the repository is linked. |
+| `source/` | `make_kit.py`, which draws all of this, the setup program's pictures and the program's own icons. Change the numbers there, not the SVGs by hand. |
 
-The app and the setup program use this kit. The program's own copies of the icon are in `crates/ld-app/assets`; copy them again from here if the logo changes.
+Each logo comes in six versions:
+
+| Name ends in | Use |
+|---|---|
+| `on-dark` | The main logo, on dark backgrounds |
+| `on-light` | The main logo, on light backgrounds |
+| `white`, `black` | One colour, for print, stamps and engraving |
+| `violet`, `deep-violet` | One flat colour, violet on dark and deep violet on light |
 
 ## Colour
 
-The palette is called **Nightsong**: wrens sing at dusk. The app uses the violet as its one colour, with black and white (`crates/ld-app/src/ui/theme.rs`).
-
 | Name | HEX | RGB | Use |
 |---|---|---|---|
-| Nightsong Violet | `#9B8CFF` | 155 140 255 | The logo on dark backgrounds (6.6:1 on Night) |
-| Deep Violet | `#5B47D6` | 91 71 214 | The logo on light backgrounds (5.7:1 on Paper) |
-| Night | `#14132A` | 20 19 42 | Dark backgrounds and the app icon tile |
+| Nightsong Violet | `#9B8CFF` | 155 140 255 | The logo on dark backgrounds |
+| Deep Violet | `#5B47D6` | 91 71 214 | The logo on light backgrounds |
+| Night | `#14132A` | 20 19 42 | Dark backgrounds |
 | Paper | `#F4F2FF` | 244 242 255 | Light backgrounds |
 
-Nightsong Violet is too light on white or Paper (2.8:1 on white), so Deep Violet goes there. The logo can also be plain black or plain white, and white works on Deep Violet or Night. CMYK and Pantone values have not been chosen.
-
-## Construction
-
-- 256-unit canvas. A circle for the body (radius 62), the tail as a rounded bar leaning back 15 degrees, a triangle beak whose base sits inside the body, and the eye as a hole.
-- The name is lowercase, drawn with a stroke of 22 on an x-height of 100. The bar of the "e" is thinner (18) so it looks even. No font is used anywhere.
-- Below 48 px use the small cut (`wren-symbol-small-*`, `wren-app-icon-small`): no eye, a thicker tail and a bigger beak, so it holds up at 16 px.
+The icon tile runs from `#38325A` at the top to `#1F1B30` at the bottom. CMYK and Pantone values have not been chosen.
 
 ## Usage
 
-- **Clear space:** keep empty space around the logo at least as wide as the tail (1/8 of the symbol's height).
-- **Minimum size:** symbol 16 px (small cut), horizontal logo 96 px wide, stacked logo 64 px wide.
-- **Which one:** the symbol for icons and square places, the horizontal logo for headers, the stacked logo for square spaces such as an About box.
-- **Don't:** redraw the name in a font, stretch, tilt or outline it, add shadows or gradients, change the tail's angle, turn the bird to face right, or put it on a busy picture without a Night or white panel behind it.
+- **Clear space:** keep empty space around the logo at least as wide as the beak and eye together (1/4 of the symbol's width).
+- **Small sizes:** at 48 px and under use the small cut (`symbol-small`, `app-icon-small`): no eye, fuller tail and beak. Minimum 16 px.
+- **Which one:** the symbol for icons and square places, the horizontal logo for headers, the stacked logo for square spaces.
+- **Don't:** turn the bird round, stretch, tilt or outline it, change its colours, or put it on a busy picture.
 
-## Test notes
+## The name
 
-- Checked by eye at 512, 64, 32, 24 and 16 px, on light and dark, in a browser and as PNG.
-- A real trademark search has not been done. Run one (WIPO / EUIPO / USPTO, app stores and a reverse image search) before relying on the name or mark commercially: music-note birds have been drawn before.
+"Wren" is set in Inter Display Medium, with the spaces between letters tightened by eye, and saved as shapes. Inter is by The Inter Project Authors, under the SIL Open Font License 1.1. The two font files in `source/` carry that licence inside them.
+
+A trademark search has not been done. Run one (WIPO, EUIPO, USPTO, app stores and a reverse image search) before relying on the name or mark commercially.

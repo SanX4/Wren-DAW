@@ -1,7 +1,8 @@
 //! Builds a small demo song. All audio is synthesised here, so the demo needs
 //! no sample files.
 
-use ld_core::{Project, TrackId, persist};
+use anyhow::Context as _;
+use ld_core::{Project, TrackId, home, persist};
 use ld_media::{AudioData, WavFormat, write_wav};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
@@ -115,13 +116,11 @@ fn effect(project: &mut Project, track: Option<TrackId>, kind: &str, values: &[(
     project.add_fx(track, kind, params);
 }
 
-/// Writes the demo into `folder`, which must not already contain one, and
-/// returns the project file.
+/// Writes the demo into a new project folder, `folder`, and returns the project
+/// file.
 pub fn create(folder: &Path) -> anyhow::Result<PathBuf> {
-    let audio_dir = folder.join("audio");
-    let project_file = folder.join("demo.wren");
-    anyhow::ensure!(!project_file.exists(), "{} already exists", project_file.display());
-    std::fs::create_dir_all(&audio_dir)?;
+    let project_file = home::create(folder).with_context(|| folder.display().to_string())?;
+    let audio_dir = home::ProjectFolder::of(&project_file).imported();
 
     let mut project = Project::default();
     project.set_tempo(BPM);

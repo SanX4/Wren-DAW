@@ -12,9 +12,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// Which theme Wren is drawn in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    /// Dark or light as Windows is set, changing when it does.
+    #[default]
+    Windows,
+    Dark,
+    Light,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub appearance: Appearance,
     /// Play through an ASIO driver instead of Windows audio.
     pub use_asio: bool,
     pub asio_driver: Option<String>,
@@ -51,6 +62,8 @@ pub struct Settings {
     pub practice: PracticeSettings,
     /// The project file last opened or saved, offered again at the next start.
     pub last_project: Option<PathBuf>,
+    /// Where new projects are made; `None` is [`documents_dir`].
+    pub projects_dir: Option<PathBuf>,
     /// Ask GitHub at start whether there is a newer Wren. Off until chosen.
     pub check_updates: bool,
     /// Keyboard shortcuts that differ from the defaults, by action.
@@ -160,6 +173,7 @@ impl Settings {
             .unwrap_or_default();
         if let Some(root) = portable_root() {
             settings.last_project = settings.last_project.map(|kept| path_to_use(&root, &kept));
+            settings.projects_dir = settings.projects_dir.map(|kept| path_to_use(&root, &kept));
         }
         settings
     }
@@ -172,12 +186,14 @@ impl Settings {
         let mut kept = self.clone();
         if let Some(root) = portable_root() {
             kept.last_project = kept.last_project.map(|full| path_to_keep(&root, &full));
+            kept.projects_dir = kept.projects_dir.map(|full| path_to_keep(&root, &full));
         }
         std::fs::write(path, serde_json::to_string_pretty(&kept)?)
     }
 }
 
-/// Where the demo song and recordings of a not-yet-saved project go.
+/// Where new projects, the demo song and the recordings of a not-yet-saved
+/// project go, unless another place is chosen for projects.
 pub fn documents_dir() -> PathBuf {
     if let Some(root) = portable_root() {
         return root.join("Projects");

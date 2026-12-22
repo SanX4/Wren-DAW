@@ -7,7 +7,7 @@ Ordered by what a person using Wren would miss first. See
 
 ## 1. Trust it with real work
 
-- **Tidy a project's audio folder:** list and remove files the song no longer
+- **Tidy a project's folders:** list and remove files the song no longer
   plays, and copy a found file in when relinking.
 - **Test MP3, FLAC, OGG, AAC and ALAC import** with real files.
 - **Round out ASIO.** Find the smallest buffer that does not crackle with amp
@@ -18,6 +18,8 @@ Ordered by what a person using Wren would miss first. See
     way to).
 - **Round out exclusive mode.** Measure its round trip with a loopback cable on a
   few interfaces, and reopen a device that was unplugged and plugged back in.
+- **Show names in any script,** such as Persian, Arabic and Japanese, which are
+  empty boxes today.
 - Remember window layout, snap, grid and mixer settings between runs.
 
 ## 2. Everyday editing

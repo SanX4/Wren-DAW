@@ -365,7 +365,7 @@ fn tracks_are_dragged_into_a_folder_which_closes_over_them() {
     assert_eq!(h.app.session.undo_label(), Some("Move track"));
 
     // The arrow closes the folder: the track inside takes no room.
-    h.click(Pos2::new(panel_left + 33.0, h.app.view.row_top(0) + 10.0));
+    h.click(Pos2::new(panel_left + 29.0, h.app.view.row_top(0) + 22.0));
     assert!(h.app.session.project.track(second).unwrap().collapsed);
     assert!(h.app.view.is_hidden(1));
     assert_eq!(h.app.view.row_top(1), h.app.view.row_top(0) + height);
@@ -835,7 +835,11 @@ fn typing_a_name_does_not_trigger_shortcuts() {
 fn unsaved_changes_are_not_discarded_without_asking() {
     let (mut h, ..) = Harness::new();
     h.ctrl(Key::N);
-    assert!(h.app.dialog.is_none(), "nothing to lose yet");
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::NewProject(_))), "nothing to lose, so only a name is asked for");
+    assert_eq!(h.app.session.project.tracks.len(), 2, "the open project stays until the new one is made");
+    h.key(Key::Escape);
+    h.settle();
+    assert!(h.app.dialog.is_none());
 
     let (mut h, ..) = Harness::new();
     h.ctrl(Key::T);
@@ -1382,9 +1386,10 @@ fn the_mixer_and_effect_window_set_up_buses_sends_and_sidechains() {
     h.click(a_sends);
     h.settle();
     let add = h.below("Add send to", a_sends);
+    let elsewhere = h.widgets("B");
     h.frame(vec![Event::PointerMoved(add)]);
     h.settle();
-    h.click(h.widgets("B").into_iter().filter(|p| p.x > add.x).min_by(|p, q| p.distance(add).total_cmp(&q.distance(add))).unwrap());
+    h.click(h.widgets("B").into_iter().find(|p| !elsewhere.contains(p)).expect("B is offered in the menu that opened"));
     h.settle();
     assert!(h.app.session.project.send(first, second).is_some());
     assert_eq!(h.app.session.undo_label(), Some("Add send"));
@@ -1771,16 +1776,116 @@ fn what_waited_for_a_save_happens_only_if_every_copy_was_made() {
         let mut job = h.app.start_collect(&file).expect("something to copy");
         job.then = Some(dialogs::Pending::New);
         h.app.dialog = Some(dialogs::Dialog::Collecting(job));
-        wait_until(&mut h, "saving", |h| h.app.dialog.is_none());
+        wait_until(&mut h, "saving", |h| !matches!(h.app.dialog, Some(dialogs::Dialog::Collecting(_))));
 
         assert!(file.is_file(), "saved either way");
         if blocked {
             assert_eq!(paths(&h), [source], "the song still plays the original");
             assert!(h.app.status.as_ref().is_some_and(|s| s.2 && s.0.contains("could not be copied")));
         } else {
-            assert_eq!(h.app.session.path, None, "the new project was started");
+            assert!(matches!(h.app.dialog, Some(dialogs::Dialog::NewProject(_))), "the new project is being named");
         }
     }
+}
+
+/// The window that names a project, made to put it in `folder`.
+fn naming<'a>(h: &'a mut Harness, folder: &std::path::Path) -> &'a mut super::new_project::Form {
+    let Some(dialogs::Dialog::NewProject(form)) = &mut h.app.dialog else { panic!("no name is asked for") };
+    form.location = folder.to_path_buf();
+    form
+}
+
+#[test]
+fn a_new_project_is_named_and_gets_its_own_folders() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, source) = song_with_outside_audio(&folder.0);
+    let projects = folder.0.join("projects");
+    h.app.session = Session::new();
+    h.ctrl(Key::N);
+    naming(&mut h, &projects);
+    h.settle();
+    // The offered name is chosen whole, so typing replaces it.
+    h.frame(vec![Event::Text("Night drive".into())]);
+    h.settle();
+    assert_eq!(naming(&mut h, &projects).name, "Night drive");
+    h.key(Key::Enter);
+    h.settle();
+    assert!(h.app.dialog.is_none());
+
+    let root = projects.join("Night drive");
+    let file = root.join("Saves").join("Night drive.wren");
+    assert_eq!(h.app.session.path.as_deref(), Some(file.as_path()));
+    assert!(file.is_file() && !h.app.session.is_dirty(), "it is on disk from the start");
+    assert_eq!(h.app.session.title(), "Night drive - Wren");
+    assert_eq!(h.app.recordings_dir(), root.join("Recordings"));
+    assert_eq!(h.app.settings.projects_dir, Some(projects.clone()), "the next one is offered the same place");
+    assert!(!h.app.playing, "the Enter did not also play");
+
+    let track = h.app.session.project.tracks[0].id;
+    h.app.import_files(vec![source.clone()], Some(track), 0.0);
+    wait_until(&mut h, "the import", |h| !h.app.session.project.media.is_empty());
+    assert_eq!(paths(&h), [root.join("Imported audio").join("hit.wav")]);
+
+    // The same name again is refused, and nothing is touched.
+    let before = std::fs::read(&file).unwrap();
+    h.ctrl(Key::S);
+    h.ctrl(Key::N);
+    naming(&mut h, &projects).name = "Night drive".into();
+    let Some(dialogs::Dialog::NewProject(form)) = h.app.dialog.take() else { panic!() };
+    let ctx = h.ctx.clone();
+    h.app.dialog = h.app.make_project(form, &ctx);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::NewProject(_))));
+    assert_eq!(h.app.session.path.as_deref(), Some(file.as_path()));
+    assert_ne!(std::fs::read(&file).unwrap(), before, "only the save changed it");
+}
+
+#[test]
+fn the_first_save_asks_for_a_name_and_sorts_the_audio() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, track, source) = song_with_outside_audio(&folder.0);
+    // As recorded before the project had a folder.
+    let take = folder.0.join("Recordings").join("take.wav");
+    std::fs::create_dir_all(take.parent().unwrap()).unwrap();
+    std::fs::copy(&source, &take).unwrap();
+    h.app.import_files(vec![source.clone(), take.clone()], Some(track), 0.0);
+    wait_until(&mut h, "the import", |h| h.app.session.project.media.len() == 2);
+
+    // Started from the question about unsaved changes, which then goes on.
+    h.ctrl(Key::N);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Unsaved(_))));
+    assert!(!h.app.save(), "it needs a name first");
+    let projects = folder.0.join("projects");
+    let form = naming(&mut h, &projects);
+    form.name = "Song".into();
+    form.carry_on_with(dialogs::Pending::New);
+    let Some(dialogs::Dialog::NewProject(form)) = h.app.dialog.take() else { panic!() };
+    let ctx = h.ctx.clone();
+    h.app.dialog = h.app.make_project(form, &ctx);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Collecting(_))), "the audio is copied first");
+    wait_until(&mut h, "saving", |h| !matches!(h.app.dialog, Some(dialogs::Dialog::Collecting(_))));
+
+    let root = projects.join("Song");
+    assert_eq!(paths(&h), [root.join("Imported audio").join("hit.wav"), root.join("Recordings").join("take.wav")]);
+    assert!(source.is_file() && take.is_file(), "the originals stay");
+    assert!(root.join("Saves").join("Song.wren").is_file() && !h.app.session.is_dirty());
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::NewProject(_))), "and now the new project");
+}
+
+#[test]
+fn a_project_that_cannot_be_made_leaves_the_open_one_alone() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, ..) = Harness::new();
+    // A file where the projects should go.
+    let blocked = folder.0.join("blocked");
+    std::fs::write(&blocked, "in the way").unwrap();
+    h.ctrl(Key::N);
+    naming(&mut h, &blocked).name = "Song".into();
+    let Some(dialogs::Dialog::NewProject(form)) = h.app.dialog.take() else { panic!() };
+    let ctx = h.ctx.clone();
+    h.app.dialog = h.app.make_project(form, &ctx);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::NewProject(_))), "it says why and can be changed");
+    assert_eq!(h.app.session.project.tracks.len(), 2);
+    assert_eq!(std::fs::read_to_string(&blocked).unwrap(), "in the way");
 }
 
 #[test]
@@ -1992,8 +2097,8 @@ fn record_on_the_song_arms_the_guitar_track_itself() {
     assert!(h.app.session.project.tracks.iter().all(|t| !t.armed), "nothing is armed to begin with");
     let guitar = h.app.practice.track.expect("the Guitar section has a track");
     assert_ne!(guitar, song);
-    let record = h.widgets("Record");
-    assert_eq!(record.len(), 1, "one Record button, named for screen readers");
+    let record = h.widgets("Record over it");
+    assert_eq!(record.len(), 1, "one button for it, named for screen readers");
     h.click(record[0]);
     let track = h.app.session.project.track(guitar).unwrap();
     assert!(track.armed && track.monitor, "one press arms the Guitar section's track");

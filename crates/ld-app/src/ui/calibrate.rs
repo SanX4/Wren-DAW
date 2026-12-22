@@ -4,6 +4,7 @@
 //! While it is open the engine is in calibration mode: nothing is heard but the
 //! test clicks, so that a cable from output to input cannot feed back.
 
+use super::controls::{self, Btn};
 use super::dialogs::Dialog;
 use super::{App, theme};
 use eframe::egui::{self, Id, RichText, Ui};
@@ -171,7 +172,7 @@ impl App {
 
 /// The figure in use for `setup`, which can also be typed.
 fn figure(app: &mut App, ui: &mut Ui, form: &mut CalibrateForm, setup: &str, busy: bool) {
-    ui.label(format!("Setup: {setup}"));
+    ui.label(controls::strong(setup));
     let mut offset = app.settings.record_offset(setup);
     ui.horizontal(|ui| {
         ui.label("Move recordings earlier by");
@@ -186,7 +187,21 @@ fn figure(app: &mut App, ui: &mut Ui, form: &mut CalibrateForm, setup: &str, bus
     } else {
         "This setup has no figure of its own yet."
     };
-    ui.label(RichText::new(kept).color(theme::TEXT_DIM));
+    ui.label(RichText::new(kept).color(theme::c().dim));
+}
+
+fn step_number(ui: &mut Ui, number: u32) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(10.0, 16.0), egui::Sense::hover());
+    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, number, theme::semibold(13.0), theme::c().violet_text);
+}
+
+/// One numbered step of the measuring, its words beside its number.
+fn step(ui: &mut Ui, number: u32, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        step_number(ui, number);
+        ui.add(egui::Label::new(text).wrap());
+    });
 }
 
 pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: CalibrateForm) -> Option<Dialog> {
@@ -204,11 +219,11 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: CalibrateForm) 
     let mut stop = false;
     let mut use_it = None;
     let mut close = false;
-    let modal = egui::Modal::new(Id::unique("calibrate")).show(ctx, |ui| {
-        ui.set_width(450.0);
+    let modal = controls::modal(Id::unique("calibrate")).show(ctx, |ui| {
+        ui.set_width(480.0);
         ui.heading("Calibrate recording");
         ui.add_space(6.0);
-        match &setup {
+        controls::note(ui, |ui| match &setup {
             Some(setup) => figure(app, ui, &mut form, setup, busy),
             None if no_device => {
                 ui.label("There is no audio device. Choose one in Options > Audio settings.");
@@ -216,37 +231,45 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: CalibrateForm) 
             None => {
                 ui.label("Waiting for the audio device...");
             }
-        }
-        ui.separator();
-        ui.label("To measure it:");
-        ui.label(
-            "1. Make sure the setup above plays through your interface. Then run a cable from one of its \
+        });
+        ui.add_space(12.0);
+        ui.label(controls::strong("To measure it"));
+        ui.add_space(2.0);
+        step(
+            ui,
+            1,
+            "Make sure the setup above plays through your interface. Then run a cable from one of its \
              outputs to one of its inputs. A guitar cable works.",
         );
-        ui.label(
-            "2. Switch your speakers off and take headphones off. Leave the interface's output volume up: \
+        step(
+            ui,
+            2,
+            "Switch your speakers off and take headphones off. Leave the interface's output volume up: \
              the clicks go through it.",
         );
-        ui.label("3. Switch off the interface's direct monitoring.");
+        step(ui, 3, "Switch off the interface's direct monitoring.");
         ui.horizontal(|ui| {
-            ui.label("4. The cable goes into input");
+            ui.spacing_mut().item_spacing.x = 10.0;
+            step_number(ui, 4);
+            ui.label("The cable goes into input");
             ui.add_enabled(!busy, egui::DragValue::new(&mut form.input).range(1..=64).speed(0.1));
         });
+        ui.add_space(4.0);
         ui.label(
             RichText::new("Your song is not heard while this window is open. Unplug the cable before closing it.")
-                .color(theme::TEXT_DIM),
+                .color(theme::c().dim),
         );
         ui.add_space(6.0);
         match &form.state {
             State::Ready => {}
             State::Waiting { delays, .. } | State::Measuring { delays, .. } => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    controls::busy(ui);
                     ui.label(format!("Playing test clicks, try {} of {TRIES}...", delays.len() + 1));
                 });
             }
             State::Done { middle, spread } => {
-                ui.label(RichText::new(format!("Measured: {middle:.1} ms")).strong());
+                ui.label(controls::strong(format!("Measured: {middle:.1} ms")));
                 if *spread <= STEADY_MS {
                     ui.label(format!("The {TRIES} tries were within {spread:.1} ms of each other."));
                 } else {
@@ -255,27 +278,26 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: CalibrateForm) 
                             "The {TRIES} tries were {spread:.1} ms apart, so this setup's delay changes from one \
                              start to the next. The middle one is shown."
                         ))
-                        .color(theme::SOLO),
+                        .color(theme::c().warn),
                     );
                 }
             }
             State::Failed(why) => {
-                ui.label(RichText::new(why).color(theme::SOLO));
+                ui.label(RichText::new(why).color(theme::c().warn));
             }
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| match form.state {
-            State::Waiting { .. } | State::Measuring { .. } => stop = ui.button("Stop").clicked(),
+        controls::footer(ui, |ui| match form.state {
+            State::Waiting { .. } | State::Measuring { .. } => stop = ui.add(Btn::soft("Stop")).clicked(),
             State::Done { middle, .. } => {
-                if ui.add_enabled(setup.is_some(), egui::Button::new("Use it")).clicked() {
+                if ui.add_enabled(setup.is_some(), Btn::main("Use it")).clicked() {
                     use_it = Some(middle);
                 }
-                start = ui.button("Measure again").clicked();
-                close = ui.button("Close").clicked();
+                start = ui.add(Btn::soft("Measure again")).clicked();
+                close = ui.add(Btn::quiet("Close")).clicked();
             }
             State::Ready | State::Failed(_) => {
-                start = ui.add_enabled(setup.is_some(), egui::Button::new("Start")).clicked();
-                close = ui.button("Close").clicked();
+                start = ui.add_enabled(setup.is_some(), Btn::main("Start")).clicked();
+                close = ui.add(Btn::quiet("Close")).clicked();
             }
         });
     });

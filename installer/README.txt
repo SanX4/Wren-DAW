@@ -5,9 +5,20 @@ START
   Open Wren from the Start menu, or run wren.exe in the portable copy.
   To hear something: File > Open demo project, then press Space.
 
+YOUR PROJECTS
+  File > New project asks for a name and makes a folder for it in
+  Documents\Wren (in the Projects folder of the portable copy), with
+    Imported audio   copies of the audio you bring in
+    Recordings       what you record
+    Saves            the project file
+  Uninstalling Wren leaves your projects where they are.
+
+DARK OR LIGHT
+  Wren looks the way Windows is set. Options > Appearance changes that.
+
 PLAY YOUR GUITAR THROUGH AN AMP SIM
   1. Options > Audio settings: choose ASIO, pick your interface's driver, Apply.
-  2. Ctrl+T makes a track. Click FX on it, then + Add effect > VST3 plugins.
+  2. Ctrl+T makes a track. Click FX on it, then Add effect > Plugins.
   3. Click the track's R button, pick your input under In, switch on Mon.
      Use headphones.
   No sound? The track's M (mute) button must be off. Try the other inputs.
@@ -16,9 +27,10 @@ PRACTISE
   Ctrl+P opens the metronome and the Speed Trainer.
 
 KNOW BEFORE YOU START
-  A plugin that crashes while in use closes Wren. Wren keeps a recovery copy of
-  unsaved work every 30 seconds and offers it back the next time it starts, so a
-  crash can lose the latest changes. Save your project often all the same.
+  A plugin that crashes goes quiet; press Restart to bring it back. One set to
+  Run inside Wren closes Wren if it crashes.
+  Wren keeps a recovery copy of unsaved work every 30 seconds and offers it back
+  the next time it starts. A crash can lose what you did since the last copy.
 
 wren-cli.exe is the command-line tool (render, plugins, demo, devices,
 check-audio).

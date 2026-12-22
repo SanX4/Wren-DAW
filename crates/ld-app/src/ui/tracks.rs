@@ -1,38 +1,39 @@
 //! The track control panel to the left of the lanes.
 
+use super::controls::{self, Bit, Btn, Icon, Tone};
 use super::{Action, App, automation, hearing, theme};
-use eframe::egui::{
-    self, Align, Align2, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
-};
+use eframe::egui::{self, Align, CornerRadius, Id, Key, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use ld_core::{InputRouting, TRACK_COLORS, TrackId};
 
-const METER_WIDTH: f32 = 13.0;
 /// How far each folder level indents a track's controls.
 const INDENT: f32 = 12.0;
+/// A head keeps this far from the panel's sides.
+const SIDE: f32 = 8.0;
 
 /// The corner above the panel.
 pub(super) fn header(app: &mut App, ui: &mut Ui, rect: Rect) {
-    ui.painter_at(rect).rect_filled(rect, CornerRadius::ZERO, theme::PANEL);
+    ui.painter_at(rect).rect_filled(rect, CornerRadius::ZERO, theme::c().island);
     let builder = UiBuilder::new()
-        .max_rect(rect.shrink2(Vec2::new(8.0, 7.0)))
+        .max_rect(rect.shrink2(Vec2::new(12.0, 0.0)))
         .layout(Layout::left_to_right(egui::Align::Center))
         .id_salt("track-header");
     let mut child = ui.new_child(builder);
+    child.spacing_mut().item_spacing.x = 4.0;
     let add = app.keys.hint("Add track", Action::NewTrack);
-    if child.button("+ Track").on_hover_text(add).clicked() {
+    if child.add(Btn::soft("Add track").icon(Icon::Plus)).on_hover_text(add).clicked() {
         app.session.add_track();
     }
     let import = match app.keys.all_text(Action::Import) {
         keys if keys.is_empty() => "Insert audio files".to_string(),
         keys => format!("Insert audio files ({keys})"),
     };
-    if child.button("Import...").on_hover_text(import).clicked() {
+    if child.add(Btn::quiet("Import...").icon(Icon::Wave)).on_hover_text(import).clicked() {
         app.pick_and_import();
     }
 }
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, panel: Rect) {
-    ui.painter_at(panel).rect_filled(panel, CornerRadius::ZERO, theme::BACKGROUND);
+    ui.painter_at(panel).rect_filled(panel, CornerRadius::ZERO, theme::c().island);
     let ids: Vec<TrackId> = app.session.project.tracks.iter().map(|t| t.id).collect();
     let (row_height, take_height) = (app.view.track_height, app.view.take_height());
     for (index, id) in ids.into_iter().enumerate() {
@@ -86,8 +87,8 @@ fn drop_at(app: &App, y: f32, panel: Rect) -> Option<Drop> {
     let project = &app.session.project;
     let view = &app.view;
     let line = |y: f32, depth: usize| {
-        let left = panel.left() + 8.0 + depth as f32 * INDENT;
-        Rect::from_min_max(Pos2::new(left, y - 1.5), Pos2::new(panel.right() - 4.0, y + 1.5))
+        let left = panel.left() + SIDE + depth as f32 * INDENT;
+        Rect::from_min_max(Pos2::new(left, y - 1.5), Pos2::new(panel.right() - SIDE, y + 1.5))
     };
     let next_sibling = |id: TrackId| {
         let siblings = project.children(project.parent(id));
@@ -136,9 +137,9 @@ fn track_dragging(app: &mut App, ui: &mut Ui, panel: Rect) {
     if let Some(drop) = &drop {
         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("track-drop")));
         if drop.into {
-            painter.rect_stroke(drop.mark.shrink(1.0), CornerRadius::same(2), Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+            painter.rect_stroke(drop.mark.shrink2(Vec2::new(SIDE, 2.0)), CornerRadius::same(16), Stroke::new(2.0, theme::c().violet), StrokeKind::Inside);
         } else {
-            painter.rect_filled(drop.mark, CornerRadius::same(1), theme::ACCENT);
+            painter.rect_filled(drop.mark, CornerRadius::same(2), theme::c().violet);
         }
     }
     if down {
@@ -162,33 +163,34 @@ fn take_row(app: &mut App, ui: &mut Ui, id: TrackId, lane: usize, row: Rect, pan
     if background.clicked() || background.secondary_clicked() {
         app.session.selected_track = Some(id);
     }
-    background.context_menu(|ui| super::arrange::take_menu(app, ui, id, lane, None));
+    controls::context_menu(&background, |ui| super::arrange::take_menu(app, ui, id, lane, None));
 
     let Some(track) = app.session.project.track(id) else { return };
     let heard = !track.heard_parts(lane).is_empty();
     let color = theme::color(track.color);
-    let painter = ui.painter_at(visible);
-    painter.rect_filled(row, CornerRadius::ZERO, theme::shade(theme::PANEL, 0.8));
-    painter.rect_filled(Rect::from_min_size(row.min, Vec2::new(5.0, row.height())), CornerRadius::ZERO, color);
-    painter.hline(row.x_range(), row.bottom(), Stroke::new(1.0, theme::BORDER));
-
-    let content = Rect::from_min_max(row.min + Vec2::new(26.0, 3.0), row.max - Vec2::new(8.0, 3.0));
+    let left = row.left() + SIDE + 30.0 + app.view.depth_of(&app.session.project, id) as f32 * INDENT;
+    if heard {
+        // The takes that play are marked in the track's colour.
+        ui.painter_at(visible).circle_filled(Pos2::new(left - 14.0, row.center().y), 3.5, color);
+    }
+    let content = Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(row.right() - SIDE - 8.0, row.bottom()));
     let mut child = ui.new_child(
         UiBuilder::new().max_rect(content).layout(Layout::left_to_right(egui::Align::Center)).id_salt(("take", id, lane)),
     );
     child.set_clip_rect(visible);
     child.spacing_mut().item_spacing.x = 4.0;
-    let text = egui::RichText::new(format!("Take {}", lane + 1)).color(if heard { theme::TEXT } else { theme::TEXT_DIM });
+    let text = egui::RichText::new(format!("Take {}", lane + 1)).color(if heard { theme::c().text } else { theme::c().dim });
     child.add(egui::Label::new(text).selectable(false)).on_hover_text(if heard {
         "Part of this take plays. Drag across a take to play that part of it."
     } else {
         "Nothing of this take plays. Drag across it to play that part, or click it."
     });
     child.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.small_button("X").on_hover_text("Delete this take. What plays stays as it is.").clicked() {
+        let hint = "Delete this take. What plays stays as it is.";
+        if controls::round(ui, Icon::Close, 26.0, Tone::Quiet { on: false }, hint).clicked() {
             app.session.delete_take(id, lane);
         }
-        if ui.small_button("Use").on_hover_text("Play this take everywhere it has audio").clicked() {
+        if ui.add(Btn::soft("Use").height(26.0)).on_hover_text("Play this take everywhere it has audio").clicked() {
             app.session.use_take(id, lane);
         }
     });
@@ -205,65 +207,94 @@ fn track_row(app: &mut App, ui: &mut Ui, id: TrackId, index: usize, row: Rect, p
         app.session.selected_track = Some(id);
         app.track_drag = Some(id);
     }
-    background.context_menu(|ui| track_menu(app, ui, id));
+    controls::context_menu(&background, |ui| track_menu(app, ui, id));
 
     let Some(track) = app.session.project.track(id) else { return };
+    let t = theme::c();
     let color = theme::color(track.color);
+    let depth = app.view.depth(index);
+    let head = Rect::from_min_max(
+        Pos2::new(row.left() + SIDE + depth as f32 * INDENT, row.top() + 2.0),
+        Pos2::new(row.right() - SIDE, row.bottom() - 2.0),
+    );
+    let selected = app.session.selected_track == Some(id);
+    let on = theme::fade(ui.ctx(), background.id.with("on"), selected);
+    let hover = theme::fade(ui.ctx(), background.id.with("hover"), background.hovered());
     let painter = ui.painter_at(visible);
-    let fill = if app.session.selected_track == Some(id) { theme::PANEL_SELECTED } else { theme::PANEL };
-    painter.rect_filled(row, CornerRadius::ZERO, fill);
-    painter.rect_filled(Rect::from_min_size(row.min, Vec2::new(5.0, row.height())), CornerRadius::ZERO, color);
-    painter.hline(row.x_range(), row.bottom(), Stroke::new(1.0, theme::BORDER));
-    // A line in each enclosing folder's colour shows how deep the track is.
+    painter.rect_filled(head, CornerRadius::same(16), theme::mix(theme::mix(t.island, t.row, hover), t.row_on, on));
+    // A bar in each enclosing folder's colour shows how deep the track is.
     let project = &app.session.project;
     let mut folder = project.parent(id);
-    for level in (0..app.view.depth(index)).rev() {
+    for level in (0..depth).rev() {
         let Some(f) = folder.and_then(|f| project.track(f)) else { break };
-        let x = row.left() + 20.0 + level as f32 * INDENT;
-        painter.vline(x, row.y_range(), Stroke::new(2.0, theme::color(f.color)));
+        let x = row.left() + SIDE + 4.0 + level as f32 * INDENT;
+        let bar = Rect::from_min_max(Pos2::new(x, row.top()), Pos2::new(x + 3.0, row.bottom()));
+        painter.rect_filled(bar.shrink2(Vec2::new(0.0, 6.0)), CornerRadius::same(1), theme::color(f.color));
         folder = project.parent(f.id);
     }
-    painter.text(
-        row.left_top() + Vec2::new(10.0, 6.0),
-        Align2::LEFT_TOP,
-        (index + 1).to_string(),
-        FontId::proportional(11.0),
-        theme::TEXT_DIM,
-    );
 
     let meter = Rect::from_min_max(
-        Pos2::new(row.right() - METER_WIDTH - 4.0, row.top() + 4.0),
-        Pos2::new(row.right() - 4.0, row.bottom() - 4.0),
+        Pos2::new(head.right() - 16.0, head.top() + 12.0),
+        Pos2::new(head.right() - 10.0, head.bottom() - 12.0),
     );
-    let level = app.levels.get(&Some(id));
-    theme::meter(
-        ui,
-        meter.intersect(panel),
-        level.map_or([0.0; 2], |l| l.peak),
-        level.map_or([0.0; 2], |l| l.hold),
-        level.is_some_and(|l| l.clipped),
-    );
-    let lamp = ui.interact(meter.intersect(panel), Id::unique(("track-meter", id)), Sense::click());
-    if lamp.clicked() {
-        if let Some(level) = app.levels.get_mut(&Some(id)) {
-            level.clipped = false;
+    if meter.intersects(panel) {
+        // Its painter cuts it off at the panel's edge.
+        let mut at = ui.new_child(UiBuilder::new().max_rect(meter));
+        at.set_clip_rect(visible);
+        let level = app.levels.get(&Some(id));
+        controls::meter(
+            &at,
+            meter,
+            level.map_or([0.0; 2], |l| l.peak),
+            level.map_or([0.0; 2], |l| l.hold),
+            level.is_some_and(|l| l.clipped),
+            color,
+        );
+        let lamp = ui.interact(meter.expand2(Vec2::new(4.0, 0.0)).intersect(visible), Id::unique(("track-meter", id)), Sense::click());
+        if lamp.clicked() {
+            if let Some(level) = app.levels.get_mut(&Some(id)) {
+                level.clipped = false;
+            }
         }
     }
 
-    let indent = app.view.depth(index) as f32 * INDENT;
-    let content =
-        Rect::from_min_max(row.min + Vec2::new(26.0 + indent, 3.0), Pos2::new(meter.left() - 5.0, row.bottom() - 2.0));
+    // Two lines: the name with M, S and R, then volume, pan and effects.
+    let top = ((head.height() - 26.0 - 30.0 - 6.0) / 2.0).clamp(0.0, 9.0);
+    let content = Rect::from_min_max(head.min + Vec2::new(14.0, top), Pos2::new(meter.left() - 8.0, head.bottom()));
     let mut child = ui.new_child(UiBuilder::new().max_rect(content).id_salt(("track", id)));
     child.set_clip_rect(visible);
-    name_line(app, &mut child, id);
-    button_line(app, &mut child, id);
-    level_line(app, &mut child, id);
+    child.spacing_mut().item_spacing.y = 6.0;
+    if selected {
+        controls::row_colors(&mut child);
+    }
+    let line = |ui: &mut Ui, height: f32, add: &mut dyn FnMut(&mut Ui)| {
+        ui.allocate_ui_with_layout(Vec2::new(content.width(), height), Layout::right_to_left(Align::Center), |ui| {
+            ui.set_min_size(Vec2::new(content.width(), height));
+            add(ui);
+        });
+    };
+    line(&mut child, 26.0, &mut |ui| name_line(app, ui, id, color));
+    line(&mut child, 30.0, &mut |ui| level_line(app, ui, id, color));
 }
 
-fn name_line(app: &mut App, ui: &mut Ui, id: TrackId) {
+/// The name, and at the right M, S and R. Laid out from the right.
+fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let recording = app.recording_from.is_some();
+    if let Some(track) = app.session.project.track_mut(id) {
+        for (which, on) in [(Bit::Arm, &mut track.armed), (Bit::Solo, &mut track.solo), (Bit::Mute, &mut track.mute)] {
+            // Arming is fixed while recording: the takes are already open.
+            ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
+                if controls::bit(ui, *on, which) {
+                    *on = !*on;
+                }
+            });
+        }
+    }
+    takes_chip(app, ui, id);
     if let Some((renaming, text)) = &mut app.renaming {
         if *renaming == id {
-            let edit = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width()));
+            let edit = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 6.0));
             let cancel = ui.input(|i| i.key_pressed(Key::Escape));
             if edit.lost_focus() || cancel {
                 let name = text.trim().to_string();
@@ -284,122 +315,123 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId) {
     let name = track.name.clone();
     let (folder, collapsed) = (track.folder, track.collapsed);
     // Only an armed track is being played into, and an instrument makes no
-    // claim on the input.
+    // claim on the input. Why nothing is heard stays for as long as it is true.
     let silence = (track.armed && !track.has_instrument())
         .then(|| hearing::why_silent(&app.session.project, id, hearing::device(app)))
         .flatten();
+    if let Some(why) = &silence {
+        let color = if why.is_fault() { theme::c().warn } else { theme::c().dim };
+        let text = RichText::new(why.short()).size(11.0).color(color);
+        ui.add(egui::Label::new(text).selectable(false)).on_hover_text(why.explain());
+    }
     let inside = app.session.project.tracks.iter().filter(|t| app.session.project.is_inside(t.id, id)).count();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        if folder && folder_arrow(ui, collapsed, inside) {
-            app.session.project.set_collapsed(id, !collapsed);
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        if folder {
+            if folder_arrow(ui, collapsed, inside, color) {
+                app.session.project.set_collapsed(id, !collapsed);
+            }
+        } else {
+            let (dot, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+            ui.painter().circle_filled(Pos2::new(dot.left() + 4.5, dot.center().y), 4.5, color);
         }
-        let mut name_label = |ui: &mut Ui| {
-            let label = egui::Label::new(egui::RichText::new(&name).strong())
-                .truncate()
-                .selectable(false)
-                .sense(Sense::click_and_drag());
-            let hint = if folder { "A folder: the tracks under it play into it. Double-click to rename." } else { "Double-click to rename. Drag to move the track." };
-            let response = ui.add(label).on_hover_text(hint);
-            if response.clicked() {
-                app.session.selected_track = Some(id);
-            }
-            if response.double_clicked() {
-                app.renaming = Some((id, name.clone()));
-            }
-            if response.drag_started_by(egui::PointerButton::Primary) {
-                app.session.selected_track = Some(id);
-                app.track_drag = Some(id);
-            }
-        };
-        let Some(why) = &silence else { return name_label(ui) };
-        // Why nothing is heard stays on the right for as long as it is true.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let color = if why.is_fault() { theme::SOLO } else { theme::TEXT_DIM };
-            let text = egui::RichText::new(why.short()).size(10.5).color(color);
-            ui.add(egui::Label::new(text).selectable(false)).on_hover_text(why.explain());
-            ui.with_layout(Layout::left_to_right(Align::Center), name_label);
-        });
+        let label = egui::Label::new(RichText::new(&name).font(theme::semibold(13.0)))
+            .truncate()
+            .selectable(false)
+            .sense(Sense::click_and_drag());
+        let hint = if folder { "A folder: the tracks under it play into it. Double-click to rename." } else { "Double-click to rename. Drag to move the track." };
+        let response = ui.add(label).on_hover_text(hint);
+        if response.clicked() {
+            app.session.selected_track = Some(id);
+        }
+        if response.double_clicked() {
+            app.renaming = Some((id, name.clone()));
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            app.session.selected_track = Some(id);
+            app.track_drag = Some(id);
+        }
     });
 }
 
 /// The arrow that opens and closes a folder. True when clicked.
-fn folder_arrow(ui: &mut Ui, collapsed: bool, inside: usize) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::click());
-    let color = if response.hovered() { theme::TEXT } else { theme::TEXT_DIM };
-    let c = rect.center();
-    let points = if collapsed {
-        vec![c + Vec2::new(-3.0, -5.0), c + Vec2::new(4.0, 0.0), c + Vec2::new(-3.0, 5.0)]
-    } else {
-        vec![c + Vec2::new(-5.0, -3.0), c + Vec2::new(5.0, -3.0), c + Vec2::new(0.0, 4.0)]
-    };
-    ui.painter().add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+fn folder_arrow(ui: &mut Ui, collapsed: bool, inside: usize, color: egui::Color32) -> bool {
     let tracks = if inside == 1 { "1 track".to_string() } else { format!("{inside} tracks") };
     let hint = if collapsed { format!("Open the folder ({tracks} inside)") } else { format!("Close the folder ({tracks} inside)") };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, 22.0), Sense::click());
+    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+    let icon = if collapsed { Icon::Right } else { Icon::Down };
+    icon.paint(ui.painter(), rect.center() - Vec2::new(3.0, 0.0), 18.0, theme::mix(color, theme::c().text, hover * 0.5));
+    theme::focus(ui, &response, rect, 9, &hint);
     response.on_hover_text(hint).clicked()
 }
 
+/// A track's buttons in one line, for the Practice screen.
 pub(super) fn button_line(app: &mut App, ui: &mut Ui, id: TrackId) {
-    let channels = app.audio.io.as_ref().and_then(|io| io.input_info()).map(|i| i.2);
-    let can_monitor = app.audio.io.as_ref().is_none_or(|io| io.input_info().is_none() || io.can_monitor());
     let recording = app.recording_from.is_some();
-    let mut open_fx = false;
-    let mut show_levels = false;
-    let mut toggle_takes = false;
-    let takes_open = &app.view.takes_open;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        let Some(track) = app.session.project.track_mut(id) else { return };
-        if theme::toggle(ui, track.mute, "M", theme::MUTE, "Mute") {
-            track.mute = !track.mute;
-        }
-        if theme::toggle(ui, track.solo, "S", theme::SOLO, "Solo") {
-            track.solo = !track.solo;
-        }
-        // Arming is fixed while recording: the takes are already open.
-        ui.add_enabled_ui(!recording, |ui| {
-            if theme::toggle(ui, track.armed, "R", theme::RECORD, "Arm for recording") {
-                track.armed = !track.armed;
-            }
-        });
-        let active = track.fx.iter().filter(|f| !f.bypass).count();
-        let label = if track.fx.is_empty() { "FX".to_string() } else { format!("FX {}", track.fx.len()) };
-        if theme::toggle(ui, active > 0, &label, theme::ACCENT, "Effect chain") {
-            open_fx = true;
-        }
-        if !track.takes.is_empty() {
-            let open = takes_open.contains(&id);
-            let hint = if open { "Hide the takes" } else { "Show the takes, to pick the best parts" };
-            if theme::toggle(ui, open, &format!("Takes {}", track.takes.len()), theme::ACCENT, hint) {
-                toggle_takes = true;
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if let Some(track) = app.session.project.track_mut(id) {
+            for (which, on) in [(Bit::Mute, &mut track.mute), (Bit::Solo, &mut track.solo), (Bit::Arm, &mut track.armed)] {
+                ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
+                    if controls::bit(ui, *on, which) {
+                        *on = !*on;
+                    }
+                });
             }
         }
-        if track.armed {
-            let hint = if can_monitor {
-                "Hear the input through this track. Use headphones to avoid feedback."
-            } else {
-                "Monitoring needs the input and output at the same sample rate. Set both to the same rate in Windows sound settings, then press Apply in Audio settings."
-            };
-            ui.add_enabled_ui(can_monitor, |ui| {
-                if theme::toggle(ui, track.monitor, "Mon", theme::ACCENT, hint) {
-                    track.monitor = !track.monitor;
-                }
-            });
-            ui.add_enabled_ui(!recording, |ui| {
-                show_levels = input_picker(ui, &mut track.input, channels.unwrap_or(2));
-            });
-        }
+        fx_chip(app, ui, id);
+        takes_chip(app, ui, id);
+        input_chips(app, ui, id);
     });
-    if show_levels {
-        app.open_input_levels(Some(id));
-    }
-    if open_fx {
+}
+
+fn fx_chip(app: &mut App, ui: &mut Ui, id: TrackId) {
+    let Some(track) = app.session.project.track(id) else { return };
+    let label = if track.fx.is_empty() { "FX".to_string() } else { format!("FX {}", track.fx.len()) };
+    if controls::chip(ui, false, &label, "Effect chain") {
         app.session.selected_track = Some(id);
         app.fx_window = Some(Some(id));
         app.fx_selected = None;
     }
-    if toggle_takes && !app.view.takes_open.remove(&id) {
+}
+
+fn takes_chip(app: &mut App, ui: &mut Ui, id: TrackId) {
+    let count = app.session.project.track(id).map_or(0, |t| t.takes.len());
+    if count == 0 {
+        return;
+    }
+    let open = app.view.takes_open.contains(&id);
+    let hint = if open { "Hide the takes" } else { "Show the takes, to pick the best parts" };
+    if controls::chip(ui, open, &format!("Takes {count}"), hint) && !app.view.takes_open.remove(&id) {
         app.view.takes_open.insert(id);
+    }
+}
+
+/// Monitoring and the input, on an armed track.
+fn input_chips(app: &mut App, ui: &mut Ui, id: TrackId) {
+    let channels = app.audio.io.as_ref().and_then(|io| io.input_info()).map(|i| i.2);
+    let can_monitor = app.audio.io.as_ref().is_none_or(|io| io.input_info().is_none() || io.can_monitor());
+    let recording = app.recording_from.is_some();
+    let mut show_levels = false;
+    let Some(track) = app.session.project.track_mut(id) else { return };
+    if !track.armed {
+        return;
+    }
+    let hint = if can_monitor {
+        "Hear the input through this track. Use headphones to avoid feedback."
+    } else {
+        "Monitoring needs the input and output at the same sample rate. Set both to the same rate in Windows sound settings, then press Apply in Audio settings."
+    };
+    ui.add_enabled_ui(can_monitor, |ui| {
+        if controls::chip(ui, track.monitor, "Mon", hint) {
+            track.monitor = !track.monitor;
+        }
+    });
+    ui.add_enabled_ui(!recording, |ui| {
+        show_levels = input_picker(ui, &mut track.input, channels.unwrap_or(2));
+    });
+    if show_levels {
+        app.open_input_levels(Some(id));
     }
 }
 
@@ -414,7 +446,9 @@ fn input_label(routing: InputRouting) -> String {
 fn input_picker(ui: &mut Ui, routing: &mut InputRouting, channels: usize) -> bool {
     let channels = channels.min(64) as u16;
     let mut levels = false;
-    ui.menu_button(egui::RichText::new(input_label(*routing)).size(11.0), |ui| {
+    let label = input_label(*routing);
+    let button = controls::chip_response(ui, false, &label, 0.0).on_hover_text("The input this track records");
+    controls::menu_under(&button, |ui| {
         if ui.button("Show levels...").on_hover_text("See which input your guitar is on").clicked() {
             levels = true;
             ui.close();
@@ -466,18 +500,23 @@ pub(super) fn pan_drag(ui: &mut Ui, pan: &mut f32) {
     }
 }
 
-fn level_line(app: &mut App, ui: &mut Ui, id: TrackId) {
+/// Volume, pan and effects, laid out from the right. On an armed track the
+/// input and monitoring are here too, in place of the volume in figures.
+fn level_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    fx_chip(app, ui, id);
     let Some(track) = app.session.project.track_mut(id) else { return };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        theme::fader(ui, &mut track.volume_db, Vec2::new(92.0, 16.0));
-        pan_drag(ui, &mut track.pan);
-        ui.add(
-            egui::Label::new(egui::RichText::new(theme::format_db(track.volume_db)).size(10.0).color(theme::TEXT_DIM))
-                .extend()
-                .selectable(false),
-        );
-    });
+    controls::pan_knob(ui, &mut track.pan, color);
+    let armed = track.armed;
+    input_chips(app, ui, id);
+    let Some(track) = app.session.project.track_mut(id) else { return };
+    if !armed {
+        let (place, _) = ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::hover());
+        let db = theme::format_db(track.volume_db);
+        ui.painter().text(place.right_center(), egui::Align2::RIGHT_CENTER, db.trim_end_matches(" dB"), theme::regular(11.5), theme::c().dim);
+    }
+    let width = (ui.available_width() - 2.0).max(30.0);
+    controls::fader(ui, &mut track.volume_db, Vec2::new(width, 22.0), color);
 }
 
 fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
@@ -509,11 +548,17 @@ fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
         app.session.project.move_among_siblings(id, true);
     }
     ui.menu_button("Folder", |ui| folder_menu(app, ui, id));
+    let chosen = app.session.project.track(id).map(|t| t.color);
     ui.menu_button("Colour", |ui| {
         ui.horizontal(|ui| {
             for rgb in TRACK_COLORS {
-                let swatch = egui::Button::new("  ").fill(theme::color(rgb));
-                if ui.add(swatch).clicked() {
+                let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+                ui.painter().circle_filled(rect.center(), 8.0 + 2.0 * hover, theme::color(rgb));
+                if chosen == Some(rgb) {
+                    ui.painter().circle_stroke(rect.center(), 12.0, Stroke::new(2.0, theme::color(rgb)));
+                }
+                if response.clicked() {
                     app.session.begin("Track colour");
                     if let Some(track) = app.session.project.track_mut(id) {
                         track.color = rgb;
@@ -568,9 +613,9 @@ fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
         .map(|p| (p.kind.clone(), p.name.clone(), p.vendor.clone()))
         .collect();
     if let Some((done, total, _)) = app.plugins.scan_progress() {
-        ui.label(egui::RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::ACCENT));
+        ui.label(egui::RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::c().violet_text));
     } else if found.is_empty() {
-        ui.label(egui::RichText::new("No VST3 or CLAP instruments found.").color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new("No VST3 or CLAP instruments found.").color(theme::c().dim));
     }
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
         let mut maker = None;
@@ -578,7 +623,7 @@ fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
             if maker != Some(vendor) {
                 maker = Some(vendor);
                 let shown = if vendor.is_empty() { "Unknown maker" } else { vendor };
-                ui.label(egui::RichText::new(shown).size(11.0).color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new(shown).size(11.0).color(theme::c().dim));
             }
             let twin = found.iter().any(|(k, n, v)| k != kind && n == name && v == vendor);
             let label = if twin { format!("{name}  ({})", ld_vst::format_name(kind)) } else { name.clone() };

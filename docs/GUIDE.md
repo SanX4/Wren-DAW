@@ -21,28 +21,40 @@
 ## Hear something in one minute
 
 1. Choose **File > Open demo project**. Wren makes a three-track song in
-   `Documents\Wren` (in its `Projects` folder if it is the portable edition).
+   `Documents\Wren\Demo` (in its `Projects` folder if it is the portable edition).
 2. Press **Space** to play and stop.
 3. Click **FX** on a track to change its effects.
 
 ## Make your own song
 
-1. Press **Ctrl+T** for a new track.
-2. Drag an audio file onto it, or press **Insert**.
-3. Drag items to move them and drag their edges to trim them. Drag a top corner for
+1. Press **Ctrl+N** for a new project. Type its name and press **Enter**. You can
+   also set the tempo, the time and where its folder goes.
+2. Press **Ctrl+T** for a new track.
+3. Drag an audio file onto it, or press **Insert**.
+4. Drag items to move them and drag their edges to trim them. Drag a top corner for
    a fade. Press **S** to split at the edit cursor.
-4. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
+5. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
 
 ## Keep a song's audio with the song
 
-A saved song keeps its audio in the `audio` folder beside its `.wren` file. Give
-each song a folder of its own, and moving that folder moves the whole song.
+Each project has a folder of its own, named after it, in `Documents\Wren`:
 
-- **Imports are copied** there. In a song you have not saved yet, they are copied
-  when you first save it, and so are takes recorded before then. **Save as** into
-  another folder copies the audio there too. Your original files stay where they
-  are.
-- To use files where they are instead, untick **Options > Copy imported audio into
+| Folder | What is in it |
+|---|---|
+| `Imported audio` | Copies of the audio you bring in |
+| `Recordings` | What you record |
+| `Saves` | The project file, and other versions you save |
+
+Move or rename the project's folder, and everything in it goes along.
+
+- **Imports are copied**, so your original files stay where they are.
+- **You can start without naming anything.** The first **Ctrl+S** asks for a name,
+  makes the folders, and copies in your imports and takes.
+- **Save as** starts in `Saves`, for another version of the song that shares its
+  audio. Saving into a folder elsewhere copies the audio there too.
+- **Projects from before version 0.7** have one `audio` folder beside the `.wren`
+  file instead, and keep it.
+- To use files where they are instead, switch off **Options > Copy imported audio into
   the project folder**.
 - **File > Collect files** copies in all the audio the song plays from elsewhere,
   including takes, and saves.
@@ -59,7 +71,7 @@ You need an audio interface, headphones and a VST3 or CLAP effect plugin.
 1. **Options > Audio settings:** choose **ASIO**, pick your interface's own ASIO
    driver and press **Apply**.
 2. Press **Ctrl+T** for a new track.
-3. Click **FX** on it, choose **+ Add effect > Plugins**, and pick your amp
+3. Click **FX** on it, choose **Add effect > Plugins**, and pick your amp
    sim. Its window opens.
 4. Click the **R** button on the track to arm it. (The R *key* does something
    else: it turns looping on and off.)
@@ -79,13 +91,13 @@ Pluck a string and click the input that moves to give it to your track. It also
 says when the signal arrives very low, or so loud that it hits full scale and
 distorts: set that with the gain knob on your interface.
 
-**The delay figure** at the bottom right is what the drivers report, not a
+**The delay figure** at the top right is what the drivers report, not a
 measurement: from input to output once an input is open (**delay**), and the
 output alone before that (**out**). Wireless headphones add delay that Wren
 cannot see, so play live through wired headphones on your interface.
 
 Windows audio also works, but in its usual shared mode the delay is noticeable
-when you play live. Without an ASIO driver, tick **Exclusive (less delay)** under
+when you play live. Without an ASIO driver, switch on **Exclusive (less delay)** under
 **Windows audio** in Audio settings and pick a small **Buffer size**. While Wren
 runs that way, no other program can play through the same device.
 
@@ -105,7 +117,7 @@ it. Turn the amp sim's own doubler off.
 
 **A plugin crashed?** Wren keeps running and that plugin goes quiet. Its effect
 window says it stopped; press **Restart** there to load it again with its
-settings. If a plugin misbehaves in its own process, tick **Run inside Wren** in
+settings. If a plugin misbehaves in its own process, switch on **Run inside Wren** in
 its effect window. That applies to every copy of that plugin, and a crash of a
 plugin run that way closes Wren.
 
@@ -129,20 +141,20 @@ Your song is not heard while the window is open.
 
 ## Get ready before a recording starts
 
-Choose **Count-in** in the toolbar, beside **Click**: **1 bar**, **2 bars** or
+Click **Count-in** (the four dots) among the transport buttons and choose **1 bar**, **2 bars** or
 **4 bars**. Then when you press record with the song standing still, Wren plays
 that many bars of clicks, with a higher one on the first beat, and the clock
 counts the beats of each bar (**Count-in 3**, with **bar 1/2** when there is more
 than one). Nothing is recorded and the song does not
 move until the last click is over, so your first note lands on the beat. The
 clicks follow the project's tempo and time signature, and you hear them even with
-**Click** off. Pressing stop during the count-in records nothing. Recording from
+the metronome off. Pressing stop during the count-in records nothing. Recording from
 the middle of playing, with the song already running, starts at once. The choice
 is kept for next time.
 
 ## Record an idea in one press
 
-Press **Record idea** (in the toolbar, in the **Track** menu, at the top of the
+Press **Record idea** (beside the transport buttons, in the **Track** menu, at the top of the
 Practice screen, or **Ctrl+Shift+R**). Wren does the rest:
 
 - If a track is armed already, it records on that one.
@@ -152,7 +164,7 @@ Practice screen, or **Ctrl+Shift+R**). Wren does the rest:
   so you hear yourself.
 - Recording starts at once, after the count-in if you set one. The file is called
   `Idea 2026-12-12 14-30.wav` (a number follows if that minute is taken) and goes
-  in the project's `audio` folder. Each new idea goes after the earlier ones on
+  in the project's `Recordings` folder. Each new idea goes after the earlier ones on
   the **Idea** track.
 - Press the button, **Ctrl+Shift+R** or **Ctrl+R** again to stop.
 
@@ -165,7 +177,7 @@ used for ideas.
 ## Fix a mistake without recording it all again (punch-in)
 
 1. Drag in the ruler over the part you want to redo.
-2. Click **Punch** in the toolbar. The mark turns red, with **In** and **Out**
+2. Click **Punch-in** (the dot in brackets) among the transport buttons. The mark turns red, with **In** and **Out**
    flags and a red tint down through the tracks, and a message says which bars
    are marked.
 3. Arm the track and press record. The song plays from two bars before the mark,
@@ -302,13 +314,19 @@ are. These are the keys Wren starts with:
 | Ctrl+P | Switch between Arrange and Practice |
 | Enter (Practice) | Play or stop the song's loop |
 
+## Choose dark or light
+
+Choose **Options > Appearance**. **Match Windows** is how Wren starts out: dark
+while Windows is dark, light while it is light, changing with it. **Dark** and
+**Light** keep one look whatever Windows uses.
+
 ## Get new versions
 
 Choose **Help > Check for updates**. Wren asks GitHub for the latest release and
 says whether yours is the newest. If there is a newer one, **Open the download
 page** takes you to it.
 
-Tick **Check when Wren starts** to be told without asking: a note appears beside
+Switch on **Check when Wren starts** to be told without asking: a note appears beside
 the menus when a new version is out. Wren goes online only for this, and nothing
 is downloaded or installed by itself.
 

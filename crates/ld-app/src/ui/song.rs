@@ -6,22 +6,22 @@
 //! playing and recording go through the same code as the Arrange screen. This
 //! file is the screen for it.
 
-use super::practice::{LABEL_WIDTH, field_row, section_title};
+use super::controls::{self, Btn, Icon};
+use super::practice::{field_row, section_title};
 use super::{Action, App, theme};
 use crate::loader::{Purpose, Request};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Align, Align2, CornerRadius, Id, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 use ld_core::song::{MAX_SONG_LOOPS, MAX_SONG_SPEED, MIN_SONG_LOOP, MIN_SONG_SPEED, fit_loop};
 use ld_core::Project;
 use ld_engine::StretchKey;
 use std::path::PathBuf;
 
-const P: &theme::Palette = &theme::PRACTICE;
 
 /// The speeds with a button of their own, in percent.
 const QUICK_SPEEDS: [u32; 6] = [50, 60, 70, 80, 90, 100];
-const WAVE_HEIGHT: f32 = 128.0;
+const WAVE_HEIGHT: f32 = 120.0;
 const RULER_HEIGHT: f32 = 18.0;
 /// How near a loop's edge the pointer must be to take hold of it.
 const GRAB: f32 = 9.0;
@@ -205,20 +205,19 @@ impl App {
 
 /// The whole song section: what is shown at the top of the Practice sheet.
 pub(super) fn show(app: &mut App, ui: &mut Ui) {
-    section_title(ui, "Song", "Loop the hard part and play it slower, in the same pitch");
+    let locked = app.recording_from.is_some();
+    header(app, ui, locked);
+    ui.add_space(6.0);
     if app.session.project.song.is_none() {
         empty(app, ui);
         return;
     }
-    let locked = app.recording_from.is_some();
-    header(app, ui);
-    ui.add_space(8.0);
     waveform(app, ui, locked);
+    ui.add_space(2.0);
     // Play and Record come straight under the song, where they are seen in
     // an ordinary window without scrolling; the settings follow.
-    ui.add_space(8.0);
     transport(app, ui);
-    ui.add_space(8.0);
+    ui.add_space(4.0);
     loops(app, ui, locked);
     speed(app, ui, locked);
 }
@@ -226,27 +225,22 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
 /// Before a song is chosen: a place to drop one, and a button.
 fn empty(app: &mut App, ui: &mut Ui) {
     let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 108.0), Sense::hover());
+    let t = theme::c();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 132.0), Sense::hover());
     let lit = theme::fade(ui.ctx(), Id::unique("song-drop"), hovering);
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(10),
-        theme::mix(P.background, P.control, lit),
-        Stroke::new(1.0, theme::mix(P.edge, P.accent, lit)),
-        StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, CornerRadius::same(14), theme::mix(t.song_well, t.violet_soft, lit));
     let text = if hovering { "Let go to open the song" } else { "Drop a song here" };
-    painter.text(rect.center() - Vec2::new(0.0, 28.0), Align2::CENTER_CENTER, text, FontId::proportional(15.0), P.text);
+    painter.text(rect.center() - Vec2::new(0.0, 36.0), Align2::CENTER_CENTER, text, theme::medium(15.0), t.text);
     painter.text(
-        rect.center() - Vec2::new(0.0, 7.0),
+        rect.center() - Vec2::new(0.0, 14.0),
         Align2::CENTER_CENTER,
         "mp3, wav, flac, ogg, aiff, m4a and aac",
-        FontId::proportional(12.0),
-        P.text_dim,
+        theme::regular(12.0),
+        t.dim,
     );
-    let button = Rect::from_center_size(rect.center() + Vec2::new(0.0, 26.0), Vec2::new(150.0, 24.0));
-    if ui.put(button, egui::Button::new("Open a song...")).clicked() {
+    let button = Rect::from_center_size(rect.center() + Vec2::new(0.0, 26.0), Vec2::new(150.0, 34.0));
+    if ui.put(button, Btn::main("Open a song...").height(34.0)).clicked() {
         pick_song(app);
     }
 }
@@ -258,29 +252,58 @@ fn pick_song(app: &mut App) {
     }
 }
 
-/// The song's name and length, and a way to open another.
-fn header(app: &mut App, ui: &mut Ui) {
-    let Some(media) = app.session.project.song_media() else { return };
-    let (name, duration) = (media.name.clone(), media.duration);
-    let locked = app.recording_from.is_some();
+/// The song's name and length, a way to open another, and "Record idea": one
+/// press saves a riff before it is forgotten.
+fn header(app: &mut App, ui: &mut Ui, locked: bool) {
+    let song = app.session.project.song_media().map(|m| (m.name.clone(), m.duration));
+    // How an idea went is told here only while no song shows its own line.
+    let idea = match (&app.status, locked) {
+        _ if song.is_some() => None,
+        (_, true) => Some("Recording. Press again to stop.".to_string()),
+        (Some((text, _, _)), _) if text.starts_with("Recorded") || text.starts_with("Recording to") => Some(text.clone()),
+        _ => None,
+    };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).size(14.0).strong().color(P.text));
-        ui.label(RichText::new(format!("   {}", clock(duration))).size(12.5).color(P.text_dim));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled(!locked, egui::Button::new("Open another song...")).clicked() {
+        // The buttons take their room first; the name gets the rest.
+        let place = ui.available_rect_before_wrap();
+        let height = 36.0;
+        let row = Rect::from_min_size(place.min, Vec2::new(place.width(), height));
+        let mut side = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)).id_salt("song-buttons"));
+        let hint = format!(
+            "{}\nSave a riff before you forget it: your last guitar track and effects, recording at once.",
+            app.keys.hint("Arm a track, start recording at once and name the file by the date and time", Action::RecordIdea)
+        );
+        let label = if locked { "Stop recording" } else { "Record idea" };
+        let button = Btn::record(label, locked).icon(if locked { Icon::Stop } else { Icon::Record });
+        if side.add(button).on_hover_text(hint).clicked() {
+            app.record_idea();
+        }
+        if let Some((_, duration)) = song {
+            side.add_space(4.0);
+            if side.add_enabled(!locked, Btn::quiet("Open another song...")).clicked() {
                 pick_song(app);
             }
             if app.practice.song.view.is_some() {
-                if ui.button("Show the whole song").clicked() {
+                if side.add(Btn::quiet("Show the whole song")).clicked() {
                     app.practice.song.view = None;
                 }
-            } else if ui.button("Zoom to the loop").on_hover_text("Or scroll over the waveform").clicked() {
+            } else if side.add(Btn::quiet("Zoom to the loop")).on_hover_text("Or scroll over the waveform").clicked() {
                 if let Some(song) = &app.session.project.song {
                     let l = song.current_loop();
                     let pad = ((l.end - l.start) * 0.25).max(0.5);
                     app.practice.song.view = Some(fit_view(l.start - pad, l.end + pad, duration));
                 }
             }
+        }
+        let room = (side.min_rect().left() - place.left() - 12.0).max(60.0);
+        ui.allocate_ui(Vec2::new(room, height), |ui| {
+            ui.set_max_width(room);
+            let title = song.as_ref().map_or("Song", |(name, _)| name.as_str());
+            let purpose = match &song {
+                Some((_, duration)) => format!("{} long. Loop the hard part and play it slower, in the same pitch", clock(*duration)),
+                None => idea.unwrap_or_else(|| "Loop the hard part and play it slower, in the same pitch".to_string()),
+            };
+            section_title(ui, title, &purpose);
         });
     });
 }
@@ -369,17 +392,27 @@ fn waveform(app: &mut App, ui: &mut Ui, locked: bool) {
         }
     }
 
+    let t = theme::c();
     let painter = ui.painter_at(outer);
-    painter.rect_filled(outer, CornerRadius::same(8), P.background);
-    // The overview: loudest of the channels in each column.
+    painter.rect_filled(outer, CornerRadius::same(14), t.song_well);
+    // The loop: a tint behind the wave, and two edges to take hold of.
+    let (left, right) = (x_of(shown.0).max(wave.left()), x_of(shown.1).min(wave.right()));
+    if right > left {
+        let area = Rect::from_min_max(Pos2::new(left, outer.top()), Pos2::new(right, outer.bottom()));
+        painter.rect_filled(area, CornerRadius::same(14.0_f32.min(area.width() / 2.0) as u8), t.loop_fill);
+    }
+    // The overview: loudest of the channels in each column, coloured like the
+    // clips, and dimmed outside the loop.
     if let Some(loaded) = app.audio.library.get(&path) {
         let rate = f64::from(loaded.audio.sample_rate());
         let channels = loaded.audio.channel_count().max(1);
         let middle = wave.center().y;
-        let half = wave.height() * 0.46;
-        let (loud, quiet) = (theme::mix(P.edge, P.text_dim, 0.4), theme::mix(P.accent, P.text, 0.15));
-        let mut x = wave.left().floor();
-        while x < wave.right() {
+        let half = wave.height() * 0.44;
+        let colors = theme::WaveColors::new(t.violet);
+        let mut mesh = egui::Mesh::default();
+        let mut glow = None::<f32>;
+        let mut x = wave.left().floor().max(outer.left() + 6.0);
+        while x < wave.right() - 6.0 {
             let (t0, t1) = (t_of(x), t_of(x + 1.0));
             let (mut low, mut high) = (0.0_f32, 0.0_f32);
             for channel in 0..channels {
@@ -387,27 +420,35 @@ fn waveform(app: &mut App, ui: &mut Ui, locked: bool) {
                 low = low.min(l);
                 high = high.max(h);
             }
+            let bright = loaded.peaks.brightness(0, t0 * rate, t1 * rate);
+            let bright = glow.map_or(bright, |was| was + (bright - was) * 0.35);
+            glow = Some(bright);
             let inside = (t0 + t1) / 2.0 >= shown.0 && (t0 + t1) / 2.0 <= shown.1;
+            let (ground, strength) = if inside { (t.loop_fill, 1.0) } else { (t.song_well, 0.3) };
             let y_high = middle - high.clamp(0.0, 1.0) * half;
-            let y_low = middle - low.clamp(-1.0, 0.0) * half;
-            painter.vline(x + 0.5, y_high..=y_low.max(y_high + 1.0), Stroke::new(1.0, if inside { quiet } else { loud }));
+            let y_low = (middle - low.clamp(-1.0, 0.0) * half).max(y_high + 1.0);
+            let tip = colors.at(0.3 + 0.55 * bright + 0.1 * high.max(-low).min(1.0));
+            let core = theme::mix(colors.deep, tip, 0.55);
+            let start = mesh.vertices.len() as u32;
+            for (y, color) in [(y_high, tip), (middle.clamp(y_high, y_low), core), (y_low, tip)] {
+                let color = theme::mix(ground, color, strength);
+                mesh.colored_vertex(Pos2::new(x, y), color);
+                mesh.colored_vertex(Pos2::new(x + 1.0, y), color);
+            }
+            for row in [start, start + 2] {
+                mesh.add_triangle(row, row + 1, row + 3);
+                mesh.add_triangle(row, row + 3, row + 2);
+            }
             x += 1.0;
         }
+        painter.add(egui::Shape::mesh(mesh));
     } else {
-        painter.text(wave.center(), Align2::CENTER_CENTER, "Reading the song...", FontId::proportional(12.5), P.text_dim);
+        painter.text(wave.center(), Align2::CENTER_CENTER, "Reading the song...", theme::regular(12.5), t.dim);
     }
-
-    // The loop: a tint, two edges with handles.
-    let (left, right) = (x_of(shown.0).max(wave.left()), x_of(shown.1).min(wave.right()));
-    if right > left {
-        let tint = Color32::from_rgba_unmultiplied(P.accent.r(), P.accent.g(), P.accent.b(), 36);
-        painter.rect_filled(Rect::from_min_max(Pos2::new(left, wave.top()), Pos2::new(right, wave.bottom())), CornerRadius::ZERO, tint);
-    }
-    for (t, x) in [(shown.0, x_of(shown.0)), (shown.1, x_of(shown.1))] {
-        if (view_start..=view_end).contains(&t) {
-            painter.vline(x, wave.y_range(), Stroke::new(2.0, P.accent));
-            let handle = Rect::from_center_size(Pos2::new(x, wave.center().y), Vec2::new(8.0, 26.0));
-            painter.rect(handle, CornerRadius::same(3), P.accent, Stroke::NONE, StrokeKind::Inside);
+    for (time, inward) in [(shown.0, 1.0), (shown.1, -1.0)] {
+        if (view_start..=view_end).contains(&time) {
+            let handle = Rect::from_center_size(Pos2::new(x_of(time) + inward * 6.0, wave.center().y), Vec2::new(4.0, 32.0));
+            painter.rect_filled(handle, CornerRadius::same(2), t.grip);
         }
     }
 
@@ -415,9 +456,9 @@ fn waveform(app: &mut App, ui: &mut Ui, locked: bool) {
     if app.playing {
         let position = app.position();
         if let Some(clip) = app.session.project.song_clip() {
-            let t = clip.source_time(position);
-            if (view_start..=view_end).contains(&t) {
-                painter.vline(x_of(t), wave.y_range(), Stroke::new(1.5, Color32::WHITE));
+            let time = clip.source_time(position);
+            if (view_start..=view_end).contains(&time) {
+                painter.vline(x_of(time), outer.top() + 6.0..=outer.bottom() - 6.0, Stroke::new(2.0, t.playhead));
             }
         }
         ui.ctx().request_repaint();
@@ -425,14 +466,13 @@ fn waveform(app: &mut App, ui: &mut Ui, locked: bool) {
 
     // Seconds along the top.
     let step = ruler_step((view_end - view_start) / f64::from(wave.width()) * 80.0);
-    let mut t = (view_start / step).ceil() * step;
-    while t <= view_end {
-        let x = x_of(t);
-        painter.vline(x, ruler.bottom() - 4.0..=ruler.bottom(), Stroke::new(1.0, P.edge));
-        painter.text(Pos2::new(x + 3.0, ruler.center().y - 1.0), Align2::LEFT_CENTER, clock(t), FontId::proportional(10.5), P.text_dim);
-        t += step;
+    let mut time = (view_start / step).ceil() * step;
+    while time <= view_end {
+        // The first is moved in from the round corner.
+        let x = (x_of(time) + 3.0).max(outer.left() + 12.0);
+        painter.text(Pos2::new(x, ruler.center().y + 3.0), Align2::LEFT_CENTER, clock(time), theme::regular(11.0), t.dim);
+        time += step;
     }
-    painter.rect_stroke(outer, CornerRadius::same(8), Stroke::new(1.0, P.border), StrokeKind::Inside);
     response.on_hover_text("Drag to pick the part to loop. Drag its edges to adjust. Scroll to zoom. Double-click for the whole song.");
 }
 
@@ -483,7 +523,8 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
                     rename = Some((i, ui.input(|input| input.key_pressed(egui::Key::Escape))));
                 }
             } else {
-                let response = chip(ui, name, i == current, !locked);
+                let response = ui.add_enabled_ui(!locked, |ui| controls::chip_response(ui, i == current, name, 0.0)).inner;
+                let response = response.on_hover_text("Click to use this loop. Double-click to rename it.");
                 if response.clicked() {
                     picked = Some(i);
                 }
@@ -493,7 +534,7 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
             }
         }
         let full = names.len() >= MAX_SONG_LOOPS;
-        let add = ui.add_enabled(!locked && !full, egui::Button::new("+ New loop"));
+        let add = ui.add_enabled(!locked && !full, Btn::quiet("New loop").icon(Icon::Plus));
         if add.on_hover_text("Keeps this loop and starts another from it").clicked() {
             app.change_song("Add loop", |p| {
                 p.add_song_loop();
@@ -501,10 +542,10 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
         }
         let renaming = app.practice.song.renaming.is_some();
         let name = &names[current];
-        if ui.add_enabled(!locked && !renaming, egui::Button::new("Rename").small()).on_hover_text(format!("Rename \"{name}\"")).clicked() {
+        if ui.add_enabled(!locked && !renaming, Btn::quiet("Rename")).on_hover_text(format!("Rename \"{name}\"")).clicked() {
             app.practice.song.renaming = Some((current, name.clone()));
         }
-        let delete = egui::Button::new("Delete loop").small();
+        let delete = Btn::quiet("Delete loop");
         let hint = app.keys.hint(&format!("Delete \"{name}\". Undo brings it back"), Action::Undo);
         if ui.add_enabled(!locked && names.len() > 1, delete).on_hover_text(hint).on_disabled_hover_text("A song keeps at least one loop").clicked() {
             app.change_song("Delete loop", |p| p.remove_song_loop(current));
@@ -526,14 +567,14 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
         let (mut a, mut b) = (start, end);
         ui.add_enabled_ui(!locked, |ui| {
             let first = ui.add(time_field(&mut a, 0.0, (end - MIN_SONG_LOOP).max(0.0))).on_hover_text("Where the loop starts");
-            ui.label(RichText::new("to").color(P.text_dim));
+            ui.label(RichText::new("to").color(theme::c().dim));
             let second = ui.add(time_field(&mut b, start + MIN_SONG_LOOP, duration)).on_hover_text("Where the loop ends");
             if first.changed() || second.changed() {
                 let (a, b) = fit_loop(a, b, duration);
                 app.change_song("Change loop", |p| p.set_song_range(a, b));
             }
         });
-        ui.label(RichText::new(format!("  {} long", clock(end - start))).color(P.text_dim));
+        ui.label(RichText::new(format!("  {} long", clock(end - start))).color(theme::c().dim));
     });
 }
 
@@ -546,27 +587,6 @@ fn time_field(value: &mut f64, lower: f64, upper: f64) -> egui::DragValue<'_> {
         .custom_parser(read_clock)
 }
 
-/// A loop's name as a button.
-fn chip(ui: &mut Ui, name: &str, chosen: bool, enabled: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(12.5), P.text);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(galley.size().x + 22.0, 24.0), Sense::click());
-    let on = theme::fade(ui.ctx(), response.id.with("on"), chosen);
-    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered() && enabled);
-    let painter = ui.painter();
-    // The chosen one is filled with the accent, so it stands out at a glance.
-    painter.rect(
-        rect,
-        CornerRadius::same(12),
-        theme::mix(theme::mix(P.control, P.control_hover, hover), P.accent, on),
-        Stroke::new(1.0, theme::mix(P.edge, P.accent, on.max(hover * 0.5))),
-        StrokeKind::Inside,
-    );
-    let color = if enabled { theme::mix(theme::mix(P.text_dim, P.text, hover), P.on_accent, on) } else { P.edge };
-    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-    theme::focus(ui, &response, rect, 12, name);
-    response.on_hover_text("Click to use this loop. Double-click to rename it.")
-}
-
 /// The speed: quick buttons, and any value between.
 fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
     let Some(song) = &app.session.project.song else { return };
@@ -577,13 +597,13 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
         ui.add_enabled_ui(!locked, |ui| {
             for quick in QUICK_SPEEDS {
                 let on = (percent - f64::from(quick)).abs() < 0.5;
-                if chip(ui, &format!("{quick}%"), on, !locked).clicked() {
+                if controls::chip_response(ui, on, &format!("{quick}%"), 0.0).clicked() {
                     chosen = Some(f64::from(quick));
                 }
             }
             // Not one of the chips: a box to type in, with its own word.
             ui.add_space(4.0);
-            ui.label(RichText::new("other").color(P.text_dim));
+            ui.label(RichText::new("other").color(theme::c().dim));
             let mut value = percent;
             let free = egui::DragValue::new(&mut value)
                 .range(MIN_SONG_SPEED * 100.0..=MAX_SONG_SPEED * 100.0)
@@ -594,7 +614,8 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
                 chosen = Some(value);
             }
         });
-        ui.label(RichText::new("  the pitch stays the same").color(P.text_dim));
+        ui.add_space(4.0);
+        ui.label(RichText::new("the pitch stays the same").color(theme::c().dim));
     });
     if let Some(value) = chosen.filter(|v| (v - percent).abs() >= 0.5) {
         app.change_song("Change song speed", |p| p.set_song_speed(value / 100.0));
@@ -619,25 +640,25 @@ fn transport(app: &mut App, ui: &mut Ui) {
         },
     );
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_WIDTH + 6.0);
-        let label = if app.playing && !recording { "Stop" } else { "Play loop" };
-        if pill(ui, label, app.playing && !recording, ready && !recording, &play_hint, P.accent).clicked() {
+        let playing = app.playing && !recording;
+        let button = if playing { Btn::soft("Stop").icon(Icon::Stop) } else { Btn::main("Play loop").icon(Icon::Play) };
+        if ui.add_enabled(ready && !recording, button).on_hover_text(play_hint).clicked() {
             app.toggle_song();
         }
-        let label = if recording { "Stop recording" } else { "Record" };
-        if pill(ui, label, recording, ready, &record_hint, theme::RECORD).clicked() {
+        let button = if recording { Btn::record("Stop recording", true).icon(Icon::Stop) } else { Btn::soft("Record over it").icon(Icon::Record) };
+        if ui.add_enabled(ready, button).on_hover_text(record_hint).clicked() {
             app.record_over_song();
         }
         ui.add_space(6.0);
         let (words, color) = match &state {
             Ready::Preparing(words) => {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                ((*words).to_string(), P.accent)
+                ((*words).to_string(), theme::c().violet_text)
             }
-            Ready::Trouble(why) => (why.clone(), theme::RECORD),
-            Ready::Ready => (status_line(app, recording), P.text_dim),
+            Ready::Trouble(why) => (why.clone(), theme::c().red_text),
+            Ready::Ready => (status_line(app, recording), theme::c().dim),
         };
-        ui.label(RichText::new(words).size(12.5).color(color));
+        ui.add(egui::Label::new(RichText::new(&words).color(color)).truncate()).on_hover_text(words);
     });
 }
 
@@ -660,55 +681,6 @@ fn status_line(app: &App, recording: bool) -> String {
             _ => format!("{} plays for {length} at {percent}%.", l.name),
         }
     }
-}
-
-/// "Record idea": one press saves a riff before it is forgotten.
-pub(super) fn idea_row(app: &mut App, ui: &mut Ui) {
-    let recording = app.recording_from.is_some();
-    let hint = app.keys.hint("Arm a track, start recording at once and name the file by the date and time", Action::RecordIdea);
-    ui.horizontal(|ui| {
-        let label = if recording { "Stop recording" } else { "Record idea" };
-        if pill(ui, label, recording, true, &hint, theme::RECORD).clicked() {
-            app.record_idea();
-        }
-        ui.add_space(6.0);
-        let words = match (&app.status, recording) {
-            (_, true) => "Recording. Press again to stop.".to_string(),
-            (Some((text, _, _)), _) if text.starts_with("Recorded") || text.starts_with("Recording to") => text.clone(),
-            _ => "Save a riff before you forget it: your last guitar track and effects, recording at once.".to_string(),
-        };
-        ui.label(RichText::new(words).size(12.5).color(P.text_dim));
-    });
-}
-
-/// A rounded button with a word on it.
-fn pill(ui: &mut Ui, label: &str, on: bool, enabled: bool, hint: &str, color: Color32) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), P.text);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(galley.size().x + 52.0, 30.0), Sense::click());
-    let response = if enabled { response } else { ui.interact(rect, response.id, Sense::hover()) };
-    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered() && enabled);
-    let lit = theme::fade(ui.ctx(), response.id.with("on"), on);
-    let rect = theme::pressed(rect, if enabled { theme::press(ui, &response) } else { 0.0 });
-    let painter = ui.painter();
-    let fill = theme::mix(theme::mix(P.control, P.control_hover, hover), theme::shade(color, 0.55), lit);
-    painter.rect(rect, CornerRadius::same(15), fill, Stroke::new(1.0, theme::mix(P.edge, color, lit.max(hover * 0.7))), StrokeKind::Inside);
-    let ink = if enabled { P.text } else { P.edge };
-    // A small play triangle, stop square or record dot.
-    let icon = Pos2::new(rect.left() + 18.0, rect.center().y);
-    if label == "Play loop" {
-        painter.add(egui::Shape::convex_polygon(
-            vec![icon + Vec2::new(-4.0, -6.0), icon + Vec2::new(6.0, 0.0), icon + Vec2::new(-4.0, 6.0)],
-            ink,
-            Stroke::NONE,
-        ));
-    } else if label.starts_with("Record") {
-        painter.circle_filled(icon, 5.5, if enabled { theme::RECORD } else { P.edge });
-    } else {
-        painter.rect_filled(Rect::from_center_size(icon, Vec2::splat(10.0)), CornerRadius::same(2), ink);
-    }
-    painter.galley(Pos2::new(rect.left() + 32.0, rect.center().y - galley.size().y / 2.0), galley, ink);
-    theme::focus(ui, &response, rect, 15, label);
-    response.on_hover_text(hint)
 }
 
 #[cfg(test)]

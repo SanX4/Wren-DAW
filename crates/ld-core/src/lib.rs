@@ -12,6 +12,7 @@ pub mod files;
 pub mod folders;
 pub mod midi;
 pub mod history;
+pub mod home;
 pub mod model;
 pub mod persist;
 pub mod song;

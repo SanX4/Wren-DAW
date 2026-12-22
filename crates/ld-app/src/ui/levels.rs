@@ -2,8 +2,9 @@
 //! which one the guitar is on and whether it arrives too loud or too quiet.
 //! The input is open for it only while the window is.
 
+use super::controls::{self, Btn};
 use super::dialogs::Dialog;
-use super::{App, practice, theme};
+use super::{App, theme};
 use eframe::egui::{self, Id, RichText, Ui};
 use ld_core::{InputRouting, TrackId};
 use ld_dsp::util::gain_to_db;
@@ -121,19 +122,21 @@ fn rows(app: &mut App, ui: &mut Ui, form: &LevelsForm) {
     let routing = form.track.and_then(|id| app.session.project.track(id)).map(|t| t.input);
     let mut chosen = None;
     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-        egui::Grid::new("levels-grid").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
+        egui::Grid::new("levels-grid").num_columns(3).spacing([16.0, 10.0]).show(ui, |ui| {
             for (i, channel) in form.channels.iter().enumerate() {
                 let used = routing.is_some_and(|r| takes(r, i));
-                let button = egui::Button::new(format!("In {}", i + 1)).selected(used).min_size(egui::vec2(56.0, 0.0));
-                if ui.add_enabled(routing.is_some(), button).clicked() {
+                let clicked = ui
+                    .add_enabled_ui(routing.is_some(), |ui| controls::chip_response(ui, used, &format!("In {}", i + 1), 60.0).clicked())
+                    .inner;
+                if clicked {
                     chosen = Some(i);
                 }
-                practice::level_bar(ui, channel.shown, channel.held);
+                controls::level_bar(ui, 210.0, channel.shown, channel.held);
                 let (words, color) = match channel.level() {
-                    Level::Silent => ("Silent", theme::TEXT_DIM),
-                    Level::Low => ("Very low", theme::TEXT_DIM),
-                    Level::Signal => ("Signal", theme::TEXT),
-                    Level::TooLoud => ("Too loud", theme::RECORD),
+                    Level::Silent => ("Silent", theme::c().dim),
+                    Level::Low => ("Very low", theme::c().dim),
+                    Level::Signal => ("Signal", theme::c().text),
+                    Level::TooLoud => ("Too loud", theme::c().red_text),
                 };
                 ui.label(RichText::new(words).color(color));
                 ui.end_row();
@@ -166,7 +169,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: LevelsForm) -> 
     let count = measure(app, &mut form, now);
     ctx.request_repaint_after(std::time::Duration::from_millis(30));
     let mut close = false;
-    let modal = egui::Modal::new(Id::unique("input-levels")).show(ctx, |ui| {
+    let modal = controls::modal(Id::unique("input-levels")).show(ctx, |ui| {
         ui.set_width(420.0);
         ui.heading("Input levels");
         ui.add_space(4.0);
@@ -175,7 +178,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: LevelsForm) -> 
             None => ui.label("Pluck a string and see which input moves. Add a track to give it one."),
         };
         if let Some((name, rate, _)) = app.audio.io.as_ref().and_then(|io| io.input_info()) {
-            ui.label(RichText::new(format!("{name} at {rate} Hz")).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{name} at {rate} Hz")).color(theme::c().dim));
         }
         ui.add_space(8.0);
         if count == 0 {
@@ -184,19 +187,18 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: LevelsForm) -> 
             } else {
                 "The input is not open. Check it in Options > Audio settings."
             };
-            ui.label(RichText::new(why).color(theme::SOLO));
+            ui.label(RichText::new(why).color(theme::c().warn));
         } else {
             rows(app, ui, &form);
             ui.add_space(8.0);
             if let Some(advice) = advice(&form.channels) {
                 ui.label(advice);
             }
-            ui.label(RichText::new("These meters only listen. Nothing is recorded.").color(theme::TEXT_DIM));
+            ui.label(RichText::new("These meters only listen. Nothing is recorded.").color(theme::c().dim));
         }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            close = ui.button("Done").clicked();
-            if form.channels.iter().any(|c| c.clipped) && ui.button("Reset").clicked() {
+        controls::footer(ui, |ui| {
+            close = ui.add(Btn::main("Done")).clicked();
+            if form.channels.iter().any(|c| c.clipped) && ui.add(Btn::quiet("Reset")).clicked() {
                 form.channels.fill(Channel::default());
             }
         });

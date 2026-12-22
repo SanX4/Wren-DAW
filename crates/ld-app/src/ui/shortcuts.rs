@@ -2,6 +2,7 @@
 //! them to, and the window for changing them. The defaults follow REAPER's
 //! where it has one.
 
+use super::controls::{self, Btn};
 use super::{App, dialogs, theme};
 use eframe::egui::{self, Event, Id, Key, Modifiers, RichText};
 use std::collections::BTreeMap;
@@ -391,7 +392,7 @@ fn listen(ctx: &egui::Context) -> Option<Heard> {
 /// A table cell of a set width, so that the three tables line up.
 fn cell(ui: &mut egui::Ui, width: f32, label: egui::Label) -> egui::Response {
     let layout = egui::Layout::left_to_right(egui::Align::Center);
-    ui.allocate_ui_with_layout(egui::vec2(width, 18.0), layout, |ui| {
+    ui.allocate_ui_with_layout(egui::vec2(width, 26.0), layout, |ui| {
         ui.set_min_width(width);
         ui.add(label)
     })
@@ -447,10 +448,12 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
         }
     }
     let mut close = false;
-    let modal = egui::Modal::new(Id::unique("shortcuts")).show(ctx, |ui| {
+    let modal = controls::modal(Id::unique("shortcuts")).show(ctx, |ui| {
         ui.set_width(660.0);
         ui.heading("Keyboard shortcuts");
-        ui.label("Press Change, then the new keys. Esc cancels. Copy, cut, paste and Esc stay as they are.");
+        ui.label(
+            RichText::new("Press Change, then the new keys. Esc cancels. Copy, cut, paste and Esc stay as they are.").color(theme::c().dim),
+        );
         ui.add_space(6.0);
         let mut remove = None;
         let mut reset = None;
@@ -461,9 +464,9 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
         list.show(ui, |ui| {
             for scope in [Everywhere, Arrange, Practice] {
-                ui.add_space(4.0);
-                ui.label(RichText::new(scope.heading()).strong());
-                egui::Grid::new(("shortcut-grid", scope.heading())).num_columns(5).striped(true).spacing([8.0, 4.0]).show(
+                ui.add_space(8.0);
+                ui.label(controls::strong(scope.heading()));
+                egui::Grid::new(("shortcut-grid", scope.heading())).num_columns(5).spacing([8.0, 6.0]).show(
                     ui,
                     |ui| {
                         for info in ACTIONS.iter().filter(|i| i.scope == scope) {
@@ -471,21 +474,21 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
                             cell(ui, 220.0, egui::Label::new(info.label).truncate());
                             let keys = app.keys.all_text(action);
                             let shown = if form.waiting == Some(action) {
-                                RichText::new("press the new keys...").color(theme::ACCENT)
+                                RichText::new("press the new keys...").color(theme::c().violet_text)
                             } else if keys.is_empty() {
-                                RichText::new("none").color(theme::TEXT_DIM)
+                                RichText::new("none").color(theme::c().dim)
                             } else {
-                                RichText::new(&keys).monospace()
+                                RichText::new(&keys).font(theme::medium(13.0))
                             };
                             cell(ui, 215.0, egui::Label::new(shown).truncate()).on_hover_text(keys.as_str());
-                            if ui.small_button("Change").clicked() {
+                            if ui.add(Btn::soft("Change").height(26.0)).clicked() {
                                 form.waiting = Some(action);
                                 form.note.clear();
                             }
-                            if ui.add_enabled(!keys.is_empty(), egui::Button::new("Remove").small()).clicked() {
+                            if ui.add_enabled(!keys.is_empty(), Btn::quiet("Remove").height(26.0)).clicked() {
                                 remove = Some(action);
                             }
-                            if ui.add_enabled(app.keys.differs(action), egui::Button::new("Reset").small()).clicked() {
+                            if ui.add_enabled(app.keys.differs(action), Btn::quiet("Reset").height(26.0)).clicked() {
                                 reset = Some(action);
                             }
                             ui.end_row();
@@ -510,17 +513,16 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
         }
         ui.add_space(6.0);
         // Always there, so the window does not change height.
-        ui.add(egui::Label::new(RichText::new(&form.note).color(theme::SOLO)).truncate()).on_hover_text(&form.note);
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.add(egui::Label::new(RichText::new(&form.note).color(theme::c().warn)).truncate()).on_hover_text(&form.note);
+        controls::footer(ui, |ui| {
+            close = ui.add(Btn::main("Close")).clicked();
             let changed = !app.keys.changes().is_empty();
-            if ui.add_enabled(changed, egui::Button::new("Reset all")).clicked() {
+            if ui.add_enabled(changed, Btn::quiet("Reset all")).clicked() {
                 app.keys = Keymap::new(&BTreeMap::new());
                 app.keep_shortcuts();
                 form.waiting = None;
                 form.note = "Every shortcut is back to how it started.".into();
             }
-            close = ui.button("Close").clicked();
         });
     });
     (!close && !modal.should_close()).then_some(dialogs::Dialog::Shortcuts(form))

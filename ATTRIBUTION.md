@@ -8,6 +8,7 @@
 | [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) | Time-stretching and pitch shift | MIT |
 | [SoundCraft](https://github.com/storytold/soundcraft) | VST 3 and CLAP host code, in `vendor/soundcraft` | MIT OR Apache-2.0 |
 | [clap-sys](https://github.com/micahrj/clap-sys) | CLAP bindings | MIT OR Apache-2.0 |
+| [Inter](https://github.com/rsms/inter) | The typeface, in the program and the logo | OFL-1.1 |
 | Steinberg ASIO SDK | Low-delay audio in the released builds | GPL-3.0 (one of its two licences) |
 
 What was changed in the SoundCraft code is recorded in

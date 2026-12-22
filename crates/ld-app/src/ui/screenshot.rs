@@ -2,7 +2,8 @@
 //! It captures only this window's own pixels, never the rest of the screen.
 //!
 //! `wren project.wren --screenshot out.png
-//! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|practice|practice-running|practice-quote]
+//! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|practice|practice-running|practice-quote
+//!     |automation|song|piano|properties|appearance|reopen|unsaved|missing] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -28,6 +29,8 @@ const BETWEEN_CLICKS: u32 = 30;
 pub(super) struct Shot {
     path: PathBuf,
     show: Option<String>,
+    theme: Option<String>,
+    size: Option<Pos2>,
     clicks: Vec<Pos2>,
     changes: Vec<(String, f32)>,
     import: Option<PathBuf>,
@@ -56,6 +59,8 @@ impl Shot {
             path: value("--screenshot")?.into(),
             changes: value("--set").map_or_else(Vec::new, |c| c.split_whitespace().filter_map(change).collect()),
             show: value("--show"),
+            theme: value("--theme"),
+            size: value("--size").and_then(|s| point(&s)),
             import: value("--import").map(PathBuf::from),
             clicks: value("--click").map_or_else(Vec::new, |c| c.split_whitespace().filter_map(point).collect()),
             play: args.iter().any(|a| a == "--play"),
@@ -122,6 +127,14 @@ impl App {
         let Some(shot) = &mut self.screenshot else { return };
         if shot.frames == 3 {
             let show = shot.show.clone();
+            if let Some(size) = shot.size {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size.to_vec2()));
+            }
+            match shot.theme.as_deref() {
+                Some("light") => super::theme::choose(ctx, crate::settings::Appearance::Light),
+                Some(_) => super::theme::choose(ctx, crate::settings::Appearance::Dark),
+                None => {}
+            }
             match show.as_deref() {
                 Some("fx") => {
                     self.fx_window = Some(self.session.project.tracks.first().map(|t| t.id));
@@ -154,12 +167,47 @@ impl App {
                 }
                 Some("calibrate") => self.dialog = Some(self.begin_calibration()),
                 Some("help") => self.dialog = Some(dialogs::Dialog::Help),
+                Some("appearance") => self.dialog = Some(dialogs::Dialog::Appearance),
+                Some("reopen") => self.dialog = Some(dialogs::Dialog::Reopen(PathBuf::from(r"C:\Songs\Night drive\Night drive.wren"))),
+                Some("unsaved") => self.dialog = Some(dialogs::Dialog::Unsaved(dialogs::Pending::New)),
+                Some("new") => self.name_new_project(),
+                // With a name that cannot be used.
+                Some("new-bad") => {
+                    self.name_new_project();
+                    if let Some(dialogs::Dialog::NewProject(form)) = &mut self.dialog {
+                        form.name = "What now?".to_string();
+                        form.check();
+                    }
+                }
+                Some("first-save") => self.name_and_save(false),
+                Some("missing") => self.show_missing_files(),
+                Some("piano") if !self.session.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_midi()) => {
+                    self.insert_midi_item();
+                }
+                Some("piano" | "properties") => {
+                    let clips = || self.session.project.tracks.iter().flat_map(|t| &t.clips);
+                    let first = clips().find(|c| c.is_midi() == (show.as_deref() == Some("piano"))).map(|c| c.id);
+                    match first {
+                        Some(clip) if show.as_deref() == Some("piano") => super::piano::open(self, clip),
+                        clip => self.properties = clip,
+                    }
+                }
                 Some("about") => self.dialog = Some(dialogs::Dialog::About),
                 Some("update") => {
                     self.check_for_updates(ctx);
                     self.dialog = Some(dialogs::Dialog::Update);
                 }
                 Some("shortcuts") => self.dialog = Some(dialogs::Dialog::Shortcuts(Default::default())),
+                Some("automation") => {
+                    let first = self.session.project.tracks.first().map(|t| t.id);
+                    super::automation::toggle(self, first, &ld_core::automation::AutoTarget::Volume);
+                }
+                Some("song") => {
+                    self.screen = super::practice::Screen::Practice;
+                    if let Some(file) = self.session.project.media.first().map(|m| m.path.clone()) {
+                        self.open_song_file(file);
+                    }
+                }
                 Some("practice") => self.screen = super::practice::Screen::Practice,
                 Some("practice-quote") => {
                     self.screen = super::practice::Screen::Practice;

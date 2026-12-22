@@ -3,15 +3,13 @@
 //!
 //! Nothing here moves, changes or deletes a file that was already there.
 
+use crate::home::ProjectFolder;
 use crate::model::{Media, Project};
 use crate::persist::same_file;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-
-/// Where a project's own audio goes, inside its folder.
-pub const AUDIO_FOLDER: &str = "audio";
 
 /// Bytes copied or compared at a time.
 const PIECE: usize = 1 << 20;
@@ -37,36 +35,29 @@ pub fn missing(project: &Project) -> Vec<&Media> {
     used_media(project).into_iter().filter(|m| !m.path.is_file()).collect()
 }
 
-/// Whether `path` is in the audio folder of the project folder `folder`. Only
-/// that counts as kept with the project: a project saved straight into a broad
-/// folder, such as Documents, must not count everything under it.
-pub fn is_collected(path: &Path, folder: &Path) -> bool {
-    path.starts_with(folder.join(AUDIO_FOLDER))
-}
-
-/// The files the project plays that are not in the audio folder of `folder`,
-/// and are there to copy.
-pub fn outside(project: &Project, folder: &Path) -> Vec<PathBuf> {
+/// The files the project plays that are not in an audio folder of `home`, and
+/// are there to copy.
+pub fn outside(project: &Project, home: &ProjectFolder) -> Vec<PathBuf> {
     used_media(project)
         .into_iter()
-        .filter(|m| !is_collected(&m.path, folder) && m.path.is_file())
+        .filter(|m| !home.holds(&m.path) && m.path.is_file())
         .map(|m| m.path.clone())
         .collect()
 }
 
-/// Gives a path to `source`'s audio in the audio folder of the project folder
-/// `folder`: the source itself if it is there already, and otherwise a copy. A
+/// Gives a path to `source`'s audio in an audio folder of the project folder
+/// `home`: the source itself if it is there already, and otherwise a copy. A
 /// file already there with the same contents is used again, and a different one
 /// with the same name is never replaced.
 ///
 /// `progress` hears how many more bytes have been copied, and stops the copy
 /// by returning false.
-pub fn bring_in(source: &Path, folder: &Path, progress: &mut dyn FnMut(u64) -> bool) -> io::Result<PathBuf> {
-    if is_collected(source, folder) {
+pub fn bring_in(source: &Path, home: &ProjectFolder, progress: &mut dyn FnMut(u64) -> bool) -> io::Result<PathBuf> {
+    if home.holds(source) {
         return Ok(source.to_path_buf());
     }
     let mut original = File::open(source)?;
-    let audio = folder.join(AUDIO_FOLDER);
+    let audio = home.place_for(source);
     fs::create_dir_all(&audio)?;
     let stem = source.file_stem().map_or_else(|| "audio".into(), |s| s.to_string_lossy());
     let extension = source.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
@@ -175,6 +166,11 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
+    /// Of a project file saved straight into `folder`.
+    fn home(folder: &Path) -> ProjectFolder {
+        ProjectFolder::of(&folder.join("song.wren"))
+    }
+
     fn all(_: u64) -> bool {
         true
     }
@@ -205,7 +201,7 @@ mod tests {
 
         let missing: Vec<_> = missing(&p).iter().map(|m| m.path.clone()).collect();
         assert_eq!(missing, [gone]);
-        let outside = outside(&p, &song);
+        let outside = outside(&p, &home(&song));
         assert!(outside.contains(&out) && outside.contains(&take), "takes count: {outside:?}");
         assert_eq!(outside.len(), 2, "not the file inside, the unused one or the missing one");
     }
@@ -218,25 +214,39 @@ mod tests {
         write(&first, "one");
         write(&second, "two!");
 
-        let copy = bring_in(&first, &song, &mut all).unwrap();
+        let copy = bring_in(&first, &home(&song), &mut all).unwrap();
         assert_eq!(copy, song.join("audio").join("kick.wav"));
         assert_eq!(fs::read_to_string(&copy).unwrap(), "one");
         assert_eq!(fs::read_to_string(&first).unwrap(), "one", "the original stays");
-        assert_eq!(bring_in(&first, &song, &mut all).unwrap(), copy, "the same file is not copied twice");
+        assert_eq!(bring_in(&first, &home(&song), &mut all).unwrap(), copy, "the same file is not copied twice");
 
-        let other = bring_in(&second, &song, &mut all).unwrap();
+        let other = bring_in(&second, &home(&song), &mut all).unwrap();
         assert_eq!(other, song.join("audio").join("kick (2).wav"));
         assert_eq!(fs::read_to_string(&copy).unwrap(), "one");
-        assert_eq!(bring_in(&second, &song, &mut all).unwrap(), other);
+        assert_eq!(bring_in(&second, &home(&song), &mut all).unwrap(), other);
 
         // What is in the audio folder already stays where it is. The rest of
         // the project folder does not count.
         let own = song.join("audio").join("drums").join("snare.wav");
         write(&own, "s");
-        assert_eq!(bring_in(&own, &song, &mut all).unwrap(), own);
+        assert_eq!(bring_in(&own, &home(&song), &mut all).unwrap(), own);
         let loose = song.join("loose.wav");
         write(&loose, "l");
-        assert_eq!(bring_in(&loose, &song, &mut all).unwrap(), song.join("audio").join("loose.wav"));
+        assert_eq!(bring_in(&loose, &home(&song), &mut all).unwrap(), song.join("audio").join("loose.wav"));
+    }
+
+    #[test]
+    fn copies_are_sorted_into_imports_and_recordings() {
+        let dir = TempDir::new();
+        let file = crate::home::create(&dir.0.join("Song")).unwrap();
+        let home = ProjectFolder::of(&file);
+        let (loops, take) = (dir.0.join("loops").join("kick.wav"), dir.0.join("Recordings").join("Guitar.wav"));
+        write(&loops, "one");
+        write(&take, "two");
+        assert_eq!(bring_in(&loops, &home, &mut all).unwrap(), home.imported().join("kick.wav"));
+        let kept = bring_in(&take, &home, &mut all).unwrap();
+        assert_eq!(kept, home.recordings().join("Guitar.wav"));
+        assert_eq!(bring_in(&kept, &home, &mut all).unwrap(), kept, "it is home already");
     }
 
     #[test]
@@ -245,10 +255,10 @@ mod tests {
         let song = dir.0.join("song");
         let source = dir.0.join("long.wav");
         write(&source, "something");
-        let stopped = bring_in(&source, &song, &mut |_| false);
+        let stopped = bring_in(&source, &home(&song), &mut |_| false);
         assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert_eq!(fs::read_dir(song.join("audio")).unwrap().count(), 0);
-        assert!(bring_in(&dir.0.join("not there.wav"), &song, &mut all).is_err());
+        assert!(bring_in(&dir.0.join("not there.wav"), &home(&song), &mut all).is_err());
         assert_eq!(fs::read_dir(song.join("audio")).unwrap().count(), 0);
     }
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="brand/png/wren-app-icon-256.png" width="128" height="128" alt="Wren icon: a round violet bird whose raised tail makes it a music note">
+  <img src="brand/png/wren-app-icon-256.png" width="128" height="128" alt="Wren icon: a small violet bird with its tail up, whose body is a guitar pick">
 </p>
 
 <h1 align="center">Wren DAW</h1>
@@ -114,6 +114,22 @@
       WAV, FLAC or MP3, the whole song or the loop, with effect tails. Tracks are rendered side by side on all your processor's threads.
     </td>
   </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/new-project.png" alt="The New project window with a name, a location, the tempo and a picture of the three folders it will make" width="100%">
+      <br>
+      <sub>Naming a new project.</sub>
+      <h3>Every song in its place</h3>
+      Name a project and it gets a folder of its own, with your imported audio, your recordings and your saves kept apart. Move the folder and the whole song goes along.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/light.png" alt="The timeline and mixer in the light look" width="100%">
+      <br>
+      <sub>The light look.</sub>
+      <h3>Dark or light</h3>
+      Wren follows the Windows setting, or stays the way you choose in <b>Options > Appearance</b>.
+    </td>
+  </tr>
 </table>
 
 <br>
@@ -146,7 +162,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>💾 Projects</h4>
-      Readable <code>.wren</code> files · 200 levels of undo · autosave · each song keeps its audio · missing files finder · your own keyboard shortcuts
+      Readable <code>.wren</code> files · 200 levels of undo · autosave · a tidy folder for each project · missing files finder · your own keyboard shortcuts · dark and light looks
     </td>
   </tr>
 </table>
@@ -157,7 +173,7 @@ If you know REAPER, the way of working and many shortcuts will feel familiar.
 
 ## How to use it
 
-1. Choose **File > Open demo project** and press **Space** to hear a three-track song.
+1. Choose **File > Open demo project** and press **Space** to hear a three-track song. **Ctrl+N** starts a project of your own.
 2. To play your guitar through an amp sim: **Options > Audio settings**, choose **ASIO** and your interface's driver. Press **Ctrl+T**, add your plugin with **FX**, then switch on **R**, pick the input with **In** and switch on **Mon**. Use headphones.
 3. Press **Ctrl+P** for the practice room.
 
@@ -168,7 +184,7 @@ The [guide](docs/GUIDE.md) covers recording, takes, punch-in, song practice, MID
 A take you cannot play again matters more than any feature.
 
 - Recording over a part **keeps both versions**, as takes.
-- Wren **never removes a file** from a song's `audio` folder, and imported files are copied, so your originals stay where they are.
+- Each project has **its own folder**, with your imported audio, recordings and saves kept apart. Wren never removes a file from it, and imported files are copied, so your originals stay where they are.
 - **Autosave** keeps a recovery copy every 30 seconds, apart from your project file, and offers it back if Wren closed without warning.
 - A plugin that **crashes goes quiet** instead of closing Wren.
 - Opening a project **never switches your input on** by itself.
@@ -181,7 +197,7 @@ Get Wren from the [latest release](https://github.com/SanX4/Wren-DAW/releases/la
 
 | File | What it is |
 |---|---|
-| `Wren-<version>-windows-x64-setup.exe` | Installs for your user in a folder you choose, without administrator rights. Adds a Start menu entry, opens `.wren` files and has an uninstaller. Settings are in `%APPDATA%\Wren`, demo songs and unsaved recordings in `Documents\Wren`; uninstalling keeps both. |
+| `Wren-<version>-windows-x64-setup.exe` | Installs for your user in a folder you choose, without administrator rights. Adds a Start menu entry, opens `.wren` files and has an uninstaller. Settings are in `%APPDATA%\Wren`, projects and recordings in `Documents\Wren`; uninstalling keeps both. |
 | `Wren-<version>-windows-x64-portable.zip` | Unzip and run `wren.exe`, also from a USB drive. While `portable.txt` is beside it, settings and projects stay in the folder. |
 | `SHA256SUMS.txt` | Checksums of the files above. |
 
@@ -212,7 +228,7 @@ The [full list](docs/LIMITATIONS.md) says exactly where the edges are.
 
 ## Under the hood
 
-- **Small and native:** one program of about 14 MB, written in Rust, with an [egui](https://github.com/emilk/egui) interface.
+- **Small and native:** one program of about 17 MB, written in Rust, with an [egui](https://github.com/emilk/egui) interface.
 - **Real-time engine:** the audio thread neither allocates nor waits for locks, and a test checks it.
 - **Plugins apart:** each VST 3 or CLAP plugin runs in a helper process, on host code borrowed from [SoundCraft](https://github.com/storytold/soundcraft).
 - **Tested without a sound card:** sample-exact checks of editing and mixing, the real editor driven by simulated mouse and keyboard, and test plugins that are loaded, saved, reopened, exported and crashed on purpose.
@@ -220,7 +236,7 @@ The [full list](docs/LIMITATIONS.md) says exactly where the edges are.
 On Windows 11, live guitar over ASIO works with a Focusrite Scarlett Solo and Neural DSP
 Archetype Nolly X.
 
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes the layout, and [`ROADMAP.md`](ROADMAP.md) what comes next.
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes the layout, [`docs/DESIGN.md`](docs/DESIGN.md) the look, [`docs/DECISIONS.md`](docs/DECISIONS.md) the choices behind both, and [`ROADMAP.md`](ROADMAP.md) what comes next.
 
 ## Build from source
 

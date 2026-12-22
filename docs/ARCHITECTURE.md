@@ -126,11 +126,32 @@ connection and is what loop checks and the engine's order are built on.
 
 ## A project's audio
 
-`ld-core/src/files.rs`. A file counts as kept with a project only if it is under
-`audio` in the project's folder, so that a project saved straight into a broad
-folder does not count everything beside it. `bring_in` copies a file there, uses
-an identical one again and never replaces another. Nothing moves or deletes
-audio.
+`ld-core/src/home.rs` says what goes where in a project's folder, and makes a new
+one; `ld-core/src/files.rs` copies audio into it.
+
+```
+Night drive\
+    Imported audio\    copies of audio brought in
+    Recordings\        what was recorded
+    Saves\             Night drive.wren and other versions of it
+```
+
+- `ProjectFolder::of` works the layout out from where the project file is. In a
+  `Saves` folder with one of the other two beside it, it is the one above.
+  Anywhere else, as for every project from before 0.7, imports and recordings
+  share one `audio` folder beside the file. Projects are never changed from one
+  to the other in place.
+- A file counts as kept with a project only if it is in one of its audio folders,
+  so that a project saved straight into a broad folder does not count everything
+  beside it. `bring_in` copies a file there, uses an identical one again and
+  never replaces another. Nothing moves or deletes audio.
+- The project file names kept audio relative to itself (`..\Imported
+  audio\x.wav`), so the whole folder can be moved or renamed, and versions before
+  0.7 can open it.
+- **New project** and the first save share one window (`ui/new_project.rs`).
+  `home::create` makes the folders and refuses a name that is in use; if the
+  project cannot then be saved, `remove_if_empty` takes back only empty folders
+  and the open project stays as it was.
 
 - **Import.** A loader thread reads the file, then copies it, and the clip names
   the copy. A file that loads after a project has got its folder is sent round
@@ -508,6 +529,17 @@ not ask for a helper load everything here.
 A real plugin may need Windows messages handled before its settings show a
 change (the one tried did not without them, in a helper program). Keep that in
 mind when testing outside the editor.
+
+## The look
+
+`ui/theme.rs` holds both sets of colours (`theme::c()` is the one in use), the
+fonts and the easing; `ui/controls.rs` the buttons, switches, faders, knobs,
+menus and window frames; `ui/appearance.rs` the choice between dark, light and
+what Windows uses. Screens take colours and controls from these and make none of
+their own. [DESIGN.md](DESIGN.md) has the rules.
+
+`ld-media/src/peaks.rs` keeps, beside each waveform's height, how high its sound
+is, which the timeline turns into shade.
 
 ## Update check
 

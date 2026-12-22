@@ -1,4 +1,5 @@
-//! Min/max overviews so waveforms draw quickly at any zoom level.
+//! Min/max overviews so waveforms draw quickly at any zoom level, with how
+//! bright (high-pitched) each stretch sounds, for colouring it.
 
 use crate::AudioData;
 
@@ -9,8 +10,55 @@ const LEVEL_FACTOR: usize = 4;
 
 struct Level {
     bucket: usize,
-    /// Per channel, one `(min, max)` per bucket.
-    channels: Vec<Vec<(f32, f32)>>,
+    /// Per channel, one entry per bucket.
+    channels: Vec<Vec<Bucket>>,
+}
+
+/// One stretch of a channel: its lowest and highest sample, and the summed
+/// size of its samples and of the steps between them. Fast wiggles take big
+/// steps for their size, so the second sum over the first says how bright
+/// the stretch sounds.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Bucket {
+    low: f32,
+    high: f32,
+    size: f32,
+    steps: f32,
+}
+
+impl Bucket {
+    fn join(self, other: Bucket) -> Bucket {
+        Bucket {
+            low: self.low.min(other.low),
+            high: self.high.max(other.high),
+            size: self.size + other.size,
+            steps: self.steps + other.steps,
+        }
+    }
+
+    /// Adds samples that follow `previous`.
+    fn take(&mut self, previous: &mut f32, samples: &[f32]) {
+        for &s in samples {
+            self.low = self.low.min(s);
+            self.high = self.high.max(s);
+            self.size += s.abs();
+            self.steps += (s - *previous).abs();
+            *previous = s;
+        }
+    }
+}
+
+/// How bright a sound is, 0 for a low hum to 1 for hiss, from its summed
+/// sample sizes and steps.
+fn brightness(size: f32, steps: f32) -> f32 {
+    if size <= 1.0e-6 {
+        return 0.0;
+    }
+    // A sine's steps over its size are about 2 pi f / rate: 0.013 for a
+    // 100 Hz note at 48 kHz, 0.6 for 5 kHz. Spread that evenly in octaves.
+    const LOW: f32 = 0.012;
+    const HIGH: f32 = 0.6;
+    ((steps / size).max(LOW).log2() - LOW.log2()) / (HIGH.log2() - LOW.log2())
 }
 
 /// Audio whose samples can be looked at, to draw it closer up than the
@@ -36,10 +84,12 @@ impl Extent for AudioData {
 /// Builds an overview from audio that arrives in pieces.
 pub(crate) struct PeaksBuilder {
     bucket: usize,
-    channels: Vec<Vec<(f32, f32)>>,
+    channels: Vec<Vec<Bucket>>,
     /// The bucket being filled, and how many frames it has.
-    part: Vec<(f32, f32)>,
+    part: Vec<Bucket>,
     filled: usize,
+    /// Each channel's last sample so far.
+    last: Vec<f32>,
 }
 
 impl PeaksBuilder {
@@ -48,7 +98,13 @@ impl PeaksBuilder {
     }
 
     fn new(channels: usize, bucket: usize) -> Self {
-        Self { bucket, channels: vec![Vec::new(); channels], part: vec![(0.0, 0.0); channels], filled: 0 }
+        Self {
+            bucket,
+            channels: vec![Vec::new(); channels],
+            part: vec![Bucket::default(); channels],
+            filled: 0,
+            last: vec![0.0; channels],
+        }
     }
 
     /// One slice per channel, all of one length.
@@ -57,8 +113,8 @@ impl PeaksBuilder {
         let mut at = 0;
         while at < frames {
             let count = (self.bucket - self.filled).min(frames - at);
-            for (part, channel) in self.part.iter_mut().zip(audio) {
-                *part = merge(std::iter::once(*part).chain(channel[at..at + count].iter().map(|&s| (s, s))));
+            for ((part, last), channel) in self.part.iter_mut().zip(&mut self.last).zip(audio) {
+                part.take(last, &channel[at..at + count]);
             }
             at += count;
             self.filled += count;
@@ -90,7 +146,7 @@ impl PeaksBuilder {
                 channels: previous
                     .channels
                     .iter()
-                    .map(|c| c.chunks(LEVEL_FACTOR).map(|chunk| merge(chunk.iter().copied())).collect())
+                    .map(|c| c.chunks(LEVEL_FACTOR).map(|chunk| join(chunk)).collect())
                     .collect(),
             };
             levels.push(next);
@@ -102,6 +158,10 @@ impl PeaksBuilder {
 /// A pyramid of overviews, each four times coarser than the one before.
 pub struct Peaks {
     levels: Vec<Level>,
+}
+
+fn join(buckets: &[Bucket]) -> Bucket {
+    buckets.iter().fold(Bucket::default(), |all, &b| all.join(b))
 }
 
 fn merge(values: impl Iterator<Item = (f32, f32)>) -> (f32, f32) {
@@ -128,10 +188,28 @@ impl Peaks {
                 let data = &level.channels[channel];
                 let a = start / level.bucket;
                 let b = end.div_ceil(level.bucket).min(data.len());
-                merge(data[a..b].iter().copied())
+                let all = join(&data[a.min(b)..b]);
+                (all.low, all.high)
             }
             None => audio.extent(channel, start, end),
         }
+    }
+
+    /// How bright one channel sounds between two frame positions: 0 for a low
+    /// hum to 1 for hiss. Closer up than the overview goes, the stretch around
+    /// it answers.
+    pub fn brightness(&self, channel: usize, start: f64, end: f64) -> f32 {
+        let start = start.max(0.0) as usize;
+        let end = (end.max(0.0).ceil() as usize).max(start + 1);
+        let span = end - start;
+        let Some(level) = self.levels.iter().rev().find(|l| l.bucket <= span).or(self.levels.first()) else {
+            return 0.0;
+        };
+        let data = &level.channels[channel];
+        let b = end.div_ceil(level.bucket).min(data.len());
+        let a = (start / level.bucket).min(b.saturating_sub(1));
+        let all = join(&data[a..b]);
+        brightness(all.size, all.steps)
     }
 }
 
@@ -173,6 +251,25 @@ mod tests {
         }
     }
 
+    fn sine(hz: f64) -> AudioData {
+        let samples = (0..48_000).map(|i| (std::f64::consts::TAU * hz * f64::from(i) / 48_000.0).sin() as f32 * 0.5);
+        AudioData::new(vec![samples.collect()], 48_000)
+    }
+
+    #[test]
+    fn higher_notes_are_brighter_at_every_zoom() {
+        let (low, mid, high) = (Peaks::new(&sine(80.0)), Peaks::new(&sine(800.0)), Peaks::new(&sine(6_000.0)));
+        for (start, end) in [(1_000.0, 1_010.0), (1_000.0, 2_000.0), (0.0, 48_000.0)] {
+            let ask = |p: &Peaks| p.brightness(0, start, end);
+            assert!(ask(&low) < 0.1, "{start}..{end}: {}", ask(&low));
+            assert!(ask(&low) < ask(&mid) && ask(&mid) < ask(&high), "{start}..{end}");
+            assert!(ask(&high) > 0.9, "{start}..{end}: {}", ask(&high));
+        }
+        let silent = AudioData::new(vec![vec![0.0; 1_000]], 48_000);
+        assert_eq!(Peaks::new(&silent).brightness(0, 0.0, 1_000.0), 0.0);
+        assert_eq!(Peaks::new(&silent).brightness(0, 5_000.0, 9_000.0), 0.0);
+    }
+
     #[test]
     fn quiet_regions_and_out_of_range_queries_are_safe() {
         let audio = ramp_with_spike();
@@ -182,5 +279,6 @@ mod tests {
         assert_eq!(peaks.range(&audio, 0, 500_000.0, 600_000.0), (0.0, 0.0));
         let empty = AudioData::new(vec![Vec::new()], 48_000);
         assert_eq!(Peaks::new(&empty).range(&empty, 0, 0.0, 10.0), (0.0, 0.0));
+        assert_eq!(Peaks::new(&empty).brightness(0, 0.0, 10.0), 0.0);
     }
 }

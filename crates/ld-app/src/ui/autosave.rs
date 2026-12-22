@@ -1,6 +1,7 @@
 //! Keeping a recovery copy of unsaved work, and offering back the copies that
 //! an earlier run left behind.
 
+use super::controls::{self, Btn};
 use super::{App, dialogs, theme};
 use crate::recovery::{Orphan, Slot, find_orphans};
 use crate::session::Session;
@@ -154,34 +155,35 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut offer: Offer) -> Opti
     let when = format!("Last kept {}.", age(copy.saved_at, now));
     let others = offer.found.len() - 1;
 
-    let modal = egui::Modal::new(Id::unique("recover")).show(ctx, |ui| {
+    let modal = controls::modal(Id::unique("recover")).show(ctx, |ui| {
         ui.set_width(420.0);
         ui.heading("Restore unsaved work?");
-        ui.label("Wren closed before this work was saved.");
+        ui.label(RichText::new("Wren closed before this work was saved.").color(theme::c().dim));
+        ui.add_space(8.0);
+        controls::note(ui, |ui| {
+            ui.label(controls::strong(&name));
+            if let Some(place) = &place {
+                ui.add(egui::Label::new(RichText::new(place).size(12.0).color(theme::c().dim)).truncate()).on_hover_text(place);
+            }
+            ui.label(&when);
+        });
         ui.add_space(6.0);
-        ui.label(RichText::new(&name).strong());
-        if let Some(place) = &place {
-            ui.add(egui::Label::new(RichText::new(place).size(11.0).color(theme::TEXT_DIM)).truncate())
-                .on_hover_text(place);
-        }
-        ui.label(&when);
         if place.is_some() {
             ui.label("Your project file is not changed unless you save.");
         }
         if others > 0 {
-            ui.label(RichText::new(format!("{others} more after this one.")).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{others} more after this one.")).color(theme::c().dim));
         }
-        ui.add_space(10.0);
         let mut choice = None;
-        ui.horizontal(|ui| {
-            if ui.button("Restore it").clicked() {
+        controls::footer(ui, |ui| {
+            if ui.add(Btn::main("Restore it")).clicked() {
                 choice = Some(Choice::Restore);
             }
-            if ui.button("Delete it").clicked() {
-                choice = Some(Choice::Delete);
-            }
-            if ui.button("Not now").on_hover_text("Ask again the next time Wren starts").clicked() {
+            if ui.add(Btn::soft("Not now")).on_hover_text("Ask again the next time Wren starts").clicked() {
                 choice = Some(Choice::Later);
+            }
+            if ui.add(Btn::quiet("Delete it")).clicked() {
+                choice = Some(Choice::Delete);
             }
         });
         choice

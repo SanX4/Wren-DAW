@@ -1,7 +1,8 @@
 //! The timeline: ruler, track lanes, clips and the gestures that edit them.
 
 use super::automation::{self, LaneKey};
-use super::{Action, App, theme, tracks};
+use super::toolbar::{GAP, MARGIN};
+use super::{Action, App, controls, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -12,18 +13,20 @@ use ld_dsp::util::db_to_gain;
 use ld_engine::LoadedMedia;
 use std::collections::HashSet;
 
-pub const PANEL_WIDTH: f32 = 236.0;
-const RULER_HEIGHT: f32 = 36.0;
+pub const PANEL_WIDTH: f32 = 296.0;
+const RULER_HEIGHT: f32 = 48.0;
 const SCROLLBAR_SIZE: f32 = 13.0;
 const MIN_THUMB: f32 = 24.0;
 /// Following the playhead pages the view once it passes this part of it.
 const FOLLOW_EDGE: f64 = 0.95;
-const CLIP_HEADER: f32 = 14.0;
+/// Room for a clip's name above its wave.
+const CLIP_HEADER: f32 = 21.0;
+const CLIP_RADIUS: f32 = 13.0;
 /// How close to an edge or handle the pointer must be to grab it, in points.
 const GRAB: f32 = 6.0;
 const MIN_ZOOM: f64 = 1.0;
 const MAX_ZOOM: f64 = 20_000.0;
-const MIN_TRACK_HEIGHT: f32 = 66.0;
+const MIN_TRACK_HEIGHT: f32 = 68.0;
 const MAX_TRACK_HEIGHT: f32 = 260.0;
 /// Grid lines closer than this are not drawn.
 const MIN_GRID_SPACING: f64 = 12.0;
@@ -154,6 +157,11 @@ impl View {
     /// How many folders a track is in, for indenting it.
     pub fn depth(&self, index: usize) -> usize {
         self.rows.get(index).map_or(0, |r| r.depth)
+    }
+
+    /// The same, looked up by the track.
+    pub fn depth_of(&self, project: &Project, id: TrackId) -> usize {
+        project.tracks.iter().position(|t| t.id == id).map_or(0, |index| self.depth(index))
     }
 
     /// Height of the laid-out tracks with their lanes.
@@ -430,8 +438,8 @@ fn cursor_for(zone: Zone) -> CursorIcon {
 }
 
 pub(super) fn show(app: &mut App, ui: &mut Ui) {
-    let frame = egui::Frame::NONE.fill(theme::BACKGROUND);
-    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+    let margin = egui::Margin { left: MARGIN as i8, right: MARGIN as i8, top: 0, bottom: GAP as i8 };
+    egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(margin)).show(ui, |ui| {
         let area = ui.available_rect_before_wrap();
         let split_x = (area.left() + PANEL_WIDTH).min(area.right());
         let lanes = Rect::from_min_max(
@@ -470,16 +478,15 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         horizontal_scrollbar(app, ui);
         vertical_scrollbar(app, ui);
 
-        let painter = ui.painter_at(area);
-        // The squares where the scrollbars meet the ruler and each other.
+        // What the scrollbars leave free, then the island's round corners.
         for corner in [
             Rect::from_min_max(Pos2::new(lanes.right(), area.top()), Pos2::new(area.right(), lanes.top())),
+            Rect::from_min_max(Pos2::new(area.left(), lanes.bottom()), Pos2::new(split_x, area.bottom())),
             Rect::from_min_max(lanes.max, area.max),
         ] {
-            painter.rect_filled(corner, CornerRadius::ZERO, theme::PANEL);
+            ui.painter().rect_filled(corner, CornerRadius::ZERO, theme::c().island);
         }
-        painter.vline(split_x, area.y_range(), Stroke::new(1.0, theme::BORDER));
-        painter.hline(area.x_range(), lanes.top(), Stroke::new(1.0, theme::BORDER));
+        controls::round_off(ui.painter(), area);
     });
 }
 
@@ -620,14 +627,17 @@ fn scrollbar(
     let total = hold.map_or(total, |h| h.total);
     let (start, size) = thumb_span(length, visible, total, moved.unwrap_or(scroll));
     let thumb = if vertical {
-        Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + start), Vec2::new(rect.width() - 4.0, size))
+        Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + start), Vec2::new(6.0, size))
     } else {
-        Rect::from_min_size(Pos2::new(rect.left() + start, rect.top() + 2.0), Vec2::new(size, rect.height() - 4.0))
+        Rect::from_min_size(Pos2::new(rect.left() + start, rect.top() + 3.0), Vec2::new(size, 6.0))
     };
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, theme::LANE);
-    let color = if response.hovered() || down { theme::TEXT_DIM } else { theme::BORDER };
-    painter.rect_filled(thumb, CornerRadius::same(4), color);
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::c().island);
+    // With everything in view there is nothing to scroll.
+    let idle = size >= length - 0.5;
+    let hot = theme::fade(ui.ctx(), response.id.with("hot"), response.hovered() || down);
+    let rest = if idle { theme::c().island } else { theme::mix(theme::c().island, theme::c().scroll, 0.75) };
+    painter.rect_filled(thumb, CornerRadius::same(3), theme::mix(rest, theme::c().scroll, hot));
     (moved, response)
 }
 
@@ -708,7 +718,7 @@ fn ruler_input(app: &mut App, ui: &mut Ui, rect: Rect) {
     if response.secondary_clicked() {
         ui.data_mut(|d| d.insert_temp(memory, (hovered_time.unwrap_or(0.0), near_marker)));
     }
-    response.context_menu(|ui| {
+    controls::context_menu(&response, |ui| {
         let (time, marker) = ui.data(|d| d.get_temp::<(f64, Option<MarkerId>)>(memory)).unwrap_or_default();
         if ui.button("Add marker here").clicked() {
             let cursor = app.session.cursor;
@@ -770,7 +780,7 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
     }
 
     if automation::input(app, ui, &response, modifiers.shift) {
-        response.context_menu(|ui| lane_menu(app, ui));
+        controls::context_menu(&response, |ui| lane_menu(app, ui));
         return;
     }
     let hit = pointer.and_then(|p| hit_test(&app.view, &app.session.project, p));
@@ -798,7 +808,7 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
             app.menu_auto = None;
             app.menu_take = Some((track, lane, clip));
         }
-        response.context_menu(|ui| lane_menu(app, ui));
+        controls::context_menu(&response, |ui| lane_menu(app, ui));
         return;
     }
 
@@ -847,7 +857,7 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
             app.session.cursor = app.snapped(app.view.time(p.x), modifiers.shift);
         }
     }
-    response.context_menu(|ui| lane_menu(app, ui));
+    controls::context_menu(&response, |ui| lane_menu(app, ui));
 }
 
 fn lane_menu(app: &mut App, ui: &mut Ui) {
@@ -927,7 +937,7 @@ fn speed_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
     egui::Grid::new("speed-menu").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
         speed_fields(app, ui, clip, &current);
     });
-    ui.label(egui::RichText::new("Alt+drag an item's right edge to stretch it.").size(11.0).color(theme::TEXT_DIM));
+    ui.label(egui::RichText::new("Alt+drag an item's right edge to stretch it.").size(11.0).color(theme::c().dim));
     ui.separator();
     let normal = !current.is_stretched();
     if ui.add_enabled(!normal, egui::Button::new("Normal speed and pitch")).clicked() {
@@ -941,7 +951,7 @@ fn speed_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
 /// Speed and pitch rows for a two-column grid.
 pub(super) fn speed_fields(app: &mut App, ui: &mut Ui, clip: ClipId, current: &Clip) {
     let (mut speed, mut pitch) = (current.speed, current.pitch);
-    ui.label("Speed");
+    controls::name(ui, "Speed");
     let field = egui::DragValue::new(&mut speed)
         .range(ld_core::MIN_CLIP_SPEED..=ld_core::MAX_CLIP_SPEED)
         .speed(0.005)
@@ -956,7 +966,7 @@ pub(super) fn speed_fields(app: &mut App, ui: &mut Ui, clip: ClipId, current: &C
         app.session.project.set_clip_speed(clip, speed);
     }
     ui.end_row();
-    ui.label("Pitch");
+    controls::name(ui, "Pitch");
     let field = egui::DragValue::new(&mut pitch)
         .range(-ld_core::MAX_CLIP_PITCH..=ld_core::MAX_CLIP_PITCH)
         .speed(0.05)
@@ -1231,100 +1241,108 @@ fn for_grid_lines(app: &App, mut line: impl FnMut(f64, bool, i64)) {
 }
 
 fn paint_ruler(app: &App, ui: &Ui, rect: Rect) {
+    let t = theme::c();
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, theme::PANEL);
+    painter.rect_filled(rect, CornerRadius::ZERO, t.island);
     let project = &app.session.project;
 
-    if let Some(region) = project.loop_region {
-        // With Punch on, the mark is what a recording will replace.
-        let color = match (app.punch, project.loop_enabled) {
-            (true, _) => theme::RECORD,
-            (false, true) => theme::LOOP,
-            (false, false) => theme::BORDER,
-        };
-        let strip = Rect::from_min_max(
-            Pos2::new(app.view.x(region.start), rect.bottom() - 7.0),
-            Pos2::new(app.view.x(region.end), rect.bottom() - 1.0),
-        );
-        painter.rect_filled(strip, CornerRadius::same(2), color);
-        // Where a punch-in starts and stops replacing, named.
-        if app.punch {
-            for (time, words, align) in [(region.start, "In", Align2::LEFT_BOTTOM), (region.end, "Out", Align2::RIGHT_BOTTOM)] {
-                let x = app.view.x(time);
-                let galley = painter.layout_no_wrap(words.to_string(), FontId::proportional(10.0), Color32::WHITE);
-                let size = galley.size() + Vec2::new(8.0, 0.0);
-                let flag = align.anchor_size(Pos2::new(x, rect.bottom() - 7.0), size);
-                painter.rect_filled(flag, CornerRadius::same(2), theme::RECORD);
-                painter.galley(flag.min + Vec2::new(4.0, 0.0), galley, Color32::WHITE);
-            }
-        }
-    }
+    // A thin rail under the figures, where the loop lies.
+    let rail = |from: f32, to: f32, color: Color32| {
+        let bar = Rect::from_min_max(Pos2::new(from, rect.top() + 38.0), Pos2::new(to, rect.top() + 43.0));
+        painter.rect_filled(bar, CornerRadius::same(2), color);
+    };
+    rail(rect.left(), rect.right(), t.rail);
 
     let mut last_label = f32::NEG_INFINITY;
     for_grid_lines(app, |time, is_bar, bar| {
         let x = app.view.x(time);
-        let height = if is_bar { 11.0 } else { 5.0 };
-        painter.vline(x, rect.bottom() - height..=rect.bottom(), Stroke::new(1.0, theme::BORDER));
-        if is_bar && x - last_label >= 62.0 {
+        if is_bar && x - last_label >= 96.0 {
             last_label = x;
-            painter.text(
-                Pos2::new(x + 3.0, rect.top() + 2.0),
-                Align2::LEFT_TOP,
+            let number = painter.text(
+                Pos2::new(x + 5.0, rect.top() + 27.0),
+                Align2::LEFT_CENTER,
                 (bar + 1).to_string(),
-                FontId::proportional(12.0),
-                theme::TEXT,
+                theme::medium(12.0),
+                t.bar_major,
             );
             painter.text(
-                Pos2::new(x + 3.0, rect.top() + 15.0),
-                Align2::LEFT_TOP,
+                Pos2::new(number.right().max(x + 20.0) + 7.0, rect.top() + 27.5),
+                Align2::LEFT_CENTER,
                 format_clock(time),
-                FontId::proportional(9.5),
-                theme::TEXT_DIM,
+                theme::regular(11.0),
+                t.time,
             );
+        } else if is_bar && x - last_label >= 74.0 {
+            painter.circle_filled(Pos2::new(x + 5.0, rect.top() + 27.0), 1.5, t.bar_minor);
         }
     });
 
+    if let Some(region) = project.loop_region {
+        // With Punch on, the mark is what a recording will replace.
+        let color = match (app.punch, project.loop_enabled) {
+            (true, _) => t.red,
+            (false, true) => t.violet,
+            (false, false) => t.knob_ring,
+        };
+        rail(app.view.x(region.start), app.view.x(region.end), color);
+        // Where a punch-in starts and stops replacing, named.
+        if app.punch {
+            for (time, words, align) in [(region.start, "In", Align2::LEFT_CENTER), (region.end, "Out", Align2::RIGHT_CENTER)] {
+                let galley = painter.layout_no_wrap(words.to_string(), theme::semibold(10.0), t.on_red);
+                let size = Vec2::new(galley.size().x + 12.0, 15.0);
+                let flag = align.anchor_size(Pos2::new(app.view.x(time), rect.top() + 40.5), size);
+                painter.rect_filled(flag, CornerRadius::same(7), t.red);
+                painter.galley(flag.center() - galley.size() / 2.0, galley, t.on_red);
+            }
+        }
+    }
+
     for marker in &project.markers {
         let x = app.view.x(marker.position);
-        painter.vline(x, rect.y_range(), Stroke::new(1.0, theme::ACCENT));
-        let galley = painter.layout_no_wrap(marker.name.clone(), FontId::proportional(10.0), Color32::BLACK);
-        let flag = Rect::from_min_size(Pos2::new(x, rect.top() + 1.0), galley.size() + Vec2::new(6.0, 1.0));
-        painter.rect_filled(flag, CornerRadius::ZERO, theme::ACCENT);
-        painter.galley(flag.min + Vec2::new(3.0, 0.0), galley, Color32::BLACK);
+        let galley = painter.layout_no_wrap(marker.name.clone(), theme::medium(11.0), t.mark_text);
+        let flag = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(galley.size().x + 16.0, 17.0));
+        painter.rect_filled(flag, CornerRadius::same(8), t.mark);
+        painter.galley(flag.center() - galley.size() / 2.0, galley, t.mark_text);
     }
 }
 
+/// `color` as it is drawn on a muted track: most of it gone.
+fn muted(color: Color32) -> Color32 {
+    theme::mix(theme::c().island, color, 0.38)
+}
+
 fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
+    let t = theme::c();
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, theme::BACKGROUND);
+    painter.rect_filled(rect, CornerRadius::ZERO, t.island);
     let view = &app.view;
     let project = &app.session.project;
 
+    // Lanes are rounded at the start and run on past the right edge.
+    let lane = |top: f32, bottom: f32, color: Color32| {
+        let area = Rect::from_min_max(Pos2::new(rect.left(), top + 2.0), Pos2::new(rect.right() + 20.0, bottom - 2.0));
+        painter.rect_filled(area, CornerRadius::same(CLIP_RADIUS as u8), color);
+    };
     for (row, track) in project.tracks.iter().enumerate() {
         let top = view.row_top(row);
-        let lane = Rect::from_x_y_ranges(rect.x_range(), top..=top + view.track_height);
         if top > rect.bottom() || view.row_bottom(row) < rect.top() || view.is_hidden(row) {
             continue;
         }
-        let mut fill = if row % 2 == 0 { theme::LANE } else { theme::LANE_ALT };
-        if app.session.selected_track == Some(track.id) {
-            fill = theme::shade(fill, 1.2);
-        }
-        painter.rect_filled(lane, CornerRadius::ZERO, fill);
-        let below = top + view.track_height;
-        if view.row_bottom(row) > below {
-            let lanes = Rect::from_x_y_ranges(rect.x_range(), below..=view.row_bottom(row));
-            painter.rect_filled(lanes, CornerRadius::ZERO, theme::shade(fill, 0.78));
+        let selected = app.session.selected_track == Some(track.id);
+        lane(top, top + view.track_height, if selected { t.lane_on } else { t.lane });
+        let height = view.take_height();
+        for below in 0..view.open_lanes(row) + view.auto_lanes(row).len() {
+            let top = view.lane_top(row, below);
+            lane(top, top + height, t.auto_lane);
         }
     }
-    if !view.master_lanes().is_empty() {
-        let (top, bottom) = (view.master_top(0), view.master_top(view.master_lanes().len()));
-        let lanes = Rect::from_x_y_ranges(rect.x_range(), top..=bottom);
-        painter.rect_filled(lanes, CornerRadius::ZERO, theme::shade(theme::LANE_ALT, 0.78));
+    for master in 0..view.master_lanes().len() {
+        let top = view.master_top(master);
+        lane(top, top + view.take_height(), t.auto_lane);
     }
 
     for_grid_lines(app, |time, is_bar, _| {
-        let color = if is_bar { theme::GRID_BAR } else { theme::GRID_BEAT };
+        let color = if is_bar { theme::c().bar } else { theme::c().beat };
         painter.vline(view.x(time), rect.y_range(), Stroke::new(1.0, color));
     });
 
@@ -1333,13 +1351,13 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
         if app.punch {
             // With Punch on, the mark is what a recording replaces: red, with
             // its edges drawn down through the tracks.
-            painter.rect_filled(area, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(222, 74, 74, 18));
+            painter.rect_filled(area, CornerRadius::ZERO, t.red.gamma_multiply(0.1));
             for x in [area.left(), area.right()] {
-                painter.vline(x, rect.y_range(), Stroke::new(1.0, theme::RECORD.gamma_multiply(0.7)));
+                painter.vline(x, rect.y_range(), Stroke::new(1.0, t.red.gamma_multiply(0.6)));
             }
         } else {
-            let alpha = if project.loop_enabled { 30 } else { 14 };
-            painter.rect_filled(area, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, alpha / 2));
+            let strength = if project.loop_enabled { 0.09 } else { 0.04 };
+            painter.rect_filled(area, CornerRadius::ZERO, t.violet.gamma_multiply(strength));
         }
     }
 
@@ -1349,9 +1367,8 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
         if top > rect.bottom() || view.row_bottom(row) < rect.top() || view.is_hidden(row) {
             continue;
         }
-        painter.hline(rect.x_range(), top + view.track_height, Stroke::new(1.0, theme::BORDER));
         let base = theme::color(track.color);
-        let base = if track.mute { theme::mix(theme::MUTED, base, 0.15) } else { base };
+        let base = if track.mute { muted(base) } else { base };
         paint_takes(app, &painter, rect, row, track, base);
         for clip in &track.clips {
             let bounds = clip_rect(view, row, clip);
@@ -1369,9 +1386,8 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
             let lit = theme::fade(ctx, egui::Id::unique(("clip-selected", clip.id)), selected);
             let lift = theme::fade(ctx, egui::Id::unique(("clip-lifted", clip.id)), selected && moving);
             if lift > 0.0 {
-                // Clips being moved rise a little over a flat, hard-edged shadow.
-                let shadow = bounds.translate(Vec2::new(0.0, 3.0 * lift));
-                painter.rect_filled(shadow, CornerRadius::same(3), theme::BACKGROUND);
+                // Clips being moved rise a little over a soft shadow.
+                painter.add(theme::shadow(t, 5, 16, 0.5 * lift).as_shape(bounds, CornerRadius::same(CLIP_RADIUS as u8)));
             }
             let bounds = bounds.translate(Vec2::new(0.0, -1.5 * lift));
             // Silent until its stretched copy is made.
@@ -1391,8 +1407,9 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
                 Pos2::new(view.x(from), top + 2.0),
                 Pos2::new(view.x(to), top + view.track_height - 2.0),
             );
-            painter.rect_filled(area, CornerRadius::same(2), Color32::from_rgba_unmultiplied(222, 74, 74, 70));
-            painter.rect_stroke(area, CornerRadius::same(2), Stroke::new(1.0, theme::RECORD), StrokeKind::Inside);
+            let corner = CornerRadius::same(CLIP_RADIUS.min(area.width() / 2.0) as u8);
+            painter.rect_filled(area, corner, t.red.gamma_multiply(0.24));
+            painter.rect_stroke(area, corner, Stroke::new(1.5, t.red), StrokeKind::Inside);
         }
     }
 
@@ -1407,7 +1424,7 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
             Align2::CENTER_CENTER,
             format!("Drop audio files here, {import}, or arm a track and {record} to record."),
             FontId::proportional(14.0),
-            theme::TEXT_DIM,
+            theme::c().dim,
         );
     }
 }
@@ -1418,13 +1435,12 @@ fn paint_takes(app: &App, painter: &egui::Painter, rect: Rect, row: usize, track
     let view = &app.view;
     let project = &app.session.project;
     let height = view.take_height();
-    let dim = theme::mix(theme::MUTED, base, 0.35);
+    let dim = muted(theme::mix(theme::c().spare, base, 0.4));
     for lane in 0..view.open_lanes(row).min(track.takes.len()) {
         let top = view.lane_top(row, lane);
         if top > rect.bottom() || top + height < rect.top() {
             continue;
         }
-        painter.hline(rect.x_range(), top + height, Stroke::new(1.0, theme::shade(theme::BORDER, 0.8)));
         let heard: Vec<Rect> = track
             .heard_parts(lane)
             .into_iter()
@@ -1453,14 +1469,14 @@ fn paint_takes(app: &App, painter: &egui::Painter, rect: Rect, row: usize, track
             }
         }
         for lit in &heard {
-            let bar = Rect::from_min_max(lit.min, Pos2::new(lit.right(), lit.top() + 2.0));
-            painter.rect_filled(bar, CornerRadius::ZERO, theme::shade(base, 1.5));
+            let corner = CornerRadius::same(CLIP_RADIUS.min(lit.width() / 2.0) as u8);
+            painter.rect_stroke(*lit, corner, Stroke::new(1.5, base), StrokeKind::Inside);
         }
         if let Some(Drag::Comp { track: id, lane: swiped, anchor, to, .. }) = &app.drag {
             if *id == track.id && *swiped == lane {
                 let (a, b) = (anchor.min(*to), anchor.max(*to));
                 let area = Rect::from_min_max(Pos2::new(view.x(a), top + 1.0), Pos2::new(view.x(b), top + height - 1.0));
-                painter.rect_stroke(area, CornerRadius::same(2), Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+                painter.rect_stroke(area, CornerRadius::same(CLIP_RADIUS as u8), Stroke::new(2.0, theme::c().playhead), StrokeKind::Inside);
             }
         }
     }
@@ -1494,14 +1510,18 @@ fn paint_clip(
     // Stretched, and its copy is still being made.
     waiting: bool,
 ) {
-    let radius = CornerRadius::same(3);
-    let body = theme::shade(base, 0.38 + 0.14 * lit);
-    painter.rect_filled(bounds, radius, body);
-    let header = Rect::from_min_size(bounds.min, Vec2::new(bounds.width(), CLIP_HEADER));
-    painter.rect_filled(header, radius, theme::shade(base, 0.72));
-
-    let wave = Rect::from_min_max(Pos2::new(bounds.left(), header.bottom() + 1.0), bounds.max - Vec2::new(0.0, 1.0));
-    let visible = bounds.intersect(painter.clip_rect());
+    let t = theme::c();
+    let radius = CLIP_RADIUS.min(bounds.width() / 2.0).min(bounds.height() / 2.0);
+    let body = |rest: f32, chosen: f32| theme::mix(t.island, base, rest + (chosen - rest) * lit);
+    controls::gradient_round(painter, bounds, radius, body(0.24, 0.36), body(0.16, 0.27));
+    // Low lanes, such as takes, have less room for the name.
+    let header = if bounds.height() < 60.0 { CLIP_HEADER - 5.0 } else { CLIP_HEADER };
+    let side = if bounds.width() > 24.0 { 5.0 } else { 1.0 };
+    let wave = Rect::from_min_max(
+        Pos2::new(bounds.left() + side, bounds.top() + header),
+        Pos2::new(bounds.right() - side, bounds.bottom() - 6.0),
+    );
+    let visible = wave.intersect(painter.clip_rect());
     match media {
         _ if clip.is_midi() => paint_notes(painter, view, wave, visible, base, clip),
         Some(media) => {
@@ -1509,32 +1529,50 @@ fn paint_clip(
             let channels = media.audio.channel_count();
             let lane = wave.height() / channels as f32;
             let gain = db_to_gain(clip.gain_db);
-            let color = theme::shade(base, 1.45);
-            // One mesh of thin rectangles: a shape per pixel column costs far
-            // more to lay out on every frame.
+            let colors = theme::WaveColors::new(base);
             let mut mesh = egui::Mesh::default();
+            // One mesh of thin columns: a shape per pixel column costs far
+            // more to lay out on every frame. Each column runs from a dark
+            // core on the centre line to a tip whose colour says how bright
+            // that moment sounds: low notes stay deep, high ones glow.
             let columns = (visible.width().max(0.0) as usize + 1) * channels;
-            mesh.reserve_triangles(columns * 2);
-            mesh.reserve_vertices(columns * 4);
+            mesh.reserve_triangles(columns * 4);
+            mesh.reserve_vertices(columns * 6);
+            // Eased from column to column so the colour flows, not flickers.
+            let mut glow = vec![None::<f32>; channels];
             let mut x = visible.left().floor();
             while x < visible.right() {
                 let from = (view.time(x) - clip.start).max(0.0);
                 let to = (view.time(x + 1.0) - clip.start).min(clip.length);
                 if to > from {
                     let level = gain * fade_level(clip, (from + to) / 2.0);
-                    for channel in 0..channels {
-                        let (low, high) = media.peaks.range(
-                            &media.audio,
-                            channel,
-                            (clip.offset + from * clip.speed) * rate,
-                            (clip.offset + to * clip.speed) * rate,
-                        );
+                    let (start, end) = ((clip.offset + from * clip.speed) * rate, (clip.offset + to * clip.speed) * rate);
+                    for (channel, eased) in glow.iter_mut().enumerate() {
+                        let (low, high) = media.peaks.range(&media.audio, channel, start, end);
+                        let bright = media.peaks.brightness(channel, start, end);
+                        let bright = match *eased {
+                            Some(was) => was + (bright - was) * 0.35,
+                            None => bright,
+                        };
+                        *eased = Some(bright);
                         let middle = wave.top() + lane * (channel as f32 + 0.5);
                         let half = lane * 0.47;
-                        let y_high = middle - (high * level).clamp(-1.0, 1.0) * half;
-                        let y_low = middle - (low * level).clamp(-1.0, 1.0) * half;
-                        let column = Rect::from_min_max(Pos2::new(x, y_high), Pos2::new(x + 1.0, y_low.max(y_high + 1.0)));
-                        mesh.add_colored_rect(column, color);
+                        let (top, foot) = ((high * level).clamp(-1.0, 1.0), (low * level).clamp(-1.0, 1.0));
+                        let y_high = middle - top * half;
+                        let y_low = (middle - foot * half).max(y_high + 1.0);
+                        // Louder tips glow a little more too.
+                        let loud = top.max(-foot);
+                        let tip = colors.at(0.3 + 0.55 * bright + 0.1 * loud);
+                        let core = theme::mix(colors.deep, tip, 0.55);
+                        let start = mesh.vertices.len() as u32;
+                        for (y, color) in [(y_high, tip), (middle.clamp(y_high, y_low), core), (y_low, tip)] {
+                            mesh.colored_vertex(Pos2::new(x, y), color);
+                            mesh.colored_vertex(Pos2::new(x + 1.0, y), color);
+                        }
+                        for row in [start, start + 2] {
+                            mesh.add_triangle(row, row + 1, row + 3);
+                            mesh.add_triangle(row, row + 3, row + 2);
+                        }
                     }
                 }
                 x += 1.0;
@@ -1547,7 +1585,7 @@ fn paint_clip(
                 Align2::CENTER_CENTER,
                 note,
                 FontId::proportional(11.0),
-                theme::TEXT_DIM,
+                theme::c().dim,
             );
         }
     }
@@ -1555,7 +1593,8 @@ fn paint_clip(
     // Fade lines and their handles.
     let in_x = bounds.left() + (clip.fade_in * view.zoom) as f32;
     let out_x = bounds.right() - (clip.fade_out * view.zoom) as f32;
-    let stroke = Stroke::new(1.2, theme::TEXT);
+    let ink = theme::ink(base);
+    let stroke = Stroke::new(1.5, theme::faded(ink, 0.8));
     if clip.fade_in > 0.0 {
         painter.line_segment([Pos2::new(bounds.left(), wave.bottom()), Pos2::new(in_x, wave.top())], stroke);
     }
@@ -1563,9 +1602,8 @@ fn paint_clip(
         painter.line_segment([Pos2::new(out_x, wave.top()), Pos2::new(bounds.right(), wave.bottom())], stroke);
     }
     if selected && bounds.width() >= 18.0 && !clip.is_midi() {
-        for x in [in_x.max(bounds.left() + 4.0), out_x.min(bounds.right() - 4.0)] {
-            let handle = Rect::from_center_size(Pos2::new(x, bounds.top() + 4.0), Vec2::splat(7.0));
-            painter.rect_filled(handle, CornerRadius::same(1), theme::TEXT);
+        for x in [in_x.max(bounds.left() + 6.0), out_x.min(bounds.right() - 6.0)] {
+            painter.circle(Pos2::new(x, bounds.top() + 6.0), 4.0, t.point, Stroke::new(1.0, theme::mix(base, t.text, 0.3)));
         }
     }
 
@@ -1583,17 +1621,23 @@ fn paint_clip(
         label = format!("{label}  (stretching...)");
     }
     // The name stays readable when the clip starts off-screen.
-    let text_x = visible.left().max(bounds.left()) + 9.0;
-    painter.with_clip_rect(header.intersect(painter.clip_rect())).text(
-        Pos2::new(text_x, header.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(10.5),
-        Color32::WHITE,
-    );
+    let text_x = painter.clip_rect().left().max(bounds.left()) + 12.0;
+    let title = Rect::from_min_max(Pos2::new(text_x, bounds.top()), Pos2::new(bounds.right() - 8.0, bounds.top() + header));
+    if title.is_positive() {
+        painter.with_clip_rect(title.intersect(painter.clip_rect())).text(
+            Pos2::new(text_x, bounds.top() + header * 0.5 + 2.0),
+            Align2::LEFT_CENTER,
+            label,
+            theme::medium(11.5),
+            ink,
+        );
+    }
 
-    let edge = Stroke::new(1.0 + 0.5 * lit, theme::mix(theme::shade(base, 0.9), Color32::WHITE, lit));
-    painter.rect_stroke(bounds, radius, edge, StrokeKind::Inside);
+    if lit > 0.0 {
+        let edge = if t.dark { theme::mix(base, Color32::WHITE, 0.5) } else { theme::mix(base, Color32::from_rgb(20, 14, 40), 0.12) };
+        let width = if t.dark { 1.5 } else { 2.0 };
+        painter.rect_stroke(bounds, CornerRadius::same(radius as u8), Stroke::new(width, theme::faded(edge, lit)), StrokeKind::Inside);
+    }
 }
 
 /// A MIDI item's notes as small bars, spread over the pitches it uses.
@@ -1608,10 +1652,10 @@ fn paint_notes(painter: &egui::Painter, view: &View, area: Rect, visible: Rect, 
     // At least an octave tall, so a few notes do not fill the item.
     let (low, high) = (low.min(high.saturating_sub(12)), high.max(low.saturating_add(12)).min(127));
     let rows = f32::from(high - low + 1);
-    let row = ((area.height() - 4.0) / rows).clamp(1.0, 6.0);
+    let row = ((area.height() - 2.0) / rows).clamp(1.0, 6.0);
     let used = row * rows;
     let top = area.top() + (area.height() - used) / 2.0;
-    let color = theme::shade(base, 1.6);
+    let color = theme::WaveColors::new(base).vivid;
     for (note, on, off) in heard {
         let y = top + f32::from(high - note.pitch) * row;
         let rect = Rect::from_min_max(
@@ -1619,7 +1663,7 @@ fn paint_notes(painter: &egui::Painter, view: &View, area: Rect, visible: Rect, 
             Pos2::new(view.x(off).max(view.x(on) + 2.0), y + (row - 1.0).max(1.0)),
         );
         if rect.intersects(visible) {
-            painter.rect_filled(rect, CornerRadius::ZERO, color);
+            painter.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), color);
         }
     }
 }
@@ -1637,19 +1681,24 @@ pub(super) fn pitch_text(pitch: f64) -> String {
     format!("{}{text} st", if pitch < 0.0 { "-" } else { "+" })
 }
 
-/// The edit cursor, and the playhead while playing.
+/// The edit cursor, and the playhead while playing. The one that leads has a
+/// round head on the ruler's rail.
 fn paint_cursors(app: &App, ui: &Ui, rect: Rect) {
+    let t = theme::c();
     let painter = ui.painter_at(rect);
-    let line = |time: f64, color: Color32| {
+    let line = |time: f64, color: Color32, leads: bool| {
         let x = app.view.x(time);
-        if rect.x_range().contains(x) {
-            painter.vline(x, rect.y_range(), Stroke::new(1.0, color));
+        if rect.x_range().expand(6.0).contains(x) {
+            let top = rect.top() + 40.5;
+            painter.vline(x, top..=rect.bottom(), Stroke::new(if leads { 2.0 } else { 1.0 }, color));
+            if leads {
+                painter.circle_filled(Pos2::new(x, top), 6.0, color);
+            }
         }
     };
-    line(app.session.cursor, theme::CURSOR);
+    line(app.session.cursor, if app.playing { t.violet } else { t.playhead }, !app.playing);
     if app.playing {
-        let color = if app.recording_from.is_some() { theme::RECORD } else { theme::PLAYHEAD };
-        line(app.position(), color);
+        line(app.position(), if app.recording_from.is_some() { t.red } else { t.playhead }, true);
     }
 }
 

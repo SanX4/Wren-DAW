@@ -1,10 +1,12 @@
 //! The editor window.
 
+mod appearance;
 mod arrange;
 mod audio;
 mod automation;
 mod autosave;
 mod calibrate;
+mod controls;
 mod devices;
 mod dialogs;
 mod files;
@@ -12,6 +14,7 @@ mod fx;
 #[cfg(test)]
 mod gesture_tests;
 mod mixer;
+mod new_project;
 mod goal;
 mod hearing;
 pub(super) mod levels;
@@ -37,6 +40,7 @@ use crate::update;
 use audio::{Audio, Pulse, Restarts};
 use shortcuts::{Action, Keymap};
 use eframe::egui::{self, Key, Modifiers};
+use ld_core::home::ProjectFolder;
 use ld_core::time::Grid;
 use ld_core::{ClipId, FxId, FxSlot, TrackId, persist};
 use ld_engine::{LiveOptions, StretchKey};
@@ -251,7 +255,7 @@ impl App {
     /// Everything except choosing the audio device, so tests can run the editor
     /// without a window or hardware.
     fn with_audio(ctx: &egui::Context, settings: Settings, audio: Audio) -> Self {
-        theme::apply(ctx);
+        theme::apply(ctx, settings.appearance);
         let context = ctx.clone();
         let keys = Keymap::new(&settings.shortcuts);
         App {
@@ -454,7 +458,7 @@ impl App {
 
     /// The project folder that new audio is copied into: none while that is
     /// switched off, or while the project has no folder yet.
-    fn copy_folder(&self) -> Option<PathBuf> {
+    fn copy_folder(&self) -> Option<ProjectFolder> {
         if self.settings.link_imports {
             return None;
         }
@@ -463,7 +467,7 @@ impl App {
             Some(dialogs::Dialog::Collecting(job)) => Some(job.save_to()),
             _ => None,
         };
-        saving.or(self.session.path.as_deref())?.parent().map(Path::to_path_buf)
+        saving.or(self.session.path.as_deref()).map(ProjectFolder::of)
     }
 
     fn receive_loaded(&mut self) {
@@ -493,8 +497,8 @@ impl App {
                 ));
             } else if request.copy_to.is_none() && !matches!(request.purpose, Purpose::Project) {
                 // The project was saved while this was loading.
-                if let Some(folder) = self.copy_folder().filter(|f| !ld_core::files::is_collected(&request.path, f)) {
-                    self.loader.request(Request { copy_to: Some(folder), ..request });
+                if let Some(home) = self.copy_folder().filter(|home| !home.holds(&request.path)) {
+                    self.loader.request(Request { copy_to: Some(home), ..request });
                     continue;
                 }
             }
@@ -629,8 +633,8 @@ impl App {
     }
 
     fn recordings_dir(&self) -> PathBuf {
-        match self.session.path.as_deref().and_then(Path::parent) {
-            Some(folder) => folder.join("audio"),
+        match self.session.path.as_deref() {
+            Some(file) => ProjectFolder::of(file).recordings(),
             None => documents_dir().join("Recordings"),
         }
     }
@@ -1353,6 +1357,8 @@ impl App {
 
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        theme::sync(&ctx);
+        ui.painter().rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, theme::c().desk);
         let elapsed = ctx.input(|i| i.stable_dt).min(0.25);
 
         if let Some(failure) = self.audio.io.as_ref().and_then(|io| io.failure()) {

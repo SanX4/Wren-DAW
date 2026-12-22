@@ -1,8 +1,9 @@
 //! The effect chain window. Controls are generated from each effect's
 //! parameter list, so new effects need no UI code.
 
+use super::controls::{self, Btn, Icon, Tone};
 use super::{App, automation, theme};
-use eframe::egui::{self, RichText, Ui, Vec2};
+use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use ld_core::{AutoTarget, FxId, FxSlot, Project, TrackId};
 use ld_dsp::{ParamSpec, Scale};
 use ld_vst::{PluginHost, PluginStatus};
@@ -21,20 +22,24 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         },
     };
     let mut open = true;
-    egui::Window::new(title)
+    controls::window(&title)
         .id(egui::Id::unique("fx-window"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
         .default_pos([300.0, 120.0])
         .show(ctx, |ui| {
+            controls::title(ui, &title, 212.0 + 24.0 + 440.0, &mut open);
             ui.horizontal_top(|ui| {
-                ui.allocate_ui(Vec2::new(210.0, 300.0), |ui| {
-                    ui.vertical(|ui| chain_list(app, ui, target));
+                ui.spacing_mut().item_spacing.x = 24.0;
+                ui.allocate_ui(Vec2::new(212.0, 300.0), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        chain_list(app, ui, target);
+                    });
                 });
-                ui.separator();
-                ui.allocate_ui(Vec2::new(380.0, 300.0), |ui| {
-                    ui.vertical(|ui| parameters(app, ui, target));
+                ui.allocate_ui(Vec2::new(440.0, 300.0), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                        parameters(app, ui, target);
+                    });
                 });
             });
         });
@@ -46,6 +51,26 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
 enum Action {
     Remove(FxId),
     Move(FxId, usize),
+}
+
+/// One effect in the chain: its switch and its name on a rounded row.
+/// Returns whether the switch and the row were clicked.
+fn slot_row(ui: &mut Ui, id: FxId, name: &str, on: bool, chosen: bool) -> (bool, bool) {
+    let t = theme::c();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
+    let lit = theme::fade(ui.ctx(), response.id.with("on"), chosen);
+    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+    let fill = theme::mix(theme::mix(t.window, t.line_hover, hover), t.line_on, lit);
+    ui.painter().rect_filled(rect, CornerRadius::same(13), fill);
+    let inner = rect.shrink2(Vec2::new(10.0, 0.0));
+    let mut row = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)).id_salt(("fx-slot", id)));
+    let switched = controls::switch(&mut row, on, &format!("{name} on")).on_hover_text("Enable or bypass").clicked();
+    let place = Rect::from_min_max(Pos2::new(inner.left() + 50.0, inner.top()), inner.max);
+    let ink = if on { t.text } else { t.dim };
+    let mut words = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)).id_salt(("fx-name", id)));
+    words.add(egui::Label::new(RichText::new(name).font(theme::medium(13.0)).color(ink)).truncate().selectable(false));
+    theme::focus(ui, &response, rect, 13, name);
+    (switched, response.clicked())
 }
 
 fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
@@ -61,31 +86,38 @@ fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     }
     let mut action = None;
     if chain.is_empty() {
-        ui.label(egui::RichText::new("No effects yet.").color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new("No effects yet.").color(theme::c().dim));
     }
-    for (index, (id, name, bypass)) in chain.iter().enumerate() {
+    for (id, name, bypass) in &chain {
+        let (switched, chosen) = slot_row(ui, *id, name, !bypass, app.fx_selected == Some(*id));
+        if switched {
+            app.session.begin("Bypass effect");
+            if let Some(slot) = app.session.project.fx_chain_mut(target).and_then(|c| c.iter_mut().find(|f| f.id == *id)) {
+                slot.bypass = !bypass;
+            }
+        }
+        if chosen {
+            app.fx_selected = Some(*id);
+        }
+    }
+    // What can be done with the chosen one.
+    if let Some(index) = chain.iter().position(|f| app.fx_selected == Some(f.0)) {
+        let id = chain[index].0;
         ui.horizontal(|ui| {
-            let mut enabled = !bypass;
-            if ui.checkbox(&mut enabled, "").on_hover_text("Enable or bypass").changed() {
-                app.session.begin("Bypass effect");
-                if let Some(slot) = app.session.project.fx_chain_mut(target).and_then(|c| c.iter_mut().find(|f| f.id == *id)) {
-                    slot.bypass = !enabled;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if chain.len() > 1 {
+                let hint = "Earlier in the chain";
+                if ui.add_enabled_ui(index > 0, |ui| controls::round(ui, Icon::Up, 28.0, Tone::Quiet { on: false }, hint)).inner.clicked() {
+                    action = Some(Action::Move(id, index - 1));
+                }
+                let hint = "Later in the chain";
+                let last = index + 1 == chain.len();
+                if ui.add_enabled_ui(!last, |ui| controls::round(ui, Icon::Down, 28.0, Tone::Quiet { on: false }, hint)).inner.clicked() {
+                    action = Some(Action::Move(id, index + 1));
                 }
             }
-            if ui.selectable_label(app.fx_selected == Some(*id), name).clicked() {
-                app.fx_selected = Some(*id);
-            }
-            if app.fx_selected == Some(*id) {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if index > 0 && ui.small_button("Up").on_hover_text("Earlier in the chain").clicked() {
-                    action = Some(Action::Move(*id, index - 1));
-                }
-                if index + 1 < chain.len() && ui.small_button("Down").on_hover_text("Later in the chain").clicked() {
-                    action = Some(Action::Move(*id, index + 1));
-                }
-                if ui.small_button("Remove").clicked() {
-                    action = Some(Action::Remove(*id));
-                }
+            if ui.add(Btn::quiet("Remove").height(28.0)).clicked() {
+                action = Some(Action::Remove(id));
             }
         });
     }
@@ -103,7 +135,8 @@ fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         None => {}
     }
     ui.add_space(6.0);
-    ui.menu_button("+ Add effect", |ui| {
+    let add = ui.add(Btn::soft("Add effect").icon(Icon::Plus));
+    controls::menu_under(&add, |ui| {
         // Instruments are chosen from the track's menu.
         for spec in ld_dsp::EFFECTS.iter().filter(|s| !s.instrument) {
             if ui.button(spec.name).clicked() {
@@ -144,7 +177,7 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     ui.set_min_width(240.0);
     let scanning = app.plugins.scan_progress().map(|(done, total, _)| (done, total));
     if let Some((done, total)) = scanning {
-        ui.label(RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::ACCENT));
+        ui.label(RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::c().violet_text));
     }
     let found: Vec<(String, String, String)> = app
         .plugins
@@ -154,7 +187,7 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         .map(|p| (p.kind.clone(), p.name.clone(), p.vendor.clone()))
         .collect();
     if found.is_empty() && scanning.is_none() {
-        ui.label(RichText::new("No VST3 or CLAP effects found.").color(theme::TEXT_DIM));
+        ui.label(RichText::new("No VST3 or CLAP effects found.").color(theme::c().dim));
     }
     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
         let mut maker = None;
@@ -162,7 +195,7 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
             if maker != Some(vendor) {
                 maker = Some(vendor);
                 let shown = if vendor.is_empty() { "Unknown maker" } else { vendor };
-                ui.label(RichText::new(shown).size(11.0).color(theme::TEXT_DIM));
+                ui.label(RichText::new(shown).size(11.0).color(theme::c().dim));
             }
             // A plugin installed in both formats says which is which.
             let twin = found.iter().any(|(k, n, v)| k != kind && n == name && v == vendor);
@@ -187,7 +220,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
     ui.heading(plugin_name(&app.plugins, &slot));
     if let Some(entry) = app.plugins.catalog().find(&slot.kind) {
         let maker = format!("{}  {}  {}", entry.vendor, entry.version, ld_vst::format_name(&slot.kind));
-        ui.label(RichText::new(maker.trim()).color(theme::TEXT_DIM));
+        ui.label(RichText::new(maker.trim()).color(theme::c().dim));
     }
     ui.add_space(8.0);
     let (mut open, mut close, mut restart) = (false, false, false);
@@ -196,9 +229,9 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
             if has_window {
                 ui.horizontal(|ui| {
                     let label = if window_open { "Show plugin window" } else { "Open plugin window" };
-                    open = ui.button(label).clicked();
+                    open = ui.add(Btn::main(label)).clicked();
                     if window_open {
-                        close = ui.button("Close it").clicked();
+                        close = ui.add(Btn::quiet("Close it")).clicked();
                     }
                 });
             } else {
@@ -209,7 +242,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
                 ui.label(format!("It delays audio by {ms:.1} ms. The other tracks are held back to match."));
             }
             if let Some(warning) = warning {
-                ui.label(RichText::new(warning).color(theme::SOLO));
+                ui.label(RichText::new(warning).color(theme::c().warn));
             }
         }
         PluginStatus::Waiting if app.audio.controller.is_none() => {
@@ -219,20 +252,21 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
             ui.label("Loading...");
         }
         PluginStatus::Failed(reason) => {
-            ui.label(RichText::new(format!("Could not be loaded. {reason}")).color(theme::SOLO));
+            ui.label(RichText::new(format!("Could not be loaded. {reason}")).color(theme::c().warn));
             ui.label("Audio passes through it, and its settings stay in the project.");
         }
         PluginStatus::Stopped(reason) => {
-            ui.label(RichText::new(format!("{reason} Its sound is off.")).color(theme::SOLO));
+            ui.label(RichText::new(format!("{reason} Its sound is off.")).color(theme::c().warn));
             ui.label("Restart loads it again with the settings it had when they were last saved.");
-            restart = ui.button("Restart").clicked();
+            restart = ui.add(Btn::main("Restart")).clicked();
         }
     }
     if app.plugins.can_run_outside() {
         let was_inside = app.plugins.runs_inside(&slot.kind);
         let mut inside = was_inside;
-        ui.checkbox(&mut inside, "Run inside Wren").on_hover_text(
-            "Plugins run in their own process, so a crash cannot close Wren.              Tick this for one that misbehaves there. It applies to every copy of this plugin.",
+        controls::check(ui, &mut inside, "Run inside Wren").on_hover_text(
+            "Plugins run in their own process, so a crash cannot close Wren. \
+             Switch this on for one that misbehaves there. It applies to every copy of this plugin.",
         );
         if inside != was_inside {
             app.set_plugin_inside(&slot.kind, inside);
@@ -241,18 +275,18 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
     ui.add_space(8.0);
     match app.plugins.has_sidechain_input(id) {
         Some(false) if slot.sidechain.is_none() => {
-            ui.label(RichText::new("It has no sidechain input.").color(theme::TEXT_DIM));
+            ui.label(RichText::new("It has no sidechain input.").color(theme::c().dim));
         }
         _ => {
             let owner = app.session.project.fx_owner(id).flatten();
             sidechain(app, ui, owner, id);
             if app.plugins.has_sidechain_input(id) == Some(false) {
-                ui.label(RichText::new("It has no sidechain input, so the key is not heard.").color(theme::SOLO));
+                ui.label(RichText::new("It has no sidechain input, so the key is not heard.").color(theme::c().warn));
             }
         }
     }
     ui.add_space(8.0);
-    ui.label(RichText::new("Its settings are saved with the project, and Undo can take changes to them back.").color(theme::TEXT_DIM));
+    ui.label(RichText::new("Its settings are saved with the project, and Undo can take changes to them back.").color(theme::c().dim));
     if open {
         // Opened later in this frame, while this window is still the active one.
         app.window_wanted = Some(id);
@@ -302,7 +336,7 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         .fx_chain_mut(target)
         .and_then(|c| c.iter_mut().find(|f| Some(f.id) == app.fx_selected))
     else {
-        ui.label(egui::RichText::new("Add an effect to edit it here.").color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new("Add an effect to edit it here.").color(theme::c().dim));
         return;
     };
     let Some(spec) = ld_dsp::find(&slot.kind) else {
@@ -315,10 +349,10 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     ui.heading(spec.name);
     ui.add_space(4.0);
     let values = spec.resolve_params(&slot.params);
-    egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([10.0, 5.0]).show(ui, |ui| {
+    egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
         for (param, current) in spec.params.iter().zip(values) {
             let (automated, shown) = lanes.iter().find(|l| l.0 == param.id).map_or((None, false), |l| (l.1, l.2));
-            ui.label(param.name);
+            controls::name(ui, param.name);
             // An automated setting follows its lane instead of the slider,
             // which shows where the lane is at the playhead.
             let edited = ui.add_enabled_ui(automated.is_none(), |ui| control(ui, param, automated.unwrap_or(current)));
@@ -328,7 +362,7 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
             }
             if param.continuous() {
                 let hint = if shown { "Hide the automation lane" } else { "Show the automation lane, to change this setting over time" };
-                if theme::toggle(ui, automated.is_some() || shown, "A", theme::ACCENT, hint) {
+                if controls::chip(ui, automated.is_some() || shown, "A", hint) {
                     toggle = Some(AutoTarget::Param { fx: slot.id, param: param.id.to_string() });
                 }
             }
@@ -336,7 +370,7 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         }
     });
     ui.add_space(8.0);
-    if ui.button("Reset to defaults").clicked() {
+    if ui.add(Btn::soft("Reset to defaults")).clicked() {
         slot.params = spec.default_params();
     }
     if spec.keyed {
@@ -364,8 +398,8 @@ fn sidechain(app: &mut App, ui: &mut Ui, owner: Option<TrackId>, id: FxId) {
     let shown = current.and_then(|t| project.track(t)).map_or_else(|| "None".to_string(), |t| t.name.clone());
     let mut chosen = None;
     ui.horizontal(|ui| {
-        ui.label("Sidechain");
-        egui::ComboBox::from_id_salt(("sidechain", id)).selected_text(shown).width(180.0).show_ui(ui, |ui| {
+        controls::name(ui, "Sidechain");
+        controls::combo(("sidechain", id)).selected_text(shown).width(180.0).show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "None").clicked() {
                 chosen = Some(None);
             }
@@ -378,7 +412,7 @@ fn sidechain(app: &mut App, ui: &mut Ui, owner: Option<TrackId>, id: FxId) {
     });
     ui.label(
         RichText::new("The track that drives it, taken after that track's effects and before its fader, so it works while muted.")
-            .color(theme::TEXT_DIM),
+            .color(theme::c().dim),
     );
     if let Some(source) = chosen.filter(|&c| c != current) {
         // A plugin's sidechain is switched by a new instance; undo should
@@ -395,13 +429,14 @@ fn control(ui: &mut Ui, param: &ParamSpec, current: f32) -> Option<f32> {
     match param.scale {
         Scale::Toggle => {
             let mut on = current >= 0.5;
-            if ui.checkbox(&mut on, "").changed() {
+            if controls::switch(ui, on, param.name).clicked() {
+                on = !on;
                 value = if on { 1.0 } else { 0.0 };
             }
         }
         Scale::Choice(options) => {
             let selected = (current.round() as usize).min(options.len() - 1);
-            egui::ComboBox::from_id_salt(param.id)
+            controls::combo(param.id)
                 .selected_text(options[selected])
                 .width(180.0)
                 .show_ui(ui, |ui| {
@@ -413,15 +448,16 @@ fn control(ui: &mut Ui, param: &ParamSpec, current: f32) -> Option<f32> {
                 });
         }
         Scale::Linear | Scale::Logarithmic => {
-            ui.spacing_mut().slider_width = 220.0;
             let decimals = if param.max - param.min >= 100.0 { 0 } else { 2 };
             let suffix = if param.unit.is_empty() { String::new() } else { format!(" {}", param.unit) };
-            ui.add(
-                egui::Slider::new(&mut value, param.min..=param.max)
-                    .logarithmic(param.scale == Scale::Logarithmic)
-                    .fixed_decimals(decimals)
-                    .suffix(suffix),
-            );
+            ui.horizontal(|ui| {
+                let log = param.scale == Scale::Logarithmic;
+                controls::slider(ui, &mut value, param.min..=param.max, log, 170.0, theme::c().violet, param.name);
+                ui.add_space(4.0);
+                let speed = (param.max - param.min) / 400.0;
+                let figure = egui::DragValue::new(&mut value).range(param.min..=param.max).speed(speed);
+                ui.add_sized([84.0, 28.0], figure.fixed_decimals(decimals).suffix(suffix));
+            });
         }
     }
     (value != current).then(|| param.clamp(value))

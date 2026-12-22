@@ -1,265 +1,162 @@
-"""Builds the Wren logo kit: SVG masters, PNGs and ICO files.
+"""Draws the Wren logo kit: SVG masters, PNGs, icons, installer pictures.
 
-All geometry lives here once. SVG gets exact arcs; PNGs are drawn from the same
-numbers with sampled arcs at 8x and scaled down.
+Usage: python make_kit.py <output folder> <msedge.exe>
+Needs only Python, Node 22+ and Microsoft Edge (it turns the SVGs into PNGs).
+The output folder gets the same folders as the repository, so it can be copied over it.
 """
-import math
-import pathlib
-import sys
+import json, pathlib, struct, subprocess, sys
 
-from PIL import Image, ImageDraw
+HERE = pathlib.Path(__file__).resolve().parent
+OUT, EDGE = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2]
+SVG = OUT / 'brand/svg'
+NIGHT, PAPER, VIOLET, DEEP = '#14132A', '#F4F2FF', '#9B8CFF', '#5B47D6'
 
-OUT = pathlib.Path(sys.argv[1])
+# ------------------------------------------------------------- the mark
+# Drawn on 256 x 256. The body is a guitar pick, point down; the wing and raised tail are one leaf.
+TOP = 'M34 61C33 46 42 38 56 40C84 44 106 60 117 82'
+SIDE = 'C70 200 36 130 34 61z'
+HEAD = 'C143 68 160 62 181 64C200 66 212 76 216.5 90Q218 95.5 223 98.5L234 104.5Q241 108.5 234 112.5L223 118Q219 120.5 218.5 125C211 170 175 212 141 230'
+EYE = 'M173.5 100a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0-19 0z'
+FULL = dict(
+    whole=TOP + 'Q122 92 129 84' + HEAD + 'Q130 236 119 229' + SIDE,
+    leaf=TOP + 'Q119.5 87 122.5 87.5C152 137 154 188 124 231.5Q121.5 230.6 119 229' + SIDE,
+    body='M122.5 87.5Q125.5 88 129 84' + HEAD + 'Q132.5 234.6 124 231.5L121 228L90 140z', eye=EYE)
+# The small cut, for 48 px and under: no eye, fuller tail and beak.
+STOP = 'M24 60C23 41 35 30 52 32C84 36 107 53 119 77'
+SSIDE = 'C64 202 26 130 24 60z'
+SHEAD = 'C146 62 162 56 182 58C203 60 216 71 220.5 86Q222 91 227 94L241 102Q251 108 241 114L228 121Q223 124 222.5 129C214 174 177 218 143 235'
+SMALL = dict(
+    whole=STOP + 'Q124 87 131 79' + SHEAD + 'Q130 242 117 234' + SSIDE,
+    leaf=STOP + 'Q121.5 82 124.5 82.5C156 136 158 192 124 237.2Q120.5 236.2 117 234' + SSIDE,
+    body='M124.5 82.5Q127.5 83 131 79' + SHEAD + 'Q133.5 240.1 124 237.2L120 233L88 140z', eye='')
 
-# Colours
-INK = "#14132A"      # Night: dark backgrounds and the icon tile
-VIOLET = "#9B8CFF"   # Nightsong violet: use on dark
-DEEP = "#5B47D6"     # deep violet: use on light
-PAPER = "#F4F2FF"    # light backgrounds
-WHITE = "#FFFFFF"
-BLACK = "#000000"
+def grad(i, x1, y1, x2, y2, a, b):
+    return (f'<linearGradient id="{i}" gradientUnits="userSpaceOnUse" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}">'
+            f'<stop stop-color="{a}"/><stop offset="1" stop-color="{b}"/></linearGradient>')
+DARK = grad('l', 40, 40, 140, 230, '#DCD6FF', '#9B8CFF') + grad('d', 200, 60, 130, 230, '#A698FF', '#6A56E0')
+LIGHT = grad('l', 40, 40, 140, 230, '#A193FF', '#7461EA') + grad('d', 200, 60, 130, 230, '#5F4BDB', '#3D2BA8')
+TILE = grad('n', 128, 0, 128, 256, '#38325A', '#1F1B30')
 
-# ---------------------------------------------------------------- primitives
-# Each shape: ("fill"|"hole", svg_path, polygon_points)
+def mark(color=None, small=False):
+    c = SMALL if small else FULL
+    if color:
+        return f'<path fill="{color}" fill-rule="evenodd" d="{c["whole"] + c["eye"]}"/>'
+    return f'<path fill="url(#d)" fill-rule="evenodd" d="{c["body"] + c["eye"]}"/><path fill="url(#l)" d="{c["leaf"]}"/>'
 
-def arc_pts(cx, cy, r, a0, a1, n=None):
-    """Points from angle a0 to a1 (degrees, y down), inclusive."""
-    n = n or max(8, int(abs(a1 - a0) / 2))
-    return [(cx + r * math.cos(math.radians(a0 + (a1 - a0) * i / n)),
-             cy + r * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+# ------------------------------------------------------------- the name
+# "Wren" in Inter Display Medium (SIL Open Font License), turned into shapes.
+def glyphs(text, font):
+    b = font.read_bytes()
+    u16 = lambda o: struct.unpack_from('>H', b, o)[0]
+    i16 = lambda o: struct.unpack_from('>h', b, o)[0]
+    u32 = lambda o: struct.unpack_from('>I', b, o)[0]
+    t = {b[12 + 16 * i:16 + 16 * i].decode(): u32(20 + 16 * i) for i in range(u16(4))}
+    upm, long_loca = u16(t['head'] + 18), i16(t['head'] + 50)
+    sub = next(t['cmap'] + u32(t['cmap'] + 8 + 8 * i) for i in range(u16(t['cmap'] + 2)) if u16(t['cmap'] + u32(t['cmap'] + 8 + 8 * i)) == 4)
+    def gid(ch):
+        n = u16(sub + 6)
+        for k in range(0, n, 2):
+            if ch <= u16(sub + 14 + k):
+                s, d, r = u16(sub + 16 + n + k), i16(sub + 16 + 2 * n + k), u16(sub + 16 + 3 * n + k)
+                return (ch + d) & 0xFFFF if not r else (u16(sub + 16 + 3 * n + k + r + 2 * (ch - s)) + d) & 0xFFFF
+    out = []
+    for ch in text:
+        g = gid(ord(ch))
+        o = t['glyf'] + (u32(t['loca'] + 4 * g) if long_loca else 2 * u16(t['loca'] + 2 * g))
+        nc = i16(o); assert nc > 0, ch
+        ends = [u16(o + 10 + 2 * i) for i in range(nc)]
+        p = o + 10 + 2 * nc; p += 2 + u16(p); flags = []
+        while len(flags) <= ends[-1]:
+            f = b[p]; p += 1; flags.append(f)
+            if f & 8: flags += [f] * b[p]; p += 1
+        def axis(p, short, same):
+            v, r = 0, []
+            for f in flags:
+                if f & short: v += b[p] if f & same else -b[p]; p += 1
+                elif not f & same: v += i16(p); p += 2
+                r.append(v)
+            return r, p
+        xs, p = axis(p, 2, 16); ys, p = axis(p, 4, 32)
+        cont, s = [], 0
+        for e in ends: cont.append([(xs[i], ys[i], flags[i] & 1) for i in range(s, e + 1)]); s = e + 1
+        nh = u16(t['hhea'] + 34)
+        out.append((cont, u16(t['hmtx'] + 4 * min(g, nh - 1)) / upm, upm))
+    return out
 
+GAPS = [-.030, -.022, -.020]    # W-r, r-e, e-n: tightened by eye, in ems
+def name(x, base, em, color):
+    """The name with its left edge at x. Returns (svg, right edge)."""
+    parts, pen, left = [], x, None
+    for (cont, adv, upm), gap in zip(glyphs('Wren', HERE / 'InterDisplay-Medium.ttf'), GAPS + [0]):
+        k = em / upm; d = ''
+        lo = min(q[0] for c in cont for q in c) * k; hi = max(q[0] for c in cont for q in c) * k
+        if left is None: pen -= lo; left = lo
+        P = lambda q: f'{pen + q[0] * k:.2f} {base - q[1] * k:.2f}'
+        for c in cont:
+            mid = lambda a, z: ((a[0] + z[0]) / 2, (a[1] + z[1]) / 2, 1)
+            pts = []
+            for i, q in enumerate(c):
+                if not q[2] and not c[i - 1][2]: pts.append(mid(c[i - 1], q))
+                pts.append(q)
+            i = next(i for i, q in enumerate(pts) if q[2]); pts = pts[i:] + pts[:i + 1]
+            d += 'M' + P(pts[0]); j = 1
+            while j < len(pts):
+                if pts[j][2]: d += 'L' + P(pts[j]); j += 1
+                else: d += 'Q' + P(pts[j]) + ' ' + P(pts[j + 1]); j += 2
+            d += 'z'
+        parts.append(d); right = pen + hi; pen += (adv + gap) * em
+    return f'<path fill="{color}" d="{"".join(parts)}"/>', right
 
-def f(v):
-    s = f"{v:.2f}".rstrip("0").rstrip(".")
-    return "0" if s == "-0" else s
+# ------------------------------------------------------------- files
+jobs = []
+def save(path, w, h, body, defs=''):
+    path = OUT / path; path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:g} {h:g}">{f"<defs>{defs}</defs>" if defs else ""}{body}</svg>\n', newline='\n')
+    return path
+def png(src, out, w, h, bg=None):
+    o = OUT / out; o.parent.mkdir(parents=True, exist_ok=True)
+    jobs.append(dict(src=pathlib.Path(src).as_uri(), out=str(o), w=w, h=h, bg=bg))
 
+STYLES = {  # mark colour, name colour, gradients
+    'on-dark': (None, '#FFFFFF', DARK), 'on-light': (None, NIGHT, LIGHT),
+    'white': ('#FFFFFF',) * 2 + ('',), 'black': ('#000000',) * 2 + ('',),
+    'violet': (VIOLET,) * 2 + ('',), 'deep-violet': (DEEP,) * 2 + ('',)}
+CAP = .727
+for s, (m, n, g) in STYLES.items():
+    f = save(f'brand/svg/wren-symbol-{s}.svg', 256, 256, mark(m), g); png(f, f'brand/png/wren-symbol-{s}-512.png', 512, 512)
+    save(f'brand/svg/wren-symbol-small-{s}.svg', 256, 256, mark(m, True), g)
+    em = 200; t, r = name(0, em * CAP + 8, em, n)
+    save(f'brand/svg/wren-wordmark-{s}.svg', round(r), round(em * CAP + 16), t)
+    t, r = name(286, 137 + em * CAP / 2, em, n)
+    w = round(r + 34); f = save(f'brand/svg/wren-horizontal-{s}.svg', w, 256, mark(m) + t, g); png(f, f'brand/png/wren-horizontal-{s}-{w * 2}.png', w * 2, 512)
+    em = 132; _, r = name(0, 0, em, n); W = round(r + 56); t, _ = name(28, 256 + em * CAP + 24, em, n); H = round(256 + em * CAP + 58)
+    f = save(f'brand/svg/wren-stacked-{s}.svg', W, H, f'<g transform="translate({W / 2 - 134:.1f} 0)">{mark(m)}</g>' + t, g); png(f, f'brand/png/wren-stacked-{s}-{W * 2}.png', W * 2, H * 2)
 
-def circle(cx, cy, r, kind="fill"):
-    d = f"M{f(cx - r)} {f(cy)}a{f(r)} {f(r)} 0 1 0 {f(2 * r)} 0a{f(r)} {f(r)} 0 1 0 {f(-2 * r)} 0z"
-    return (kind, d, arc_pts(cx, cy, r, 0, 360, 180))
+def icon(small):
+    z = .84 if small else .77
+    return f'<rect width="256" height="256" rx="58" fill="url(#n)"/><g transform="translate({128 - 131 * z:.2f} {128 - 135 * z:.2f}) scale({z})">{mark(None, small)}</g>'
+big = save('brand/svg/wren-app-icon.svg', 256, 256, icon(False), TILE + DARK)
+little = save('brand/svg/wren-app-icon-small.svg', 256, 256, icon(True), TILE + DARK)
+save('brand/web/favicon.svg', 256, 256, icon(True), TILE + DARK)
+for s in (16, 24, 32, 48, 64, 128, 256, 512, 1024): png(little if s <= 48 else big, f'brand/png/wren-app-icon-{s}.png', s, s)
+for s, n in ((180, 'apple-touch-icon'), (192, 'icon-192'), (512, 'icon-512')): png(big, f'brand/web/{n}.png', s, s)
+png(little, 'crates/ld-app/assets/wren-window-icon.png', 64, 64)
+for s in (58, 77, 97, 124, 159): png(big, f'installer/images/wizard-small-{s}.png', s, s)
+(OUT / 'brand/web/site.webmanifest').write_text(json.dumps(dict(name='Wren', short_name='Wren', icons=[dict(src=f'icon-{s}.png', sizes=f'{s}x{s}', type='image/png') for s in (192, 512)], theme_color=NIGHT, background_color=NIGHT), indent=2) + '\n', newline='\n')
+(OUT / 'brand/web/head-snippet.html').write_text('<link rel="icon" href="/favicon.ico" sizes="any">\n<link rel="icon" href="/favicon.svg" type="image/svg+xml">\n<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n<link rel="manifest" href="/site.webmanifest">\n<meta name="theme-color" content="#14132A">\n', newline='\n')
+for s in ((202, 386), (269, 515), (336, 643), (430, 824), (534, 1022)): png(HERE / 'installer-side.html', f'installer/images/wizard-{s[0]}.png', *s, NIGHT)
+png(HERE / 'social-preview.html', 'brand/github/social-preview.png', 1280, 640, NIGHT)
+png(HERE / 'kit-board.html', 'brand/preview/kit-board.png', 1400, 1340, '#FFFFFF')
 
+(HERE / 'jobs.json').write_text(json.dumps(jobs))
+subprocess.run(['node', str(HERE / 'render.mjs'), str(HERE / 'jobs.json'), EDGE], check=True, timeout=100)
+(HERE / 'jobs.json').unlink()
 
-def poly(points):
-    d = "M" + "L".join(f"{f(x)} {f(y)}" for x, y in points) + "z"
-    return ("fill", d, list(points))
-
-
-def capsule(p1, p2, r):
-    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-    ln = math.hypot(dx, dy)
-    nx, ny = -dy / ln, dx / ln  # normal on the right of p1->p2
-    a = (p1[0] + nx * r, p1[1] + ny * r)
-    b = (p2[0] + nx * r, p2[1] + ny * r)
-    c = (p2[0] - nx * r, p2[1] - ny * r)
-    e = (p1[0] - nx * r, p1[1] - ny * r)
-    ang = math.degrees(math.atan2(ny, nx))
-    d = (f"M{f(a[0])} {f(a[1])}L{f(b[0])} {f(b[1])}A{f(r)} {f(r)} 0 0 0 {f(c[0])} {f(c[1])}"
-         f"L{f(e[0])} {f(e[1])}A{f(r)} {f(r)} 0 0 0 {f(a[0])} {f(a[1])}z")
-    pts = [a] + arc_pts(*p2, r, ang, ang - 180) + arc_pts(*p1, r, ang + 180, ang)
-    return ("fill", d, pts)
-
-
-def ring_arc(cx, cy, ro, ri, a0, a1):
-    """A thick arc from a0 to a1 (degrees, y down; a1 > a0 means clockwise on screen)."""
-    sweep = 1 if a1 > a0 else 0
-    large = 1 if abs(a1 - a0) > 180 else 0
-    p = lambda r, a: (cx + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a)))
-    o0, o1, i1, i0 = p(ro, a0), p(ro, a1), p(ri, a1), p(ri, a0)
-    d = (f"M{f(o0[0])} {f(o0[1])}A{f(ro)} {f(ro)} 0 {large} {sweep} {f(o1[0])} {f(o1[1])}"
-         f"L{f(i1[0])} {f(i1[1])}A{f(ri)} {f(ri)} 0 {large} {1 - sweep} {f(i0[0])} {f(i0[1])}z")
-    pts = arc_pts(cx, cy, ro, a0, a1) + arc_pts(cx, cy, ri, a1, a0)
-    return ("fill", d, pts)
-
-
-def ring_cut(cx, cy, ro, ri, ao0, ao1, ai0, ai1):
-    """Thick arc whose two ends may sit at different outer and inner angles.
-    Outer edge runs ao0 -> ao1, inner edge runs back ai1 -> ai0."""
-    p = lambda r, a: (cx + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a)))
-    o0, o1, i1, i0 = p(ro, ao0), p(ro, ao1), p(ri, ai1), p(ri, ai0)
-    so, lo = int(ao1 > ao0), int(abs(ao1 - ao0) > 180)
-    si, li = int(ai0 > ai1), int(abs(ai0 - ai1) > 180)
-    d = (f"M{f(o0[0])} {f(o0[1])}A{f(ro)} {f(ro)} 0 {lo} {so} {f(o1[0])} {f(o1[1])}"
-         f"L{f(i1[0])} {f(i1[1])}A{f(ri)} {f(ri)} 0 {li} {si} {f(i0[0])} {f(i0[1])}z")
-    return ("fill", d, arc_pts(cx, cy, ro, ao0, ao1) + arc_pts(cx, cy, ri, ai1, ai0))
-
-
-def rect(x0, y0, x1, y1):
-    return poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
-
-
-# ---------------------------------------------------------------- the mark
-# 256 box. Body: circle. Tail: capsule leaning back 15 degrees from upright.
-# Beak: triangle whose base sits inside the body. Eye: a hole.
-
-def symbol(small=False):
-    cx, cy, r = 128, 158, 62
-    tr = 18 if small else 16                     # half the tail width
-    p1 = (170, 150)                              # tail base, inside the body
-    ln = 108 if small else 112
-    p2 = (p1[0] + ln * math.sin(math.radians(15)), p1[1] - ln * math.cos(math.radians(15)))
-    beak = [(80, 121), (38, 138), (73, 157)] if small else [(78, 122), (42, 138), (73, 155)]
-    shapes = [circle(cx, cy, r), poly(beak), capsule(p1, p2, tr)]
-    if not small:
-        shapes.append(circle(104, 134, 10, "hole"))
-    return shapes
-
-# ---------------------------------------------------------------- the name
-# Lowercase "wren", baseline y=0, x-height 100, verticals 22, e bar 18.
-
-def wordmark():
-    t = 22
-    s = []
-    # w: four slanted strokes
-    s += [poly([(0, -100), (24, -100), (50, 0), (26, 0)]),
-          poly([(26, 0), (50, 0), (72, -72), (48, -72)]),
-          poly([(48, -72), (72, -72), (94, 0), (70, 0)]),
-          poly([(70, 0), (94, 0), (120, -100), (96, -100)])]
-    # r: stem + quarter arch
-    x = 134
-    s += [rect(x, -100, x + t, 0), ring_arc(x + 50, -50, 50, 28, 180, 270), rect(x + 48, -100, x + 56, -78)]  # overlaps the arch: no seam
-    # e: ring open at lower right, plus bar
-    x = 194
-    # The ring's upper end is cut flat along the bar's bottom edge (y = -41),
-    # so the bar ends hidden inside the ring on both sides.
-    ao = math.degrees(math.asin(9 / 50))
-    ai = math.degrees(math.asin(9 / 28))
-    s += [ring_cut(x + 50, -50, 50, 28, ao, -325, ai, -325), rect(x + 20, -59, x + 90, -41)]
-    # n: stem + half arch + right stem
-    x = 308
-    s += [rect(x, -100, x + t, 0), ring_arc(x + 50, -50, 50, 28, 180, 360), rect(x + 78, -52, x + 100, 0)]  # overlaps the arch: no seam
-    return s  # width 408
-
-
-WORD_W = 408
-
-# ---------------------------------------------------------------- output
-
-def svg(shapes, w, h, color, bg=None, extra=""):
-    body = []
-    if bg:
-        body.append(bg)
-    fills = [d for k, d, _ in shapes if k == "fill"]
-    holes = [d for k, d, _ in shapes if k == "hole"]
-    if holes:
-        # Holes only cut the body circle (the first shape).
-        body.append(f'<path fill="{color}" fill-rule="evenodd" d="{fills[0]}{"".join(holes)}"/>')
-        fills = fills[1:]
-    for d in fills:
-        body.append(f'<path fill="{color}" d="{d}"/>')
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(w)} {f(h)}">'
-            + extra + "".join(body) + "</svg>\n")
-
-
-def group_svg(parts, w, h, color, bg=""):
-    """parts: list of (shapes, dx, dy, scale)."""
-    inner = []
-    for shapes, dx, dy, s in parts:
-        g = svg(shapes, 1, 1, color)
-        g = g[g.index(">") + 1:g.rindex("</svg>")]
-        inner.append(f'<g transform="translate({f(dx)} {f(dy)}) scale({f(s)})">{g}</g>')
-    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {f(w)} {f(h)}">{bg}{"".join(inner)}</svg>\n'
-
-
-def png(parts, w, h, size_w, color, bg=None, radius=0, path=None):
-    ss = 8
-    scale = size_w / w
-    W, H = round(w * scale * ss), round(h * scale * ss)
-    mask = Image.new("L", (W, H), 0)
-    dr = ImageDraw.Draw(mask)
-    for shapes, dx, dy, s in parts:
-        for kind in ("fill", "hole"):
-            for k, _, pts in shapes:
-                if k == kind:
-                    dr.polygon([((x * s + dx) * scale * ss, (y * s + dy) * scale * ss) for x, y in pts],
-                               fill=255 if kind == "fill" else 0)
-    size = (round(w * scale), round(h * scale))
-    mask = mask.resize(size, Image.LANCZOS)
-    rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
-    img = Image.new("RGBA", size, rgb + (0,))
-    if bg:
-        tile = Image.new("L", (W, H), 0)
-        ImageDraw.Draw(tile).rounded_rectangle((0, 0, W - 1, H - 1), radius=radius * scale * ss, fill=255)
-        tile = tile.resize(size, Image.LANCZOS)
-        bgc = tuple(int(bg[i:i + 2], 16) for i in (1, 3, 5))
-        base = Image.new("RGBA", size, bgc + (0,))
-        base.putalpha(tile)
-        fg = Image.new("RGBA", size, rgb + (255,))
-        base.paste(fg, (0, 0), mask)
-        img = base
-    else:
-        img.putalpha(mask)
-    if path:
-        img.save(path)
-    return img
-
-
-def main():
-    svgdir, pngdir, webdir = OUT / "svg", OUT / "png", OUT / "web"
-    for d in (svgdir, pngdir, webdir):
-        d.mkdir(parents=True, exist_ok=True)
-
-    big, small, word = symbol(), symbol(small=True), wordmark()
-
-    # Symbol
-    for name, color in (("black", BLACK), ("white", WHITE), ("violet", VIOLET), ("deep-violet", DEEP)):
-        (svgdir / f"wren-symbol-{name}.svg").write_text(group_svg([(big, 0, 0, 1)], 256, 256, color))
-    (svgdir / "wren-symbol-small-black.svg").write_text(group_svg([(small, 0, 0, 1)], 256, 256, BLACK))
-
-    # Wordmark alone: padded box 0..408 x 0..140 (x-height 100, baseline at 120)
-    for name, color in (("black", BLACK), ("white", WHITE), ("deep-violet", DEEP)):
-        (svgdir / f"wren-wordmark-{name}.svg").write_text(group_svg([(word, 0, 120, 1)], 408, 140, color))
-
-    # Horizontal lockup: symbol 256 tall; word baseline on the bottom of the body (y 220),
-    # gap between beak... and word = one tail width (32).
-    hz = [(big, 0, 0, 1), (word, 256, 220, 1)]
-    HZ_W = 256 + WORD_W + 16
-    # Stacked: symbol on top, word centred under it.
-    # Stacked: word at 0.8 size (x-height 80), one gap of 36 under the body.
-    ST_W = WORD_W * 0.8
-    st = [(big, (ST_W - 256) / 2, 0, 1), (word, 0, 336, 0.8)]
-    ST_H = 352
-    for name, color in (("black", BLACK), ("white", WHITE), ("deep-violet", DEEP), ("violet", VIOLET)):
-        (svgdir / f"wren-horizontal-{name}.svg").write_text(group_svg(hz, HZ_W, 256, color))
-        (svgdir / f"wren-stacked-{name}.svg").write_text(group_svg(st, ST_W, ST_H, color))
-
-    # App icon: night tile with a violet mark. Corner radius 56 of 256.
-    tile = f'<rect width="256" height="256" rx="56" fill="{INK}"/>'
-    icon_parts = [(big, 24, 22, 0.8125)]       # mark scaled into the tile, optically centred
-    icon_small = [(small, 16, 14, 0.875)]
-    (svgdir / "wren-app-icon.svg").write_text(group_svg(icon_parts, 256, 256, VIOLET, tile))
-    (svgdir / "wren-app-icon-small.svg").write_text(group_svg(icon_small, 256, 256, VIOLET, tile))
-
-    # PNGs
-    for sz in (16, 24, 32, 48, 64, 128, 256, 512, 1024):
-        parts = icon_small if sz <= 32 else icon_parts
-        png(parts, 256, 256, sz, VIOLET, INK, 56, pngdir / f"wren-app-icon-{sz}.png")
-    for name, color in (("black", BLACK), ("white", WHITE), ("violet", VIOLET), ("deep-violet", DEEP)):
-        png([(big, 0, 0, 1)], 256, 256, 512, color, path=pngdir / f"wren-symbol-{name}-512.png")
-        png(hz, HZ_W, 256, 1360, color, path=pngdir / f"wren-horizontal-{name}-1360.png")
-        png(st, ST_W, ST_H, 653, color, path=pngdir / f"wren-stacked-{name}-653.png")
-
-    # Windows .ico (app) and favicon
-    ico_imgs = [png(icon_small if s <= 32 else icon_parts, 256, 256, s, VIOLET, INK, 56) for s in (16, 24, 32, 48, 64, 128, 256)]
-    ico_imgs[-1].save(OUT / "ico" / "wren.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)], append_images=ico_imgs[:-1])
-    fav = [png(icon_small, 256, 256, s, VIOLET, INK, 56) for s in (16, 32, 48)]
-    fav[-1].save(webdir / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)], append_images=fav[:-1])
-    (webdir / "favicon.svg").write_text(group_svg(icon_small, 256, 256, VIOLET, tile))
-    png(icon_parts, 256, 256, 180, VIOLET, INK, 0, webdir / "apple-touch-icon.png")
-    png(icon_parts, 256, 256, 192, VIOLET, INK, 56, webdir / "icon-192.png")
-    png(icon_parts, 256, 256, 512, VIOLET, INK, 56, webdir / "icon-512.png")
-    (webdir / "site.webmanifest").write_text(
-        '{\n  "name": "Wren",\n  "short_name": "Wren",\n  "icons": [\n'
-        '    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},\n'
-        '    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"}\n  ],\n'
-        f'  "theme_color": "{INK}",\n  "background_color": "{INK}"\n}}\n')
-    (webdir / "head-snippet.html").write_text(
-        '<link rel="icon" href="/favicon.ico" sizes="any">\n'
-        '<link rel="icon" href="/favicon.svg" type="image/svg+xml">\n'
-        '<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n'
-        '<link rel="manifest" href="/site.webmanifest">\n'
-        f'<meta name="theme-color" content="{INK}">\n')
-    print("done")
-
-
-if __name__ == "__main__":
-    main()
+def ico(out, sizes):
+    data = [(OUT / f'brand/png/wren-app-icon-{s}.png').read_bytes() for s in sizes]
+    head, off = struct.pack('<HHH', 0, 1, len(sizes)), 6 + 16 * len(sizes)
+    for s, d in zip(sizes, data): head += struct.pack('<BBBBHHII', s % 256, s % 256, 0, 0, 1, 32, len(d), off); off += len(d)
+    o = OUT / out; o.parent.mkdir(parents=True, exist_ok=True); o.write_bytes(head + b''.join(data))
+for o in ('brand/ico/wren.ico', 'crates/ld-app/assets/wren.ico'): ico(o, (16, 24, 32, 48, 64, 128, 256))
+ico('brand/web/favicon.ico', (16, 32, 48))
+print(len(jobs), 'pictures')

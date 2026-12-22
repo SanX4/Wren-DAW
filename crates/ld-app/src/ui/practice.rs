@@ -2,11 +2,12 @@
 //! with a Speed Trainer that raises the tempo step by step, and a guitar track
 //! to play through.
 
+use super::controls::{self, Btn, Icon, Tone};
 use super::goal::{Beat, Goal};
+use super::toolbar::{GAP, MARGIN};
 use super::{Action, App, hearing, metronome, song, theme, tracks};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense,
-    Stroke, StrokeKind, Ui, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 use ld_core::TrackId;
 use ld_engine::practice::{ClickSound, MAX_BPM, MIN_BPM, StepUnit, Subdivision};
@@ -23,7 +24,8 @@ pub(super) enum Screen {
 const SWITCH_SECONDS: f64 = 0.24;
 /// Taps further apart than this start a new count.
 const TAP_RESET_SECONDS: f64 = 2.0;
-const CARD_WIDTH: f32 = 440.0;
+/// The metronome's island at the left.
+const LEFT_WIDTH: f32 = 400.0;
 
 #[derive(Default)]
 pub(super) struct Practice {
@@ -195,50 +197,15 @@ pub(super) fn shortcut(app: &mut App, action: Action, ctx: &egui::Context) {
     }
 }
 
-/// The Arrange | Practice tabs, at the right of the menu bar. The underline
-/// glides to the chosen tab.
+/// Arrange or Practice, in the middle of the top bar.
 pub(super) fn tabs(app: &mut App, ui: &mut Ui) {
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let mut rects = [Rect::NOTHING; 2];
-        // Right to left: Practice first.
-        let hint = |words| app.keys.hint(words, Action::SwitchScreen);
-        let (practice_hint, arrange_hint) = (hint("Metronome and Speed Trainer"), hint("Tracks and items"));
-        for (i, (screen, label, hint)) in
-            [(Screen::Practice, "Practice", practice_hint), (Screen::Arrange, "Arrange", arrange_hint)]
-                .into_iter()
-                .enumerate()
-        {
-            let chosen = app.screen == screen;
-            let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), theme::TEXT);
-            let (rect, response) = ui.allocate_exact_size(galley.size() + Vec2::new(20.0, 8.0), Sense::click());
-            let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
-            let on = theme::fade(ui.ctx(), response.id.with("on"), chosen);
-            if hover > 0.0 {
-                ui.painter().rect_filled(rect, CornerRadius::same(5), theme::mix(theme::PANEL, theme::CONTROL, hover));
-            }
-            let color = theme::mix(theme::TEXT_DIM, theme::TEXT, on.max(hover * 0.6));
-            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
-            if response.on_hover_text(hint).clicked() {
-                app.switch_screen(screen, ui.ctx(), true);
-            }
-            rects[1 - i] = rect;
-        }
-        let seconds = if app.practice.switch_animated { 0.22 } else { 0.0 };
-        let at = theme::glide(ui.ctx(), Id::unique("screen-tab"), (app.screen == Screen::Practice) as u8 as f32, seconds);
-        let lerp = |a: f32, b: f32| a + (b - a) * at;
-        let (a, b) = (rects[0], rects[1]);
-        let line = Rect::from_min_max(
-            Pos2::new(lerp(a.left(), b.left()) + 8.0, a.bottom() - 2.0),
-            Pos2::new(lerp(a.right(), b.right()) - 8.0, a.bottom()),
-        );
-        ui.painter().rect_filled(line, CornerRadius::same(1), theme::ACCENT);
-        ui.separator();
-    });
+    let mut screen = app.screen;
+    let seconds = if app.practice.switch_animated { 0.3 } else { 0.0 };
+    let options = [(Screen::Arrange, "Arrange"), (Screen::Practice, "Practice")];
+    if controls::segmented_sized(ui, "screen", &mut screen, &options, 30.0, 13.0, seconds) {
+        app.switch_screen(screen, ui.ctx(), true);
+    }
 }
-
-/// The Practice screen's colours: black, white and violet, on pure black.
-const P: &theme::Palette = &theme::PRACTICE;
 
 /// The whole Practice screen.
 pub(super) fn show(app: &mut App, ui: &mut Ui) {
@@ -257,26 +224,21 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     let shake = app.practice.goal.shake(now);
 
     let arrive = arrival(app, ui.ctx());
-    let frame = egui::Frame::NONE.fill(P.background);
-    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-        theme::use_palette(ui, P);
-        paint_backdrop(ui, &state, now, app);
+    let margin = egui::Margin { left: MARGIN as i8, right: 0, top: 0, bottom: MARGIN as i8 };
+    egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(margin)).show(ui, |ui| {
         ui.set_opacity(arrive);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(26.0 + (1.0 - arrive) * 18.0 + shake.y);
-            let width = (CARD_WIDTH * 2.0 + 16.0).min(ui.available_width() - 32.0);
-            let margin = ((ui.available_width() - width) / 2.0).max(16.0);
-            ui.horizontal(|ui| {
-                ui.add_space(margin + shake.x);
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    hero(app, ui, &state, now);
-                    ui.add_space(22.0);
-                    sheet(app, ui, width, &state);
-                    // Keeps the height the same while the screen shakes.
-                    ui.add_space(24.0 - shake.y);
-                });
-            });
+        let area = ui.available_rect_before_wrap().translate(shake + Vec2::new(0.0, (1.0 - arrive) * 18.0));
+        // The left island gives way before the settings beside it do.
+        let left = (area.width() - 700.0).clamp(330.0, LEFT_WIDTH);
+        let island = Rect::from_min_size(area.min, Vec2::new(left, area.height()));
+        ui.painter().rect_filled(island, CornerRadius::same(controls::ISLAND), island_fill(app, &state, now));
+        metronome_island(app, ui, island, &state, now);
+
+        let right = Rect::from_min_max(Pos2::new(island.right() + GAP, area.top()), area.max);
+        let mut side = ui.new_child(UiBuilder::new().max_rect(right).layout(Layout::top_down(egui::Align::Min)).id_salt("practice-cards"));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut side, |ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            cards(app, ui, right.width() - MARGIN, &state);
         });
     });
     let beat = (state.running && state.beats > 0).then(|| Beat {
@@ -287,23 +249,19 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     app.practice.goal.show(ui.ctx(), now, beat);
 }
 
-/// A flat background that lifts by a shade on each beat, more on the first.
-fn paint_backdrop(ui: &Ui, state: &PracticeState, now: f64, app: &App) {
+/// The metronome's island lifts by a shade on each beat, more on the first.
+fn island_fill(app: &App, state: &PracticeState, now: f64) -> Color32 {
+    let t = theme::c();
     let lightning = app.practice.goal.lightning(now);
     if lightning > 0.01 {
-        let rect = ui.max_rect();
-        ui.painter_at(rect).rect_filled(rect, CornerRadius::ZERO, theme::mix(P.background, Color32::WHITE, lightning));
-        return;
+        return theme::mix(t.island, theme::bright(), lightning);
     }
     if !state.running {
-        return;
+        return t.island;
     }
     let beat = flash(app.practice.flashes[state.beat_in_bar as usize % 16], now);
     let strength = if state.beat_in_bar == 0 { 0.55 } else { 0.28 };
-    if beat * strength > 0.01 {
-        let rect = ui.max_rect();
-        ui.painter_at(rect).rect_filled(rect, CornerRadius::ZERO, theme::mix(P.background, P.control, beat * strength));
-    }
+    theme::mix(t.island, t.raised, beat * strength)
 }
 
 /// 1 the moment a beat lands, fading to 0.
@@ -325,97 +283,87 @@ fn dot_flash(at: f64, now: f64) -> f32 {
     }
 }
 
-/// All settings on one surface, divided by hairlines rather than split into
-/// separate cards: what the click plays at the left, how it speeds up at the
-/// right, and the guitar along the bottom.
-fn sheet(app: &mut App, ui: &mut Ui, width: f32, state: &PracticeState) {
-    const PAD: f32 = 20.0;
+/// A round-cornered island of settings.
+fn card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) -> f32 {
     egui::Frame::NONE
-        .fill(P.panel)
-        .stroke(Stroke::new(1.0, P.border))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(egui::Margin::same(PAD as i8))
+        .fill(theme::c().island)
+        .corner_radius(CornerRadius::same(controls::ISLAND))
+        .inner_margin(egui::Margin::symmetric(20, 18))
         .show(ui, |ui| {
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                let inner = width - 2.0 * PAD - 2.0;
-                ui.set_width(inner);
-                song::idea_row(app, ui);
-                divider(ui, PAD);
-                song::show(app, ui);
-                divider(ui, PAD);
-                let side_by_side = inner >= 820.0;
-                let gap = 2.0 * PAD + 1.0;
-                let column = if side_by_side { (inner - gap) / 2.0 } else { inner };
-                let metronome = |app: &mut App, ui: &mut Ui| {
-                    section_title(ui, "Metronome", "What the click plays");
-                    metronome_card(app, ui);
-                };
-                let trainer = |app: &mut App, ui: &mut Ui| {
-                    ui.horizontal(|ui| {
-                        section_title(ui, "Speed Trainer", "Raises the tempo as you play");
-                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            let t = &mut app.settings.practice.trainer;
-                            if switch(ui, t.enabled, "Raise the tempo step by step") {
-                                t.enabled = !t.enabled;
-                            }
-                        });
-                    });
-                    ui.add_space(12.0);
-                    trainer_card(app, ui, state);
-                };
-                if side_by_side {
-                    let top = ui.cursor().min;
-                    let heights = ui
-                        .horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let a = column_ui(app, ui, column, metronome);
-                            ui.add_space(gap);
-                            let b = column_ui(app, ui, column, trainer);
-                            a.max(b)
-                        })
-                        .inner;
-                    let x = top.x + column + gap / 2.0;
-                    ui.painter().vline(x, top.y..=top.y + heights, Stroke::new(1.0, P.border));
-                } else {
-                    metronome(app, ui);
-                    divider(ui, PAD);
-                    trainer(app, ui);
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            ui.set_width(width - 40.0);
+            ui.vertical(add);
+        })
+        .response
+        .rect
+        .height()
+}
+
+/// Everything beside the metronome: the song, what the click plays, how it
+/// speeds up, and the guitar.
+fn cards(app: &mut App, ui: &mut Ui, width: f32, state: &PracticeState) {
+    card(ui, width, |ui| song::show(app, ui));
+
+    let metronome = |app: &mut App, ui: &mut Ui| {
+        section_title(ui, "Metronome", "What the click plays");
+        ui.add_space(8.0);
+        metronome_card(app, ui);
+    };
+    let trainer = |app: &mut App, ui: &mut Ui| {
+        ui.horizontal(|ui| {
+            section_title(ui, "Speed Trainer", "Raises the tempo as you play");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let t = &mut app.settings.practice.trainer;
+                if controls::switch(ui, t.enabled, "Speed Trainer").on_hover_text("Raise the tempo step by step").clicked() {
+                    t.enabled = !t.enabled;
                 }
-                divider(ui, PAD);
-                section_title(ui, "Guitar", "Play through a track's effects");
-                guitar_card(app, ui);
             });
         });
-}
+        ui.add_space(8.0);
+        trainer_card(app, ui, state);
+    };
+    if width >= 860.0 {
+        // Side by side and equally tall: the height is that of the taller one
+        // in the frame before.
+        let memory = Id::unique("practice-card-height");
+        let height = ui.data(|d| d.get_temp::<f32>(memory)).unwrap_or(0.0);
+        let first = ((width - GAP) * 0.55).max(490.0);
+        let mut tallest = 0.0_f32;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for (i, width) in [first, width - GAP - first].into_iter().enumerate() {
+                card(ui, width, |ui| {
+                    let content = ui
+                        .scope(|ui| if i == 0 { metronome(app, ui) } else { trainer(app, ui) })
+                        .response
+                        .rect
+                        .height();
+                    tallest = tallest.max(content);
+                    if content < height {
+                        ui.add_space(height - content - 6.0);
+                    }
+                });
+            }
+        });
+        if (tallest - height).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(memory, tallest));
+            ui.ctx().request_repaint();
+        }
+    } else {
+        card(ui, width, |ui| metronome(app, ui));
+        card(ui, width, |ui| trainer(app, ui));
+    }
 
-/// A fixed-width column; returns its height.
-fn column_ui(app: &mut App, ui: &mut Ui, width: f32, add: impl FnOnce(&mut App, &mut Ui)) -> f32 {
-    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(width);
-        // The row of columns sets no gap of its own; rows inside keep theirs.
-        ui.spacing_mut().item_spacing.x = 6.0;
-        add(app, ui);
-    })
-    .response
-    .rect
-    .height()
-}
-
-fn divider(ui: &mut Ui, pad: f32) {
-    ui.add_space(pad - 4.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, P.border));
-    ui.add_space(pad - 4.0);
+    card(ui, width, |ui| guitar_card(app, ui));
 }
 
 /// A section's name, with one plain line saying what it is for.
 pub(super) fn section_title(ui: &mut Ui, title: &str, purpose: &str) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        ui.label(RichText::new(title).size(15.0).strong().color(P.text));
-        ui.label(RichText::new(purpose).size(12.0).color(P.text_dim));
+        ui.add(egui::Label::new(RichText::new(title).font(theme::display(16.0)).color(theme::c().text)).truncate());
+        ui.label(RichText::new(purpose).size(12.0).color(theme::c().dim));
     });
-    ui.add_space(12.0);
 }
 
 /// The Italian name players use for a tempo.
@@ -431,179 +379,159 @@ fn tempo_name(bpm: f64) -> &'static str {
     }
 }
 
-/// Beat dots, the big tempo, and Start.
-fn hero(app: &mut App, ui: &mut Ui, state: &PracticeState, now: f64) {
+/// Beat dots, the metronome, the big tempo, and Start.
+fn metronome_island(app: &mut App, ui: &mut Ui, island: Rect, state: &PracticeState, now: f64) {
+    let t = theme::c();
     let p = app.settings.practice.sanitized();
-    let width = ui.available_width();
-    // Left of the − tempo + group is free: the quote card goes there.
-    let top = ui.cursor().min;
-    // Measured as if the screen stood still, so a shake never rewraps it.
-    let still = top - app.practice.goal.shake(now);
-    let left = ui.clip_rect().left() + 24.0;
-    let minus = still.x + (width - 320.0) / 2.0 - 28.0;
-    let free = minus - left;
-    app.practice.goal.slot = (free >= 380.0).then(|| {
-        let w = free.min(540.0);
-        Rect::from_min_size(Pos2::new(minus - w, still.y + 40.0), Vec2::new(w, 200.0))
-    });
-    // A metronome drawing at the right, when there is room for it.
-    if width >= 760.0 {
-        let rect = Rect::from_min_size(Pos2::new(top.x + width - 150.0, top.y + 6.0), Vec2::new(150.0, 230.0));
-        draw_metronome(app, ui, rect, state, now);
-    }
+    const DOTS: f32 = 30.0;
+    const TEMPO: f32 = 104.0;
+    const BUTTONS: f32 = 48.0;
+    const FOOT: f32 = 56.0;
+    let spare = island.height() - DOTS - TEMPO - BUTTONS - FOOT - 48.0;
+    let arm = (spare * 0.72).clamp(90.0, 270.0);
+    let gap = ((spare - arm) / 4.0).clamp(4.0, 34.0);
+    let total = DOTS + arm + TEMPO + BUTTONS + FOOT + 4.0 * gap;
+    let mut y = island.center().y - total / 2.0 + FOOT / 4.0;
+    let mut row = |height: f32| {
+        let rect = Rect::from_min_size(Pos2::new(island.left() + 20.0, y), Vec2::new(island.width() - 40.0, height));
+        y += height + gap;
+        rect
+    };
+    let mut child = ui.new_child(UiBuilder::new().max_rect(island).layout(Layout::top_down(egui::Align::Min)).id_salt("practice-metronome"));
+    let ui = &mut child;
+    ui.set_clip_rect(ui.clip_rect().intersect(island));
 
     // Beat dots: the first is larger; each lights up on its beat.
+    let dots = row(DOTS);
     let beats = p.beats_per_bar as usize;
-    let gap = if beats > 8 { 30.0 } else { 40.0 };
-    let (row, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::hover());
-    let painter = ui.painter();
-    let first_x = row.center().x - gap * (beats as f32 - 1.0) / 2.0;
+    let apart = (dots.width() / beats as f32).min(28.0);
+    let first_x = dots.center().x - apart * (beats as f32 - 1.0) / 2.0;
     for i in 0..beats {
-        let center = Pos2::new(first_x + gap * i as f32, row.center().y);
+        let center = Pos2::new(first_x + apart * i as f32, dots.center().y);
         let lit = if state.running { dot_flash(app.practice.flashes[i], now) } else { 0.0 };
         let current = state.running && state.beats > 0 && state.beat_in_bar as usize == i;
         let accent = i == 0 && p.accent;
-        let radius = if accent { 11.0 } else { 8.0 } * (1.0 + 0.22 * lit);
-        // Beat one lights pure white, the others full violet: solid fills, no halo.
-        let on = if accent { Color32::WHITE } else { P.accent };
-        let resting = if current { theme::shade(P.accent, 0.7) } else { P.control_hover };
-        painter.circle_filled(center, radius, theme::mix(resting, on, lit));
-        painter.circle_stroke(center, radius, Stroke::new(1.0, theme::mix(P.edge, on, lit.max(current as u8 as f32 * 0.5))));
+        let radius = if accent { 8.0 } else { 6.0 } * (1.0 + 0.25 * lit);
+        // Solid fills, no halo. Beat one is the brightest.
+        let on = if accent { theme::bright() } else { t.violet };
+        let resting = if current || (accent && state.running) { t.violet } else { t.track };
+        ui.painter().circle_filled(center, radius, theme::mix(resting, on, lit));
     }
+
+    let place = row(arm);
+    let size = Vec2::new(arm * 150.0 / 230.0, arm);
+    draw_metronome(app, ui, Rect::from_center_size(place.center(), size), state, now);
+    app.practice.goal.slot = None;
 
     // The tempo leads. A Speed Trainer step glides to the new number; a change
     // made by hand shows at once, since waiting for it would feel slow.
+    let tempo = row(TEMPO);
     let bpm = if state.running { state.bpm } else { p.starting_bpm() };
     let seconds = if std::mem::take(&mut app.practice.snap_bpm) { 0.0 } else { 0.3 };
     let shown = theme::glide(ui.ctx(), Id::unique("practice-bpm"), bpm as f32, seconds);
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let middle = 220.0;
-        // Centre the − tempo + group; Tap hangs off its right side.
-        let group = 44.0 + 6.0 + middle + 6.0 + 44.0;
-        ui.add_space(((width - group) / 2.0).max(0.0));
-        if round_button(ui, "−", "Slower (−)") {
-            app.nudge_bpm(-1.0);
-        }
-        ui.add_space(6.0);
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(middle, 96.0), Sense::click_and_drag());
-        let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered() || response.dragged());
-        if response.dragged() {
-            // Follows the pointer 1:1 in steps of a quarter BPM per pixel.
-            let delta = -response.drag_delta().y * 0.25 + response.drag_delta().x * 0.25;
-            app.practice.snap_bpm = true;
-            let edited = app.edited_bpm();
-            *edited = (*edited + f64::from(delta)).clamp(MIN_BPM, MAX_BPM);
-        }
-        if response.drag_stopped() {
-            let edited = app.edited_bpm();
-            *edited = edited.round();
-        }
-        let punch = app.practice.goal.punch(now);
-        let painter = ui.painter();
-        // Digits of equal width so the number does not shift as it changes,
-        // and tighter tracking, as large type wants.
-        theme::paint_tabular(
-            painter,
-            rect.center() - Vec2::new(0.0, 10.0),
-            Align2::CENTER_CENTER,
-            &format!("{}", shown.round() as i64),
-            // Punched up when the target is reached, in whole steps of 2.
-            FontId::proportional(78.0 + (punch * 13.0).round() * 2.0),
-            theme::mix(theme::mix(P.text, Color32::WHITE, hover * 0.6), P.accent, punch),
-            0.92,
-        );
-        let caption = if p.trainer.enabled {
-            format!("BPM   ·   Speed Trainer {} to {}", p.trainer.start_bpm.round(), p.trainer.target_bpm.round())
-        } else {
-            format!("BPM   ·   {}", tempo_name(f64::from(shown)))
-        };
-        painter.text(rect.center_bottom() - Vec2::new(0.0, 8.0), Align2::CENTER_BOTTOM, caption, FontId::proportional(13.0), P.text_dim);
-        response.on_hover_text("Drag up or down to change the tempo. Keys: + and −, T to tap.");
-        ui.add_space(6.0);
-        if round_button(ui, "+", "Faster (+)") {
-            app.nudge_bpm(1.0);
-        }
-        ui.add_space(14.0);
-        // Tap sets the tempo, so it sits beside it.
-        if tap_button(app, ui, now) {
-            app.practice.tapped_at = now;
-            app.tap(now);
-        }
-    });
-
-    // Target reached: a flat badge. It rises 6 px as it fades in.
+    let number = Rect::from_center_size(tempo.center(), Vec2::new((tempo.width() - 116.0).min(210.0), TEMPO));
+    let response = ui.interact(number, Id::unique("practice-tempo"), Sense::click_and_drag());
+    if response.dragged() {
+        // Follows the pointer 1:1 in steps of a quarter BPM per pixel.
+        let delta = -response.drag_delta().y * 0.25 + response.drag_delta().x * 0.25;
+        app.practice.snap_bpm = true;
+        let edited = app.edited_bpm();
+        *edited = (*edited + f64::from(delta)).clamp(MIN_BPM, MAX_BPM);
+    }
+    if response.drag_stopped() {
+        let edited = app.edited_bpm();
+        *edited = edited.round();
+    }
+    let punch = app.practice.goal.punch(now);
+    // Digits of equal width so the number does not shift as it changes, and
+    // tighter tracking, as large type wants.
+    theme::paint_tabular(
+        ui.painter(),
+        Pos2::new(tempo.center().x, tempo.top() + 42.0),
+        Align2::CENTER_CENTER,
+        &format!("{}", shown.round() as i64),
+        // Punched up when the target is reached, in whole steps of 2.
+        theme::light(88.0 + (punch * 10.0).round() * 2.0),
+        theme::mix(t.text, t.violet, punch),
+        0.94,
+    );
+    let caption = if p.trainer.enabled {
+        format!("BPM, Speed Trainer {} to {}", p.trainer.start_bpm.round(), p.trainer.target_bpm.round())
+    } else {
+        format!("BPM, {}", tempo_name(f64::from(shown)).to_lowercase())
+    };
+    // Reaching the target takes the caption's place, as a flat badge.
     let reached = theme::fade(ui.ctx(), Id::unique("target-reached"), state.running && state.at_target);
-    let (badge_row, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
+    let line = Pos2::new(tempo.center().x, tempo.bottom() - 9.0);
+    ui.painter().text(line, Align2::CENTER_CENTER, caption, theme::regular(13.0), theme::faded(t.dim, 1.0 - reached));
     if reached > 0.0 {
-        let text = format!("Target reached · holding at {} BPM", state.bpm.round());
-        let galley = ui.painter().layout_no_wrap(text, FontId::proportional(12.5), P.on_accent);
-        let size = galley.size() + Vec2::new(26.0, 10.0);
-        let rect = Rect::from_center_size(badge_row.center() + Vec2::new(0.0, (1.0 - reached) * 6.0), size);
-        let painter = ui.painter();
-        // Solid colours that blend in from the background, never see-through.
-        painter.rect_filled(rect, CornerRadius::same(13), theme::mix(P.background, P.accent, reached));
-        painter.galley(rect.center() - galley.size() / 2.0, galley, theme::mix(P.background, P.on_accent, reached));
+        let text = format!("Target reached, holding at {} BPM", state.bpm.round());
+        let galley = ui.painter().layout_no_wrap(text, theme::medium(12.5), theme::faded(t.on_violet, reached));
+        let badge = Rect::from_center_size(line + Vec2::new(0.0, (1.0 - reached) * 6.0), galley.size() + Vec2::new(26.0, 10.0));
+        ui.painter().rect_filled(badge, CornerRadius::same(13), theme::faded(t.violet, reached));
+        ui.painter().galley(badge.center() - galley.size() / 2.0, galley, t.on_violet);
+    }
+    response.on_hover_text("Drag up or down to change the tempo. Keys: + and −, T to tap.");
+    for (icon, side, hint, by) in [(Icon::Minus, -1.0, "Slower (−)", -1.0), (Icon::Plus, 1.0, "Faster (+)", 1.0)] {
+        let center = Pos2::new(tempo.center().x + side * (number.width() / 2.0 + 30.0), tempo.top() + 44.0);
+        let mut at = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(center, Vec2::splat(44.0))).id_salt(hint));
+        if controls::round(&mut at, icon, 44.0, Tone::Solid, hint).clicked() {
+            app.nudge_bpm(by);
+        }
     }
 
-    // Start stands alone: it is the one main action here.
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_space(((width - START_WIDTH) / 2.0).max(0.0));
-        let hint = app.keys.hint("Start or stop the click", Action::Click);
-        let (clicked, _start_rect) = start_button(ui, state.running, &hint);
-        if clicked {
-            app.toggle_practice();
+    // Start is the one main action here; Tap sets the tempo.
+    let buttons = row(BUTTONS);
+    let (start, tap, between) = (168.0, 82.0, 10.0);
+    let left = buttons.center().x - (start + tap + between) / 2.0;
+    let mut at = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(left, buttons.top()), Vec2::new(start, BUTTONS))));
+    let button = if state.running { Btn::soft("Stop").icon(Icon::Stop) } else { Btn::main("Start").icon(Icon::Play) };
+    let started = at.add(button.height(BUTTONS).min_width(start)).on_hover_text(app.keys.hint("Start or stop the click", Action::Click));
+    #[cfg(test)]
+    {
+        app.practice.start_rect = Some(started.rect);
+    }
+    if started.clicked() {
+        app.toggle_practice();
+    }
+    let place = Rect::from_min_size(Pos2::new(left + start + between, buttons.top()), Vec2::new(tap, BUTTONS));
+    let mut at = ui.new_child(UiBuilder::new().max_rect(place).id_salt("tap"));
+    // Answers each tap with a short flash.
+    let age = (now - app.practice.tapped_at) as f32;
+    if (0.0..0.2).contains(&age) {
+        ui.ctx().request_repaint();
+        let flash = 1.0 - theme::ease_out(age / 0.2);
+        let fill = &mut at.visuals_mut().widgets;
+        for state in [&mut fill.inactive, &mut fill.hovered] {
+            state.weak_bg_fill = theme::mix(state.weak_bg_fill, t.violet, flash * 0.8);
         }
-        #[cfg(test)]
-        {
-            app.practice.start_rect = Some(_start_rect);
-        }
-    });
-    ui.add_space(10.0);
-    let (line, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
-    let font = FontId::proportional(12.5);
+    }
+    let hint = app.keys.hint("Tap the beat to set the tempo", Action::Tap);
+    if at.add(Btn::soft("Tap").height(BUTTONS).min_width(tap)).on_hover_text(hint).clicked() {
+        app.practice.tapped_at = now;
+        app.tap(now);
+    }
+
+    let foot = row(FOOT);
+    let mut at = ui.new_child(UiBuilder::new().max_rect(foot).layout(Layout::top_down(Align::Center)).id_salt("practice-foot"));
+    let (line, _) = at.allocate_exact_size(Vec2::new(foot.width(), 18.0), Sense::hover());
     if state.running {
         let seconds = state.elapsed as u64;
-        let status = format!("Bar {}   ·   Beat {}   ·   {}:{:02}", state.bar.max(1), state.beat_in_bar + 1, seconds / 60, seconds % 60);
+        let status = format!("Bar {}, beat {}   {}:{:02}", state.bar.max(1), state.beat_in_bar + 1, seconds / 60, seconds % 60);
         // Equal-width digits keep the line still while the count runs.
-        theme::paint_tabular(ui.painter(), line.center(), Align2::CENTER_CENTER, &status, font, P.text_dim, 1.0);
+        theme::paint_tabular(at.painter(), line.center(), Align2::CENTER_CENTER, &status, theme::regular(13.0), t.dim, 1.0);
     } else {
         let how = match app.keys.text(Action::Click) {
             key if key.is_empty() => "Start runs the click".to_string(),
             key => format!("{key} starts and stops the click"),
         };
-        ui.painter().text(line.center(), Align2::CENTER_CENTER, how, font, P.text_dim);
+        at.painter().text(line.center(), Align2::CENTER_CENTER, how, theme::regular(13.0), t.dim);
     }
-    sound_notice(app, ui);
+    sound_notice(app, &mut at);
 }
 
-const START_WIDTH: f32 = 200.0;
-
-/// Tap: a pill that answers each click with a short flash.
-fn tap_button(app: &App, ui: &mut Ui, now: f64) -> bool {
-    // As tall as the tempo beside it, with the pill level with the number.
-    let (column, _) = ui.allocate_exact_size(Vec2::new(72.0, 96.0), Sense::hover());
-    let rect = Rect::from_center_size(column.center() - Vec2::new(0.0, 10.0), Vec2::new(72.0, 40.0));
-    let response = ui.interact(rect, Id::unique("practice-tap"), Sense::click());
-    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
-    let rect = theme::pressed(rect, theme::press(ui, &response));
-    let age = (now - app.practice.tapped_at) as f32;
-    let flash = if (0.0..0.2).contains(&age) {
-        ui.ctx().request_repaint();
-        1.0 - theme::ease_out(age / 0.2)
-    } else {
-        0.0
-    };
-    let painter = ui.painter();
-    let fill = theme::mix(theme::mix(P.control, P.control_hover, hover), P.accent, flash * 0.8);
-    painter.rect(rect, CornerRadius::same(20), fill, Stroke::new(1.0, theme::mix(P.edge, P.accent, hover.max(flash))), StrokeKind::Inside);
-    painter.text(rect.center(), Align2::CENTER_CENTER, "Tap", FontId::proportional(15.0), theme::mix(P.text, P.on_accent, flash));
-    response.on_hover_text(app.keys.hint("Tap the beat to set the tempo", Action::Tap)).clicked()
-}
-
-/// The Arrange status bar is hidden here, so a missing sound card or any other
-/// error is shown under Start, where the player is looking.
+/// The Arrange screen's messages are hidden here, so a missing sound card or
+/// any other error is shown under Start, where the player is looking.
 fn sound_notice(app: &mut App, ui: &mut Ui) {
     let problem = if app.audio.controller.is_none() {
         let why = app.audio.error.clone().unwrap_or_else(|| "no audio device is open".to_string());
@@ -612,13 +540,10 @@ fn sound_notice(app: &mut App, ui: &mut Ui) {
         app.status.as_ref().filter(|(_, _, error)| *error).map(|(message, ..)| message.clone())
     };
     let Some(problem) = problem else { return };
-    ui.add_space(8.0);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(problem).size(12.5).color(theme::RECORD));
-        if app.audio.controller.is_none() && ui.button("Audio settings").clicked() {
-            app.open_audio_settings();
-        }
-    });
+    ui.label(RichText::new(problem).size(12.5).color(theme::c().red_text));
+    if app.audio.controller.is_none() && ui.add(Btn::soft("Audio settings...").height(28.0)).clicked() {
+        app.open_audio_settings();
+    }
 }
 
 /// The metronome, its arm swinging with the click: it reaches one end exactly
@@ -648,113 +573,31 @@ fn draw_metronome(app: &App, ui: &Ui, rect: Rect, state: &PracticeState, now: f6
         power,
         weight: 1.0 - ((bpm - MIN_BPM) / (MAX_BPM - MIN_BPM)) as f32,
     };
-    metronome::draw(ui.painter(), rect, pose);
-}
-
-fn round_button(ui: &mut Ui, label: &str, hint: &str) -> bool {
-    // As tall as the tempo beside it, with the circle level with the number.
-    let (column, _) = ui.allocate_exact_size(Vec2::new(44.0, 96.0), Sense::hover());
-    let center = column.center() - Vec2::new(0.0, 10.0);
-    let response = ui.interact(Rect::from_center_size(center, Vec2::splat(44.0)), Id::unique(("round", label)), Sense::click());
-    let ctx = ui.ctx();
-    let hover = theme::fade(ctx, response.id.with("hover"), response.hovered());
-    let press = theme::press(ui, &response);
-    let painter = ui.painter();
-    let radius = 20.0 * (1.0 - 0.03 * press);
-    painter.circle_filled(center, radius, theme::mix(P.control, P.control_active, hover));
-    painter.circle_stroke(center, radius, Stroke::new(1.0, theme::mix(P.edge, P.accent, hover)));
-    painter.text(center, Align2::CENTER_CENTER, label, FontId::proportional(22.0), P.text);
-    response.on_hover_text(hint).clicked()
-}
-
-/// Returns whether it was clicked, and where it is.
-fn start_button(ui: &mut Ui, running: bool, hint: &str) -> (bool, Rect) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(START_WIDTH, 46.0), Sense::click());
-    let place = rect;
-    let ctx = ui.ctx().clone();
-    let on = theme::fade(&ctx, response.id.with("on"), running);
-    let hover = theme::fade(&ctx, response.id.with("hover"), response.hovered());
-    // No breathing while it runs: the beat dots and the arm already show
-    // that, and a loop that never stops only distracts.
-    let rect = theme::pressed(rect, theme::press(ui, &response));
-    let painter = ui.painter();
-    let idle = theme::mix(P.accent, Color32::WHITE, hover * 0.12);
-    let live = theme::mix(P.control_active, theme::shade(P.accent, 0.6), hover * 0.4);
-    let fill = theme::mix(idle, live, on);
-    painter.rect(rect, CornerRadius::same(22), fill, Stroke::new(1.0, P.accent), StrokeKind::Inside);
-    let text_color = theme::mix(P.on_accent, P.text, on);
-    let label = if running { "Stop" } else { "Start" };
-    // A small play triangle or stop square beside the word.
-    let icon_center = rect.center() - Vec2::new(28.0, 0.0);
-    if running {
-        painter.rect_filled(Rect::from_center_size(icon_center, Vec2::splat(11.0)), CornerRadius::same(2), text_color);
-    } else {
-        let at = |x: f32, y: f32| icon_center + Vec2::new(x, y);
-        painter.add(egui::Shape::convex_polygon(vec![at(-4.0, -7.0), at(7.0, 0.0), at(-4.0, 7.0)], text_color, Stroke::NONE));
+    // In a small window all of it is drawn smaller, in the same shape.
+    const LEAST: f32 = 240.0;
+    if rect.height() >= LEAST {
+        metronome::draw(ui.painter(), rect, pose);
+        return;
     }
-    painter.text(rect.center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, label, FontId::proportional(17.0), text_color);
-    (response.on_hover_text(hint).clicked(), place)
+    let scale = rect.height() / LEAST;
+    let foot = rect.center_bottom();
+    let whole = Rect::from_min_max(foot - Vec2::new(LEAST * 0.33, LEAST), foot + Vec2::new(LEAST * 0.33, 0.0));
+    let painter = ui.painter().with_clip_rect(whole.expand(60.0));
+    let first = painter.add(egui::Shape::Noop);
+    metronome::draw(&painter, whole, pose);
+    let last = painter.add(egui::Shape::Noop);
+    let smaller = egui::emath::TSTransform::new(foot.to_vec2() * (1.0 - scale), scale);
+    ui.ctx().graphics_mut(|g| g.entry(painter.layer_id()).transform_range(first, last, smaller));
 }
 
-/// An on/off switch whose knob slides across.
-fn switch(ui: &mut Ui, on: bool, hint: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::click());
-    let ctx = ui.ctx();
-    let t = theme::fade(ctx, response.id.with("on"), on);
-    let hover = theme::fade(ctx, response.id.with("hover"), response.hovered());
-    let rect = theme::pressed(rect, theme::press(ui, &response));
-    let painter = ui.painter();
-    let edge = theme::mix(P.edge, P.accent, t.max(hover * 0.7));
-    painter.rect(rect, CornerRadius::same(10), theme::mix(P.control, P.accent, t), Stroke::new(1.0, edge), StrokeKind::Inside);
-    let x = rect.left() + 10.0 + (rect.width() - 20.0) * t;
-    painter.circle_filled(Pos2::new(x, rect.center().y), 7.0, theme::mix(P.text_dim, P.on_accent, t));
-    response.on_hover_text(hint).clicked()
-}
-
-/// A row of choices where the chosen one is lit, with a highlight that glides.
-fn segmented<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str)]) -> bool {
-    let mut changed = false;
-    let height = 24.0;
-    let widths: Vec<f32> = options.iter().map(|(_, l)| l.len() as f32 * 7.0 + 18.0).collect();
-    let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total + 4.0, height + 4.0), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(7), P.background);
-    painter.rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.0, P.border), StrokeKind::Inside);
-    let index = options.iter().position(|(v, _)| v == value).unwrap_or(0);
-    let left_of = |i: usize| rect.left() + 2.0 + widths[..i].iter().sum::<f32>();
-    let slide = theme::glide(ui.ctx(), Id::unique(("segment", id)), index as f32, 0.2);
-    let (low, high) = (slide.floor() as usize, (slide.ceil() as usize).min(options.len() - 1));
-    let frac = slide - slide.floor();
-    let x = left_of(low) + (left_of(high) - left_of(low)) * frac;
-    let w = widths[low] + (widths[high] - widths[low]) * frac;
-    let lit = Rect::from_min_size(Pos2::new(x, rect.top() + 2.0), Vec2::new(w, height));
-    painter.rect_filled(lit, CornerRadius::same(5), P.control_active);
-    painter.rect_stroke(lit, CornerRadius::same(5), Stroke::new(1.0, theme::shade(P.accent, 0.8)), StrokeKind::Inside);
-    for (i, (option, label)) in options.iter().enumerate() {
-        let cell = Rect::from_min_size(Pos2::new(left_of(i), rect.top() + 2.0), Vec2::new(widths[i], height));
-        let response = ui.interact(cell, Id::unique(("segment", id, i)), Sense::click());
-        let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
-        let chosen = i == index;
-        let color = if chosen { P.text } else { theme::mix(P.text_dim, P.text, hover) };
-        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *label, FontId::proportional(12.0), color);
-        if response.clicked() && !chosen {
-            *value = *option;
-            changed = true;
-        }
-    }
-    changed
-}
-
-pub(super) const LABEL_WIDTH: f32 = 64.0;
+pub(super) const LABEL_WIDTH: f32 = 60.0;
 
 pub(super) fn field_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_WIDTH, 26.0), Sense::hover());
-        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), P.text_dim);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_WIDTH, 32.0), Sense::hover());
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, theme::regular(13.0), theme::c().dim);
         add(ui);
     });
-    ui.add_space(6.0);
 }
 
 /// The time signatures most players reach for.
@@ -770,7 +613,7 @@ fn metronome_card(app: &mut App, ui: &mut Ui) {
     let mut options: Vec<(Option<(u32, u32)>, &str)> = TIME_PRESETS.iter().map(|(b, v, l)| (Some((*b, *v)), *l)).collect();
     options.push((None, "Other"));
     field_row(ui, "Time", |ui| {
-        if segmented(ui, "time", &mut choice, &options) {
+        if controls::segmented(ui, "time", &mut choice, &options) {
             match choice {
                 Some((beats, value)) => {
                     (p.beats_per_bar, p.beat_value) = (beats, value);
@@ -784,9 +627,9 @@ fn metronome_card(app: &mut App, ui: &mut Ui) {
         field_row(ui, "", |ui| {
             ui.add(egui::DragValue::new(&mut p.beats_per_bar).range(1..=16).speed(0.05).suffix(" beats"))
                 .on_hover_text("Beats in each bar: drag or type");
-            ui.label(RichText::new("of").color(P.text_dim));
+            ui.label(RichText::new("of").color(theme::c().dim));
             let mut value = p.beat_value;
-            segmented(ui, "beat-value", &mut value, &[(2, "2"), (4, "4"), (8, "8"), (16, "16")]);
+            controls::segmented(ui, "beat-value", &mut value, &[(2, "2"), (4, "4"), (8, "8"), (16, "16")]);
             p.beat_value = value;
         });
     }
@@ -803,45 +646,42 @@ fn metronome_card(app: &mut App, ui: &mut Ui) {
 
     field_row(ui, "Sound", |ui| {
         let options: Vec<(ClickSound, &str)> = ClickSound::ALL.iter().map(|s| (*s, s.label())).collect();
-        segmented(ui, "sound", &mut p.sound, &options);
-        ui.add_space(8.0);
-        if theme::toggle(ui, p.accent, "Accent 1", theme::ACCENT, "Play the first beat of each bar higher") {
+        controls::segmented(ui, "sound", &mut p.sound, &options);
+        if controls::chip(ui, p.accent, "Accent 1", "Play the first beat of each bar higher") {
             p.accent = !p.accent;
         }
     });
     field_row(ui, "Volume", |ui| {
-        let mut percent = p.volume * 100.0;
-        let slider = egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%").fixed_decimals(0);
-        if ui.add(slider).changed() {
-            p.volume = percent / 100.0;
+        let mut volume = p.volume;
+        let width = (ui.available_width() - 52.0).max(80.0);
+        if controls::slider(ui, &mut volume, 0.0..=1.0, false, width, theme::c().violet, "Click volume").changed() {
+            p.volume = volume;
         }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(format!("{:.0}%", p.volume * 100.0)).color(theme::c().dim));
+        });
     });
 }
 
 /// A tile showing a subdivision as notes, with its name below.
 fn note_tile(ui: &mut Ui, sub: Subdivision, chosen: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(72.0, 58.0), Sense::click());
-    let ctx = ui.ctx();
-    let on = theme::fade(ctx, response.id.with("on"), chosen);
-    let hover = theme::fade(ctx, response.id.with("hover"), response.hovered());
-    let rect = theme::pressed(rect, theme::press(ui, &response));
+    let t = theme::c();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(78.0, 60.0), Sense::click());
+    let on = theme::fade(ui.ctx(), response.id.with("on"), chosen);
+    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+    let body = theme::pressed(rect, theme::press(ui, &response));
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(10),
-        theme::mix(theme::mix(P.control, P.control_hover, hover), P.control_active, on),
-        Stroke::new(1.0, theme::mix(P.border, P.accent, on.max(hover * 0.5))),
-        StrokeKind::Inside,
-    );
-    let ink = theme::mix(P.text_dim, P.accent, on.max(hover * 0.4));
-    draw_notes(painter, Pos2::new(rect.center().x, rect.top() + 24.0), sub, ink);
+    painter.rect_filled(body, CornerRadius::same(16), theme::mix(theme::mix(t.raised, t.raised_hover, hover), t.violet_soft, on));
+    let ink = theme::mix(theme::mix(t.dim, t.text, hover * 0.5), t.violet_text, on);
+    draw_notes(painter, Pos2::new(body.center().x, body.top() + 24.0), sub, ink);
     let name = match sub {
         Subdivision::None => "Quarter",
         Subdivision::Eighths => "Eighths",
         Subdivision::Triplets => "Triplets",
         Subdivision::Sixteenths => "Sixteenths",
     };
-    painter.text(rect.center_bottom() - Vec2::new(0.0, 7.0), Align2::CENTER_BOTTOM, name, FontId::proportional(11.0), theme::mix(P.text_dim, P.text, on));
+    painter.text(body.center_bottom() - Vec2::new(0.0, 8.0), Align2::CENTER_BOTTOM, name, theme::medium(12.0), ink);
+    theme::focus(ui, &response, rect, 16, name);
     response.on_hover_text(format!("{} click{} per beat", sub.ticks_per_beat(), if sub.ticks_per_beat() == 1 { "" } else { "s" })).clicked()
 }
 
@@ -881,16 +721,18 @@ fn trainer_card(app: &mut App, ui: &mut Ui, state: &PracticeState) {
             field_row(ui, "Tempo", |ui| {
                 ui.add(egui::DragValue::new(&mut t.start_bpm).range(MIN_BPM..=MAX_BPM).speed(0.3).max_decimals(0))
                     .on_hover_text("Start tempo");
-                ui.label(RichText::new("to").color(P.text_dim));
+                ui.label(RichText::new("to").color(theme::c().dim));
                 ui.add(egui::DragValue::new(&mut t.target_bpm).range(MIN_BPM..=MAX_BPM).speed(0.3).max_decimals(0))
                     .on_hover_text("Target tempo: it holds here");
-                ui.label(RichText::new("BPM").color(P.text_dim));
+                ui.label(RichText::new("BPM").color(theme::c().dim));
             });
             field_row(ui, "Step", |ui| {
                 ui.add(egui::DragValue::new(&mut t.step_bpm).range(1.0..=50.0).speed(0.1).max_decimals(0).prefix("+ ").suffix(" BPM"));
-                ui.label(RichText::new("every").color(P.text_dim));
+                ui.label(RichText::new("every").color(theme::c().dim));
                 ui.add(egui::DragValue::new(&mut t.every).range(1..=999).speed(0.1));
-                segmented(ui, "step-unit", &mut t.unit, &[(StepUnit::Bars, "bars"), (StepUnit::Seconds, "seconds")]);
+            });
+            field_row(ui, "", |ui| {
+                controls::segmented(ui, "step-unit", &mut t.unit, &[(StepUnit::Bars, "bars"), (StepUnit::Seconds, "seconds")]);
             });
         });
 
@@ -900,20 +742,8 @@ fn trainer_card(app: &mut App, ui: &mut Ui, state: &PracticeState) {
         let now_bpm = if state.running { state.bpm } else { t.start_bpm };
         let fraction = if span.abs() < 1e-9 { 1.0 } else { ((now_bpm - t.start_bpm) / span).clamp(0.0, 1.0) } as f32;
         let shown = theme::glide(ui.ctx(), Id::unique("trainer-progress"), fraction, 0.3);
-        ui.add_space(4.0);
-        let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(bar, CornerRadius::same(5), P.background);
-        painter.rect_stroke(bar, CornerRadius::same(5), Stroke::new(1.0, P.border), StrokeKind::Inside);
-        if enabled && shown > 0.0 {
-            let fill = Rect::from_min_size(bar.min, Vec2::new((bar.width() * shown).max(10.0), bar.height()));
-            painter.rect_filled(fill, CornerRadius::same(5), P.accent);
-        }
-        let (ends, _) = ui.allocate_exact_size(Vec2::new(bar.width(), 16.0), Sense::hover());
-        let dim = if enabled { P.text_dim } else { P.edge };
-        ui.painter().text(ends.left_center(), Align2::LEFT_CENTER, format!("{}", t.start_bpm.round()), FontId::proportional(11.0), dim);
-        ui.painter().text(ends.right_center(), Align2::RIGHT_CENTER, format!("{}", t.target_bpm.round()), FontId::proportional(11.0), dim);
-        ui.add_space(2.0);
+        ui.add_space(6.0);
+        controls::progress(ui, ui.available_width(), if enabled { shown } else { 0.0 });
         let note = if !enabled {
             "Switch it on to raise the tempo as you play.".to_string()
         } else if !state.running {
@@ -936,15 +766,17 @@ fn trainer_card(app: &mut App, ui: &mut Ui, state: &PracticeState) {
                 StepUnit::Seconds => format!("Next step in {:.0} s", left.ceil().max(1.0)),
             }
         };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(note).size(12.5).color(P.text_dim));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let reset = ui.add_enabled(enabled && state.running, egui::Button::new("Reset"));
-                if reset.on_hover_text("Back to the start tempo").clicked() {
-                    restart = true;
-                }
+        // The two tempos stand at the ends of the bar, the note between them.
+        let (ends, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+        let painter = ui.painter();
+        painter.text(ends.left_center(), Align2::LEFT_CENTER, format!("{}", t.start_bpm.round()), theme::regular(12.0), theme::c().dim);
+        painter.text(ends.right_center(), Align2::RIGHT_CENTER, format!("{}", t.target_bpm.round()), theme::regular(12.0), theme::c().dim);
+        painter.text(ends.center(), Align2::CENTER_CENTER, note, theme::regular(12.0), theme::c().dim);
+        if enabled && state.running {
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+                restart = ui.add(Btn::quiet("Reset").height(28.0)).on_hover_text("Back to the start tempo").clicked();
             });
-        });
+        }
     }
     if restart {
         app.restart_practice();
@@ -958,10 +790,12 @@ fn guitar_card(app: &mut App, ui: &mut Ui) {
         app.session.project.tracks.iter().filter(|t| Some(t.id) != song_track).map(|t| (t.id, t.name.clone())).collect();
     if tracks.is_empty() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Add a track to play your guitar through its effects.").color(P.text_dim));
-            if ui.button("Add track").clicked() {
-                app.session.add_track();
-            }
+            section_title(ui, "Your guitar", "Add a track to play your guitar through its effects");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(Btn::soft("Add track").icon(Icon::Plus)).clicked() {
+                    app.session.add_track();
+                }
+            });
         });
         return;
     }
@@ -973,24 +807,15 @@ fn guitar_card(app: &mut App, ui: &mut Ui) {
     app.practice.track = Some(chosen);
 
     ui.horizontal(|ui| {
-        let name = tracks.iter().find(|(t, _)| *t == chosen).map_or("", |(_, n)| n.as_str());
-        egui::ComboBox::from_id_salt("practice-track").width(160.0).selected_text(name).show_ui(ui, |ui| {
-            for (id, name) in &tracks {
-                if ui.selectable_label(*id == chosen, name).clicked() {
-                    app.practice.track = Some(*id);
-                }
-            }
-        });
-        ui.add_space(8.0);
-        tracks::button_line(app, ui, chosen);
+        section_title(ui, "Your guitar", "Play through a track's effects");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let level = app.levels.get(&Some(chosen));
             let peak = level.map_or(0.0, |l| l.peak[0].max(l.peak[1]));
             let hold = level.map_or(0.0, |l| l.hold[0].max(l.hold[1]));
-            level_bar(ui, peak, hold);
-            ui.add_space(8.0);
+            controls::level_bar(ui, 150.0, peak, hold);
+            ui.add_space(4.0);
             let find = ui
-                .add_enabled(app.recording_from.is_none(), egui::Button::new("Input levels...").small())
+                .add_enabled(app.recording_from.is_none(), Btn::quiet("Input levels..."))
                 .on_hover_text("See which input your guitar is on, and how loud it arrives.");
             if find.clicked() {
                 app.open_input_levels(Some(chosen));
@@ -998,33 +823,26 @@ fn guitar_card(app: &mut App, ui: &mut Ui) {
         });
     });
     ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let name = tracks.iter().find(|(t, _)| *t == chosen).map_or("", |(_, n)| n.as_str());
+        controls::combo("practice-track").width(160.0).selected_text(name).show_ui(ui, |ui| {
+            for (id, name) in &tracks {
+                if ui.selectable_label(*id == chosen, name).clicked() {
+                    app.practice.track = Some(*id);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        tracks::button_line(app, ui, chosen);
+    });
     let (hint, color) = match hearing::why_silent(&app.session.project, chosen, hearing::device(app)) {
         None => (
             "Monitoring is on: your input plays through this track's effects, with the click. Use headphones.".to_string(),
-            P.text_dim,
+            theme::c().dim,
         ),
-        Some(why) => (why.explain(), if why.is_fault() { theme::SOLO } else { P.text_dim }),
+        Some(why) => (why.explain(), if why.is_fault() { theme::c().warn } else { theme::c().dim }),
     };
     ui.label(RichText::new(hint).size(12.0).color(color));
-}
-
-/// A wide, thin level bar with a peak-hold tick.
-pub(super) fn level_bar(ui: &mut Ui, peak: f32, hold: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 10.0), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), P.background);
-    let fraction = |level: f32| ((ld_dsp::util::gain_to_db(level) + 60.0) / 66.0).clamp(0.0, 1.0);
-    let filled = fraction(peak);
-    if filled > 0.0 {
-        let color = if peak > 1.0 { theme::RECORD } else if peak > 0.25 { theme::SOLO } else { P.accent };
-        painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(rect.width() * filled, rect.height())), CornerRadius::same(5), color);
-    }
-    let held = fraction(hold);
-    if held > 0.0 {
-        let x = rect.left() + rect.width() * held;
-        painter.vline(x, rect.y_range(), Stroke::new(1.5, P.text));
-    }
-    painter.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, P.border), StrokeKind::Inside);
 }
 
 #[cfg(test)]

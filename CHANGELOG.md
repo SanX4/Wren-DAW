@@ -7,6 +7,34 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- **New project** asks for a name and gives the project a folder of its own in
+  `Documents\Wren`, with three folders in it: **Imported audio**, **Recordings**
+  and **Saves**. The name starts as *Untitled*; the location, tempo and time can
+  be set there too, and Wren remembers the location for the next one. Saving
+  work for the first time opens the same window.
+- **Light and dark looks.** Wren follows the Windows setting, and **Options >
+  Appearance** keeps it dark or light instead.
+
+### Changed
+
+- **A new look.** Rounded panels, softer colours, new buttons, faders, knobs and
+  icons, and the Inter typeface, on every screen and in every window. The
+  transport has a bar of its own between the timeline and the mixer.
+- **A new logo:** a wren whose body is a guitar pick.
+- Waveforms are shaded by pitch: deep where the sound is low, lighter and
+  brighter where it is high.
+- The demo project gets a folder of its own, `Documents\Wren\Demo`.
+- **Render to file** starts in the project's own folder, and **Open** in the
+  folder your projects are in.
+- Projects made before this version keep their single `audio` folder and work as
+  they did.
+
+### Fixed
+
+- A message no longer covers a window that is waiting for an answer.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

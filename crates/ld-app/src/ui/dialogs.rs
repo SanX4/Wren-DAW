@@ -1,12 +1,13 @@
 //! Dialogs and the file operations behind them.
 
+use super::controls::{self, Btn, name};
 use super::shortcuts::{self, ACTIONS, Keymap, Scope};
 use super::{App, autosave, files, hearing, theme};
 use crate::demo;
-use crate::session::Session;
 use crate::update::{self, HOME_PAGE};
 use crate::settings::{Settings, documents_dir};
 use eframe::egui::{self, Id, RichText, Ui};
+use ld_core::home::{self, ProjectFolder};
 use ld_core::persist::{self, PROJECT_EXTENSION, PROJECT_EXTENSIONS};
 use ld_core::time::format_clock;
 use ld_core::ClipId;
@@ -17,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// An action that would discard the current project.
 #[derive(Clone)]
@@ -71,11 +71,11 @@ fn export_path(picked: PathBuf, file_type: FileType) -> Option<PathBuf> {
     (!Path::exists(&path)).then_some(path)
 }
 
-/// Where Save as and Render start: the project's own folder, or `Documents\Wren`
-/// for one never saved. Left to itself, Windows starts where any Wren dialog
-/// was last, which can be another song's folder, with its own `Untitled.wren`.
-fn save_folder(project: Option<&Path>) -> PathBuf {
-    match project.and_then(Path::parent).filter(|f| f.is_dir()) {
+/// `folder` to start a file window in, or `Documents\Wren` for a project never
+/// saved. Left to itself, Windows starts where any Wren dialog was last, which
+/// can be another song's folder, with its own `Untitled.wren`.
+fn start_folder(folder: Option<&Path>) -> PathBuf {
+    match folder.filter(|f| f.is_dir()) {
         Some(folder) => folder.to_path_buf(),
         None => {
             let folder = documents_dir();
@@ -83,6 +83,16 @@ fn save_folder(project: Option<&Path>) -> PathBuf {
             folder
         }
     }
+}
+
+/// Save as starts beside the project file.
+fn save_folder(project: Option<&Path>) -> PathBuf {
+    start_folder(project.and_then(Path::parent))
+}
+
+/// Render starts in the project's own folder, above its saves.
+fn render_folder(project: Option<&Path>) -> PathBuf {
+    start_folder(project.map(ProjectFolder::of).as_ref().map(ProjectFolder::root))
 }
 
 pub(super) struct RenderJob {
@@ -119,6 +129,8 @@ pub(super) struct AudioForm {
 
 pub(super) enum Dialog {
     Unsaved(Pending),
+    /// Naming a new project, or one saved for the first time.
+    NewProject(super::new_project::Form),
     Render(RenderForm),
     Rendering(RenderJob),
     Audio(AudioForm),
@@ -126,6 +138,7 @@ pub(super) enum Dialog {
     Calibrate(super::calibrate::CalibrateForm),
     /// A meter for every input channel.
     Levels(super::levels::LevelsForm),
+    Appearance,
     Help,
     About,
     /// Whether there is a newer version.
@@ -158,12 +171,13 @@ impl App {
 
     pub(super) fn perform(&mut self, action: Pending, ctx: &egui::Context) {
         match action {
-            Pending::New => self.replace_session(Session::new()),
+            Pending::New => self.name_new_project(),
             Pending::Open(path) => {
                 let path = path.or_else(|| {
                     let mut picker = rfd::FileDialog::new().add_filter("Wren project", PROJECT_EXTENSIONS);
                     // Without a saved project, Windows starts where it was last.
-                    if let Some(folder) = self.session.path.as_deref().and_then(Path::parent).filter(|f| f.is_dir()) {
+                    let home = self.session.path.as_deref().map(ProjectFolder::of);
+                    if let Some(folder) = home.as_ref().map(ProjectFolder::shelf).filter(|f| f.is_dir()) {
                         picker = picker.set_directory(folder);
                     }
                     picker.pick_file()
@@ -173,8 +187,8 @@ impl App {
                 }
             }
             Pending::Demo => {
-                let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let folder = documents_dir().join(format!("Demo-{stamp}"));
+                let place = documents_dir();
+                let folder = place.join(home::free_name(&place, "Demo"));
                 match demo::create(&folder) {
                     Ok(path) => {
                         self.load_project(&path);
@@ -217,7 +231,7 @@ impl App {
             self.report_error("That file is audio this project uses. Choose another name.");
             return false;
         }
-        let moved = self.session.path.as_deref().and_then(Path::parent) != path.parent();
+        let moved = self.session.path.as_deref().map(ProjectFolder::of) != Some(ProjectFolder::of(&path));
         if collect || (moved && !self.settings.link_imports) {
             if let Some(job) = self.start_collect(&path) {
                 self.dialog = Some(Dialog::Collecting(job));
@@ -245,38 +259,41 @@ impl App {
         }
     }
 
-    /// Returns whether the project is now on disk.
+    /// Returns whether the project is now on disk. One with no file yet is
+    /// given a name first, and one with audio to copy is saved after that.
     pub(super) fn save(&mut self) -> bool {
         self.capture_plugins();
         self.session.checkpoint();
         match self.session.path.clone() {
             Some(path) => self.write_project(path, false),
-            None => self.save_as(),
+            None => {
+                self.name_and_save(false);
+                false
+            }
         }
     }
 
-    pub(super) fn save_as(&mut self) -> bool {
-        self.pick_and_save(false)
-    }
-
-    fn pick_and_save(&mut self, collect: bool) -> bool {
+    pub(super) fn save_as(&mut self) {
         self.capture_plugins();
         self.session.checkpoint();
+        let Some(current) = self.session.path.clone() else {
+            self.name_and_save(false);
+            return;
+        };
         // Offers the new extension even for a project opened as `.ldaw`.
-        let stem = self.session.path.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
-        let name = format!("{}.{PROJECT_EXTENSION}", stem.as_deref().unwrap_or("Untitled"));
+        let stem = current.file_stem().map_or_else(|| home::UNTITLED.into(), |s| s.to_string_lossy());
         let Some(mut path) = rfd::FileDialog::new()
             .add_filter("Wren project", &[PROJECT_EXTENSION])
-            .set_directory(save_folder(self.session.path.as_deref()))
-            .set_file_name(name)
+            .set_directory(save_folder(Some(&current)))
+            .set_file_name(format!("{stem}.{PROJECT_EXTENSION}"))
             .save_file()
         else {
-            return false;
+            return;
         };
         if path.extension().is_none() {
             path.set_extension(PROJECT_EXTENSION);
         }
-        self.write_project(path, collect)
+        self.write_project(path, false);
     }
 
     /// Copies every outside file the project plays into its folder, and saves.
@@ -285,7 +302,7 @@ impl App {
         self.capture_plugins();
         self.session.checkpoint();
         let Some(path) = self.session.path.clone() else {
-            self.pick_and_save(true);
+            self.name_and_save(true);
             return;
         };
         self.collect_into(path);
@@ -293,10 +310,9 @@ impl App {
 
     fn collect_into(&mut self, path: PathBuf) {
         let project = &self.session.project;
-        let folder = path.parent().unwrap_or(Path::new(""));
-        if ld_core::files::outside(project, folder).is_empty() {
+        if ld_core::files::outside(project, &ProjectFolder::of(&path)).is_empty() {
             match ld_core::files::missing(project).len() {
-                0 => self.info("All the audio is in the project's audio folder already."),
+                0 => self.info("All the audio is in the project's folder already."),
                 n => self.report_error(format!("Nothing to copy, but {n} file(s) are missing.")),
             }
         } else {
@@ -366,7 +382,7 @@ impl App {
         let extension = file_type.extension();
         let picked = rfd::FileDialog::new()
             .add_filter(format!("{} audio", extension.to_uppercase()), &[extension])
-            .set_directory(save_folder(self.session.path.as_deref()))
+            .set_directory(render_folder(self.session.path.as_deref()))
             .set_file_name(format!("{name}.{extension}"))
             .save_file()?;
         let Some(path) = export_path(picked, file_type) else {
@@ -445,11 +461,13 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     // Each arm returns the dialog to keep open.
     app.dialog = match dialog {
         Dialog::Unsaved(action) => unsaved(app, ctx, action),
+        Dialog::NewProject(form) => super::new_project::show(app, ctx, form),
         Dialog::Render(form) => render_form(app, ctx, form),
         Dialog::Rendering(job) => rendering(app, ctx, job),
         Dialog::Audio(form) => audio_form(app, ctx, form),
         Dialog::Calibrate(form) => super::calibrate::show(app, ctx, form),
         Dialog::Levels(form) => super::levels::show(app, ctx, form),
+        Dialog::Appearance => super::appearance::show(app, ctx),
         Dialog::Help => help(&app.keys, ctx),
         Dialog::About => about(app, ctx),
         Dialog::Update => super::updates::window(app, ctx),
@@ -478,7 +496,7 @@ fn trademark_logo(ui: &mut Ui, name: &'static str, png: &[u8], notice: &str) {
     if let Some(texture) = texture {
         let size = texture.size_vec2() * (LOGO_WIDTH / texture.size_vec2().x);
         // The logos are black artwork meant for a light surface.
-        egui::Frame::NONE.fill(egui::Color32::WHITE).inner_margin(4.0).show(ui, |ui| {
+        egui::Frame::NONE.fill(egui::Color32::WHITE).corner_radius(10).inner_margin(6.0).show(ui, |ui| {
             // The notice is for screen readers: a tooltip would repeat what the
             // logo already says, on top of it.
             ui.add(egui::Image::new((texture.id(), size)).alt_text(notice));
@@ -508,24 +526,50 @@ fn vst_logo(ui: &mut Ui) {
 
 /// A small heading over one part of a window.
 fn part(ui: &mut Ui, title: &str) {
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(4.0);
-    ui.label(RichText::new(title).strong());
-    ui.add_space(2.0);
+    ui.add_space(12.0);
+    ui.label(controls::strong(title));
+}
+
+/// Wren's own bird, as tall as `size`.
+pub(super) fn bird(ui: &mut Ui, size: f32) {
+    let dark = theme::c().dark;
+    let id = Id::unique(("wren-bird", dark));
+    let texture = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+        let png: &[u8] = if dark {
+            include_bytes!("../../assets/wren-symbol-on-dark.png")
+        } else {
+            include_bytes!("../../assets/wren-symbol-on-light.png")
+        };
+        let png = eframe::icon_data::from_png_bytes(png).ok()?;
+        let image = egui::ColorImage::from_rgba_unmultiplied([png.width as usize, png.height as usize], &png.rgba);
+        let texture = ui.ctx().load_texture("wren-bird", image, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)));
+        ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
+    if let Some(texture) = texture {
+        let shape = texture.size_vec2();
+        ui.add(egui::Image::new((texture.id(), shape * (size / shape.y))).alt_text("Wren"));
+    }
 }
 
 /// The version, the licence and the credits.
 fn about(app: &mut App, ctx: &egui::Context) -> Option<Dialog> {
     let mut close = false;
-    let modal = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
-        ui.set_width(380.0);
-        let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
-        let small = |text: &str| RichText::new(text).size(11.0).color(theme::TEXT_DIM);
-        ui.heading(concat!("Wren ", env!("CARGO_PKG_VERSION")));
-        ui.label(dim("A multitrack studio and practice room for guitarists"));
-        ui.add_space(8.0);
-        egui::Grid::new("about-facts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+    let modal = controls::modal(Id::unique("about")).show(ctx, |ui| {
+        ui.set_width(430.0);
+        let dim = |text: &str| RichText::new(text).color(theme::c().dim);
+        let small = |text: &str| RichText::new(text).size(11.0).color(theme::c().dim);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            bird(ui, 52.0);
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                ui.heading(concat!("Wren ", env!("CARGO_PKG_VERSION")));
+                ui.label(dim("A multitrack studio and practice room for guitarists"));
+            });
+        });
+        ui.add_space(12.0);
+        egui::Grid::new("about-facts").min_row_height(20.0).num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
             ui.label(dim("Copyright"));
             ui.label("\u{a9} 2026 SanX4");
             ui.end_row();
@@ -568,10 +612,7 @@ fn about(app: &mut App, ctx: &egui::Context) -> Option<Dialog> {
             "VST is a registered trademark of Steinberg Media Technologies GmbH."
         }));
 
-        ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            close = ui.button("Close").clicked();
-        });
+        controls::footer(ui, |ui| close = ui.add(Btn::main("Close")).clicked());
     });
     (!close && !modal.should_close()).then_some(Dialog::About)
 }
@@ -589,30 +630,31 @@ impl App {
 }
 
 fn channels(app: &mut App, ctx: &egui::Context, files: Vec<(PathBuf, u16)>) -> Option<Dialog> {
-    let modal = egui::Modal::new(Id::unique("channels")).show(ctx, |ui| {
+    let modal = controls::modal(Id::unique("channels")).show(ctx, |ui| {
         ui.set_width(420.0);
         ui.heading("More than two channels");
-        ui.add_space(6.0);
-        for (path, count) in files.iter().take(FILES_NAMED) {
-            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            ui.add(egui::Label::new(format!("{name}: {count} channels")).truncate());
-        }
-        if files.len() > FILES_NAMED {
-            ui.label(format!("and {} more", files.len() - FILES_NAMED));
-        }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+        controls::note(ui, |ui| {
+            for (path, count) in files.iter().take(FILES_NAMED) {
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                ui.add(egui::Label::new(format!("{name}: {count} channels")).truncate());
+            }
+            if files.len() > FILES_NAMED {
+                ui.label(RichText::new(format!("and {} more", files.len() - FILES_NAMED)).color(theme::c().dim));
+            }
+        });
+        ui.add_space(8.0);
         ui.label(
             "Wren plays in stereo. It can mix all the channels together, turned down just enough that \
              they cannot clip, or play only the first two. The file is not changed, and you can switch \
              later in an item's properties (F2).",
         );
-        ui.add_space(10.0);
         let mut mix = None;
-        ui.horizontal(|ui| {
-            if ui.button("Mix all channels to stereo").clicked() {
+        controls::footer(ui, |ui| {
+            if ui.add(Btn::main("Mix all channels to stereo")).clicked() {
                 mix = Some(true);
             }
-            if ui.button("Keep the first two").clicked() {
+            if ui.add(Btn::quiet("Keep the first two")).clicked() {
                 mix = Some(false);
             }
         });
@@ -634,20 +676,20 @@ fn channels(app: &mut App, ctx: &egui::Context, files: Vec<(PathBuf, u16)>) -> O
 fn reopen(app: &mut App, ctx: &egui::Context, path: PathBuf) -> Option<Dialog> {
     let name = path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let place = path.display().to_string();
-    let modal = egui::Modal::new(Id::unique("reopen")).show(ctx, |ui| {
-        ui.set_width(380.0);
+    let modal = controls::modal(Id::unique("reopen")).show(ctx, |ui| {
+        ui.set_width(400.0);
         ui.heading("Open your last project?");
-        ui.add_space(6.0);
-        ui.label(RichText::new(&name).strong());
-        ui.add(egui::Label::new(RichText::new(&place).size(11.0).color(theme::TEXT_DIM)).truncate())
-            .on_hover_text(&place);
-        ui.add_space(10.0);
+        ui.add_space(8.0);
+        controls::note(ui, |ui| {
+            ui.label(controls::strong(&name));
+            ui.add(egui::Label::new(RichText::new(&place).size(12.0).color(theme::c().dim)).truncate()).on_hover_text(&place);
+        });
         let mut open = None;
-        ui.horizontal(|ui| {
-            if ui.button("Open it").clicked() {
+        controls::footer(ui, |ui| {
+            if ui.add(Btn::main("Open it")).clicked() {
                 open = Some(true);
             }
-            if ui.button("Start a new project").clicked() {
+            if ui.add(Btn::quiet("Start a new project")).clicked() {
                 open = Some(false);
             }
         });
@@ -672,20 +714,19 @@ fn unsaved(app: &mut App, ctx: &egui::Context, action: Pending) -> Option<Dialog
         Discard,
         Cancel,
     }
-    let modal = egui::Modal::new(Id::unique("unsaved")).show(ctx, |ui| {
-        ui.set_width(360.0);
+    let modal = controls::modal(Id::unique("unsaved")).show(ctx, |ui| {
+        ui.set_width(380.0);
         ui.heading("Save changes?");
-        ui.label("The current project has unsaved changes.");
-        ui.add_space(10.0);
+        ui.label(RichText::new("The current project has unsaved changes.").color(theme::c().dim));
         let mut choice = None;
-        ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+        controls::footer(ui, |ui| {
+            if ui.add(Btn::main("Save")).clicked() {
                 choice = Some(Choice::Save);
             }
-            if ui.button("Discard changes").clicked() {
+            if ui.add(Btn::soft("Discard changes")).clicked() {
                 choice = Some(Choice::Discard);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.add(Btn::quiet("Cancel")).clicked() {
                 choice = Some(Choice::Cancel);
             }
         });
@@ -699,10 +740,13 @@ fn unsaved(app: &mut App, ctx: &egui::Context, action: Pending) -> Option<Dialog
         Some(choice) => {
             // A cancelled or failed save keeps the project open.
             if choice == Choice::Save && !app.save() {
-                // One that is copying audio first carries on when it has.
+                // One that asks for a name or copies audio first carries on when
+                // it has.
                 let mut next = app.dialog.take();
-                if let Some(Dialog::Collecting(job)) = &mut next {
-                    job.then = Some(action);
+                match &mut next {
+                    Some(Dialog::Collecting(job)) => job.then = Some(action),
+                    Some(Dialog::NewProject(form)) => form.carry_on_with(action),
+                    _ => {}
                 }
                 return next;
             }
@@ -718,24 +762,21 @@ fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Opti
     let (start, end) = app.render_range(form.range);
     let mut go = false;
     let mut cancel = false;
-    let modal = egui::Modal::new(Id::unique("render")).show(ctx, |ui| {
-        ui.set_width(380.0);
+    let modal = controls::modal(Id::unique("render")).show(ctx, |ui| {
+        ui.set_width(400.0);
         ui.heading("Render to file");
         ui.add_space(6.0);
-        egui::Grid::new("render-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            ui.label("Range");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut form.range, Range::Project, "Whole project");
-                ui.add_enabled_ui(has_loop, |ui| {
-                    ui.radio_value(&mut form.range, Range::Loop, "Loop selection");
-                });
-            });
+        egui::Grid::new("render-grid").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
+            name(ui, "Range");
+            // Without a loop there is only the project to render.
+            let options = [(Range::Project, "Whole project"), (Range::Loop, "Loop selection")];
+            controls::segmented(ui, "render-range", &mut form.range, if has_loop { &options } else { &options[..1] });
             ui.end_row();
-            ui.label("Length");
+            name(ui, "Length");
             ui.label(format!("{}  to  {}", format_clock(start), format_clock(end)));
             ui.end_row();
-            ui.label("File type");
-            egui::ComboBox::from_id_salt("render-type")
+            name(ui, "File type");
+            controls::combo("render-type")
                 .width(220.0)
                 .selected_text(form.file_type.label())
                 .show_ui(ui, |ui| {
@@ -744,8 +785,8 @@ fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Opti
                     }
                 });
             ui.end_row();
-            ui.label("Quality");
-            let quality = egui::ComboBox::from_id_salt("render-quality").width(220.0);
+            name(ui, "Quality");
+            let quality = controls::combo("render-quality").width(220.0);
             match form.file_type {
                 FileType::Wav => quality.selected_text(form.wav.label()).show_ui(ui, |ui| {
                     for wav in WavFormat::ALL {
@@ -764,10 +805,10 @@ fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Opti
                 }),
             };
             ui.end_row();
-            ui.label("Sample rate");
+            name(ui, "Sample rate");
             let format = form.format();
             let used = format.sample_rate_for(form.sample_rate);
-            egui::ComboBox::from_id_salt("render-rate")
+            controls::combo("render-rate")
                 .width(220.0)
                 .selected_text(format!("{used} Hz"))
                 .show_ui(ui, |ui| {
@@ -785,18 +826,18 @@ fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Opti
                     }
                 });
             ui.end_row();
-            ui.label("Effects");
-            ui.checkbox(&mut form.tail, "Let reverb and delay ring out");
+            name(ui, "Effects");
+            controls::check(ui, &mut form.tail, "Let reverb and delay ring out");
             ui.end_row();
         });
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            go = ui.add_enabled(end > start, egui::Button::new("Render...")).clicked();
-            cancel = ui.button("Cancel").clicked();
-        });
         if end <= start {
-            ui.label(RichText::new("There is nothing to render yet.").color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            ui.label(RichText::new("There is nothing to render yet.").color(theme::c().dim));
         }
+        controls::footer(ui, |ui| {
+            go = ui.add_enabled(end > start, Btn::main("Render...")).clicked();
+            cancel = ui.add(Btn::quiet("Cancel")).clicked();
+        });
     });
     if cancel || modal.should_close() {
         return None;
@@ -837,16 +878,21 @@ fn rendering(app: &mut App, ctx: &egui::Context, mut job: RenderJob) -> Option<D
         Err(TryRecvError::Empty) => {}
     }
     let mut cancel = false;
-    egui::Modal::new(Id::unique("rendering")).show(ctx, |ui| {
-        ui.set_width(320.0);
+    controls::modal(Id::unique("rendering")).show(ctx, |ui| {
+        ui.set_width(360.0);
         if job.starting.is_some() {
-            ui.heading("Starting plugins...");
-            ui.add(egui::ProgressBar::new(0.0).animate(true));
+            ui.horizontal(|ui| {
+                controls::busy(ui);
+                ui.heading("Starting plugins...");
+            });
         } else {
+            let done = f32::from_bits(job.progress.load(Ordering::Relaxed));
             ui.heading("Rendering...");
-            ui.add(egui::ProgressBar::new(f32::from_bits(job.progress.load(Ordering::Relaxed))).show_percentage());
+            ui.add_space(8.0);
+            controls::progress(ui, 360.0, done);
+            ui.label(RichText::new(format!("{:.0}%", done * 100.0)).color(theme::c().dim));
         }
-        cancel = ui.button("Cancel").clicked();
+        controls::footer(ui, |ui| cancel = ui.add(Btn::quiet("Cancel")).clicked());
     });
     if cancel {
         job.cancel.store(true, Ordering::Relaxed);
@@ -860,7 +906,7 @@ const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
 
 /// `unset` names the choice of no particular device.
 fn device_picker(ui: &mut Ui, id: &str, choice: &mut Option<String>, names: &[String], unset: &str) -> egui::Response {
-    egui::ComboBox::from_id_salt(id)
+    controls::combo(id)
         .width(300.0)
         .selected_text(choice.as_deref().unwrap_or(unset))
         .show_ui(ui, |ui| {
@@ -885,15 +931,15 @@ fn panel_unavailable(chosen: Option<&str>, running: Option<&str>) -> Option<&'st
 
 /// `running` is the ASIO driver in use. Returns whether its panel was asked for.
 fn asio_rows(ui: &mut Ui, form: &mut AudioForm, drivers: &[String], running: Option<&str>) -> bool {
-    ui.label("ASIO driver");
+    name(ui, "ASIO driver");
     device_picker(ui, "asio-driver", &mut form.settings.asio_driver, drivers, "Choose a driver");
     ui.end_row();
-    ui.label("Buffer size");
+    name(ui, "Buffer size");
     let size = |buffer: Option<u32>| match buffer {
         Some(samples) => format!("{samples} samples"),
         None => "The driver's own setting".to_string(),
     };
-    egui::ComboBox::from_id_salt("asio-buffer")
+    controls::combo("asio-buffer")
         .width(300.0)
         .selected_text(size(form.settings.asio_buffer))
         .show_ui(ui, |ui| {
@@ -904,17 +950,17 @@ fn asio_rows(ui: &mut Ui, form: &mut AudioForm, drivers: &[String], running: Opt
         .response
         .on_hover_text("Smaller means less delay, but too small makes the sound crackle.");
     ui.end_row();
-    ui.label("Driver settings");
+    name(ui, "Driver settings");
     let unavailable = panel_unavailable(form.settings.asio_driver.as_deref(), running);
     let clicked = ui
-        .add_enabled(unavailable.is_none(), egui::Button::new("Open control panel"))
+        .add_enabled(unavailable.is_none(), Btn::soft("Open control panel..."))
         .on_hover_text("The driver's own settings window.")
         .on_disabled_hover_text(unavailable.unwrap_or_default())
         .clicked();
     ui.end_row();
     if unavailable.is_none() && form.settings.asio_buffer.is_some() {
         ui.label("");
-        ui.label(RichText::new("The buffer size chosen here replaces the panel's.").color(theme::TEXT_DIM));
+        ui.label(RichText::new("The buffer size chosen here replaces the panel's.").color(theme::c().dim));
         ui.end_row();
     }
     clicked
@@ -922,20 +968,20 @@ fn asio_rows(ui: &mut Ui, form: &mut AudioForm, drivers: &[String], running: Opt
 
 /// Exclusive mode, and its buffer size when it is on.
 fn exclusive_rows(ui: &mut Ui, settings: &mut crate::settings::Settings) {
-    ui.label("Mode");
-    ui.checkbox(&mut settings.exclusive, "Exclusive (less delay)").on_hover_text(
+    name(ui, "Mode");
+    controls::check(ui, &mut settings.exclusive, "Exclusive (less delay)").on_hover_text(
         "Wren takes the devices for itself. Other programs cannot play through them while Wren is open.",
     );
     ui.end_row();
     if !settings.exclusive {
         return;
     }
-    ui.label("Buffer size");
+    name(ui, "Buffer size");
     let size = |buffer: Option<u32>| match buffer {
         Some(samples) => format!("{samples} samples"),
         None => "The device's usual size".to_string(),
     };
-    egui::ComboBox::from_id_salt("exclusive-buffer")
+    controls::combo("exclusive-buffer")
         .width(300.0)
         .selected_text(size(settings.exclusive_buffer))
         .show_ui(ui, |ui| {
@@ -952,16 +998,16 @@ fn exclusive_rows(ui: &mut Ui, settings: &mut crate::settings::Settings) {
 fn running_device(app: &App, ui: &mut Ui) {
     let (Some(io), Some(controller)) = (&app.audio.io, &app.audio.controller) else {
         if let Some(error) = &app.audio.error {
-            ui.label(RichText::new(error).color(theme::SOLO));
+            ui.label(RichText::new(error).color(theme::c().warn));
         }
         return;
     };
     let shared = controller.shared();
     let frames = shared.buffer_frames();
     let delay = hearing::Reported::new(shared.latency(), frames, shared.monitor_queue(), io.sample_rate(), io.input_info().is_some());
+    ui.label(controls::strong(io.output_name()));
     ui.label(format!(
-        "Running: {} at {} Hz, {frames} samples per buffer ({:.1} ms)",
-        io.output_name(),
+        "{} Hz, {frames} samples per buffer ({:.1} ms)",
         io.sample_rate(),
         f64::from(frames) / f64::from(io.sample_rate()) * 1000.0
     ));
@@ -970,7 +1016,7 @@ fn running_device(app: &App, ui: &mut Ui) {
             ui.label(format!("Input: {name} at {rate} Hz, {channels} channel(s)"));
             if rate != io.sample_rate() {
                 let why = hearing::Silence::Rates { input: rate, output: io.sample_rate() };
-                ui.label(RichText::new(why.explain()).color(theme::SOLO));
+                ui.label(RichText::new(why.explain()).color(theme::c().warn));
             }
             ui.label(delay.describe());
         }
@@ -985,10 +1031,10 @@ fn running_device(app: &App, ui: &mut Ui) {
         ui.label(format!("Plugins add {ms:.1} ms."));
     }
     if app.audio.stalled() {
-        ui.label(RichText::new("The driver has stopped asking for audio. Apply restarts it.").color(theme::SOLO));
+        ui.label(RichText::new("The driver has stopped asking for audio. Apply restarts it.").color(theme::c().warn));
     }
     if let Some(note) = io.note() {
-        ui.label(RichText::new(note).color(theme::SOLO));
+        ui.label(RichText::new(note).color(theme::c().warn));
     }
     let driver = if io.is_asio() {
         "ASIO."
@@ -997,13 +1043,13 @@ fn running_device(app: &App, ui: &mut Ui) {
     } else {
         "Windows audio (WASAPI, shared mode)."
     };
-    ui.label(RichText::new(format!("In use: {driver}")).color(theme::TEXT_DIM));
+    ui.label(RichText::new(format!("In use: {driver}")).color(theme::c().dim));
     ui.label(
         RichText::new(
             "These are the drivers' own figures, not a measurement. Wireless headphones add delay that \
              Wren cannot see: to play live, use wired headphones on your interface.",
         )
-        .color(theme::TEXT_DIM),
+        .color(theme::c().dim),
     );
 }
 
@@ -1017,41 +1063,39 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
     if looking {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
-    let modal = egui::Modal::new(Id::unique("audio-settings")).show(ctx, |ui| {
-        ui.set_width(450.0);
+    let modal = controls::modal(Id::unique("audio-settings")).show(ctx, |ui| {
+        ui.set_width(500.0);
         ui.heading("Audio settings");
         ui.add_space(6.0);
-        egui::Grid::new("audio-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-            ui.label("Driver type");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut form.settings.use_asio, false, "Windows audio");
-                ui.add_enabled_ui(asio_supported(), |ui| {
-                    ui.radio_value(&mut form.settings.use_asio, true, "ASIO (less delay)")
-                })
-                .inner
-                .on_disabled_hover_text("This build of Wren has no ASIO support.");
-            });
+        egui::Grid::new("audio-grid").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
+            name(ui, "Driver type");
+            let options = [(false, "Windows audio"), (true, "ASIO (less delay)")];
+            ui.add_enabled_ui(asio_supported(), |ui| {
+                controls::segmented(ui, "driver-type", &mut form.settings.use_asio, &options);
+            })
+            .response
+            .on_disabled_hover_text("This build of Wren has no ASIO support.");
             ui.end_row();
             if form.settings.use_asio {
                 open_panel = asio_rows(ui, &mut form, &app.devices.asio_drivers.names, running.as_deref());
             } else {
                 let settings = &mut form.settings;
-                ui.label("Output");
+                name(ui, "Output");
                 device_picker(ui, "output-device", &mut settings.output_device, &app.devices.outputs.names, SYSTEM_DEFAULT);
                 ui.end_row();
-                ui.label("Input");
+                name(ui, "Input");
                 device_picker(ui, "input-device", &mut settings.input_device, &app.devices.inputs.names, SYSTEM_DEFAULT);
                 ui.end_row();
                 exclusive_rows(ui, settings);
             }
-            ui.label("MIDI input");
+            name(ui, "MIDI input");
             device_picker(ui, "midi-input", &mut form.settings.midi_input, &app.devices.midi_inputs.names, "None")
                 .on_hover_text("A keyboard that plays armed tracks with an instrument");
             ui.end_row();
-            ui.label("Recording delay");
+            name(ui, "Recording delay");
             let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();
             calibrate = ui
-                .add_enabled(complete, egui::Button::new("Calibrate..."))
+                .add_enabled(complete, Btn::soft("Calibrate..."))
                 .on_hover_text(
                     "Takes are lined up using the delay the driver reports. If they still land late or early, \
                      measure what is left with a cable, or set it by hand. Applies these settings first.",
@@ -1060,23 +1104,22 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
             ui.end_row();
         });
         if looking {
-            ui.label(RichText::new("Looking for devices...").color(theme::TEXT_DIM));
+            ui.label(RichText::new("Looking for devices...").color(theme::c().dim));
         }
         if let Some(error) = &form.panel_error {
-            ui.label(RichText::new(error).color(theme::SOLO));
+            ui.label(RichText::new(error).color(theme::c().warn));
         }
-        ui.add_space(8.0);
-        running_device(app, ui);
+        ui.add_space(10.0);
+        controls::note(ui, |ui| running_device(app, ui));
         // This dialog is where ASIO is turned on and set up.
         if asio_supported() {
             ui.add_space(8.0);
             asio_logo(ui);
         }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        controls::footer(ui, |ui| {
             let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();
-            apply = ui.add_enabled(complete, egui::Button::new("Apply")).clicked();
-            cancel = ui.button("Cancel").clicked();
+            apply = ui.add_enabled(complete, Btn::main("Apply")).clicked();
+            cancel = ui.add(Btn::quiet("Cancel")).clicked();
         });
     });
     if cancel || modal.should_close() {
@@ -1149,14 +1192,15 @@ const FIXED_HELP: &[(&str, &str)] = &[
 fn help(keys: &Keymap, ctx: &egui::Context) -> Option<Dialog> {
     let mut close = false;
     let mut change = false;
-    let modal = egui::Modal::new(Id::unique("help")).show(ctx, |ui| {
-        ui.set_width(520.0);
+    let modal = controls::modal(Id::unique("help")).show(ctx, |ui| {
+        ui.set_width(560.0);
         ui.heading("Shortcuts and mouse");
-        egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
-            egui::Grid::new("help-grid").num_columns(2).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().max_height(430.0).auto_shrink([false, true]).show(ui, |ui| {
+            egui::Grid::new("help-grid").min_row_height(18.0).num_columns(2).spacing([24.0, 9.0]).show(ui, |ui| {
                 let mut row = |keys: &str, action: &str| {
-                    ui.label(RichText::new(keys).monospace());
-                    ui.label(action);
+                    ui.label(RichText::new(keys).font(theme::medium(12.0)));
+                    ui.label(RichText::new(action).color(theme::c().dim));
                     ui.end_row();
                 };
                 for info in ACTIONS {
@@ -1174,10 +1218,9 @@ fn help(keys: &Keymap, ctx: &egui::Context) -> Option<Dialog> {
                 }
             });
         });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            change = ui.button("Change shortcuts...").clicked();
-            close = ui.button("Close").clicked();
+        controls::footer(ui, |ui| {
+            close = ui.add(Btn::main("Close")).clicked();
+            change = ui.add(Btn::quiet("Change shortcuts...")).clicked();
         });
     });
     if change {
@@ -1194,13 +1237,13 @@ pub(super) fn properties(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Item properties")
+    controls::window("Item properties")
         .id(Id::unique("item-properties"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
         .default_pos([420.0, 160.0])
-        .show(ctx, |ui| property_fields(app, ui, id));
+        .show(ctx, |ui| {
+            controls::title(ui, "Item properties", 380.0, &mut open);
+            property_fields(app, ui, id);
+        });
     if !open {
         app.properties = None;
     }
@@ -1222,36 +1265,38 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
     }
     let mut changed_end = false;
     let mut open_piano = false;
-    egui::Grid::new("properties-grid").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
-        ui.label("Name");
+    egui::Grid::new("properties-grid").num_columns(2).spacing([24.0, 9.0]).show(ui, |ui| {
+        // Every field is as wide as the next.
+        ui.spacing_mut().interact_size.x = 96.0;
+        name(ui, "Name");
         if ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(240.0)).changed() {
             if let Some(c) = app.session.project.clip_mut(id) {
                 c.name = clip.name.clone();
             }
         }
         ui.end_row();
-        ui.label("Position");
+        name(ui, "Position");
         if ui.add(seconds(&mut clip.start)).changed() {
             if let Some(c) = app.session.project.clip_mut(id) {
                 c.start = clip.start.max(0.0);
             }
         }
         ui.end_row();
-        ui.label("End");
+        name(ui, "End");
         changed_end = ui.add(seconds(&mut end)).changed();
         ui.end_row();
         if clip.is_midi() {
-            ui.label("Notes");
+            name(ui, "Notes");
             ui.horizontal(|ui| {
                 ui.label(clip.notes.len().to_string());
-                if ui.button("Edit notes...").clicked() {
+                if ui.add(Btn::soft("Edit notes...")).clicked() {
                     open_piano = true;
                 }
             });
             ui.end_row();
             return;
         }
-        ui.label("Volume");
+        name(ui, "Volume");
         let gain = egui::DragValue::new(&mut clip.gain_db).range(-60.0..=ld_core::MAX_CLIP_GAIN_DB).speed(0.1).suffix(" dB");
         if ui.add(gain).changed() {
             if let Some(c) = app.session.project.clip_mut(id) {
@@ -1260,31 +1305,30 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
         }
         ui.end_row();
         super::arrange::speed_fields(app, ui, id, &clip);
-        ui.label("Fade in");
+        name(ui, "Fade in");
         if ui.add(seconds(&mut fade_in)).changed() {
             app.session.project.set_clip_fades(id, Some(fade_in), None);
         }
         ui.end_row();
-        ui.label("Fade out");
+        name(ui, "Fade out");
         if ui.add(seconds(&mut fade_out)).changed() {
             app.session.project.set_clip_fades(id, None, Some(fade_out));
         }
         ui.end_row();
         if let Some((path, count, mut mix_down)) = channels {
-            ui.label("Channels");
-            let choice = ui
-                .checkbox(&mut mix_down, format!("Mix all {count} to stereo"))
+            name(ui, "Channels");
+            let choice = controls::check(ui, &mut mix_down, &format!("Mix all {count} to stereo"))
                 .on_hover_text("Off plays the first two. This applies to every item using this file.");
             if choice.changed() {
                 app.session.set_mix_down(&[path], mix_down);
             }
             ui.end_row();
         }
-        ui.label("Source offset");
+        name(ui, "Source offset");
         ui.label(format!("{:.3} s", clip.offset));
         ui.end_row();
-        ui.label("File");
-        ui.add(egui::Label::new(RichText::new(&file).size(11.0).color(theme::TEXT_DIM)).truncate())
+        name(ui, "File");
+        ui.add(egui::Label::new(RichText::new(&file).size(11.0).color(theme::c().dim)).truncate())
             .on_hover_text(&file);
         ui.end_row();
     });
@@ -1306,6 +1350,12 @@ mod tests {
         let gone = folder.join("wren-no-such-folder").join("song.wren");
         assert_eq!(super::save_folder(Some(&gone)), super::documents_dir());
         assert_eq!(super::save_folder(None), super::documents_dir());
+
+        // A mix goes beside the folders of a project that has them.
+        let root = folder.join(format!("wren-render-{}", std::process::id()));
+        let file = ld_core::home::create(&root).unwrap();
+        assert_eq!((super::save_folder(Some(&file)), super::render_folder(Some(&file))), (root.join("Saves"), root.clone()));
+        ld_core::home::remove_if_empty(&root);
     }
 
     use super::panel_unavailable;

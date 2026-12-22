@@ -8,7 +8,6 @@
 use super::theme;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
-const P: &theme::Palette = &theme::PRACTICE;
 
 #[derive(Default)]
 pub(super) struct Goal {
@@ -263,13 +262,13 @@ impl Goal {
         let format = |color| egui::TextFormat { font_id: FontId::proportional(17.0), color, ..Default::default() };
         // Words still to come are there already, in the card's own colour.
         let flash = impact_flash(scene, 9.0);
-        let face = theme::mix(P.panel, Color32::WHITE, flash);
-        job.append(&quoted[..split], 0.0, format(P.text));
+        let face = theme::mix(theme::c().island, theme::bright(), flash);
+        job.append(&quoted[..split], 0.0, format(theme::c().text));
         job.append(&quoted[split..], 0.0, format(face));
         let behind = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, Id::unique("practice-goal-behind")));
         let front = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("practice-goal-front")));
         let words = behind.layout_job(job);
-        let name = behind.layout_no_wrap(who.to_string(), FontId::proportional(14.0), P.accent);
+        let name = behind.layout_no_wrap(who.to_string(), FontId::proportional(14.0), theme::c().violet);
         let block = Vec2::new(words.size().x.max(name.size().x), words.size().y + 12.0 + name.size().y + 7.0);
         let size = Vec2::new(PORTRAIT_SIZE + gap + block.x, block.y.max(PORTRAIT_SIZE)) + 2.0 * pad;
         let home = match self.slot {
@@ -309,35 +308,35 @@ impl Goal {
                     {
                         arcs(&painter, full, beat);
                     }
-                    let edge = Stroke::new(1.0 + 2.0 * hit, theme::mix(P.accent, Color32::WHITE, hit));
-                    painter.rect(card, CornerRadius::same(14), face, edge, StrokeKind::Inside);
+                    let edge = Stroke::new(1.0 + 2.0 * hit, theme::mix(theme::c().violet, theme::bright(), hit));
+                    painter.rect(card, CornerRadius::same(22), face, edge, StrokeKind::Inside);
 
                     // While it opens, only the open part shows what is inside.
                     let inside = if open < 1.0 { painter.with_clip_rect(card) } else { painter.clone() };
                     if effect == Effect::Pyro {
                         for corner in [card.left_top(), card.right_top(), card.left_bottom(), card.right_bottom()] {
                             let at = corner + diagonal(card.center() - corner) * 11.0;
-                            inside.circle_filled(at, 4.0, P.edge);
-                            inside.circle_filled(at - Vec2::splat(1.0), 2.0, P.text_dim);
+                            inside.circle_filled(at, 4.0, theme::c().knob_ring);
+                            inside.circle_filled(at - Vec2::splat(1.0), 2.0, theme::c().dim);
                         }
                     }
                     let corner = Pos2::new(full.left() + pad.x, full.center().y - PORTRAIT_SIZE / 2.0);
                     let tile = Rect::from_min_size(corner, Vec2::splat(PORTRAIT_SIZE));
-                    inside.rect_filled(tile, CornerRadius::same(10), theme::mix(P.control, P.selection, pulse));
+                    inside.rect_filled(tile, CornerRadius::same(14), theme::mix(theme::c().raised, theme::c().violet_soft, pulse));
 
                     let left = tile.right() + gap;
                     let top = full.center().y - block.y / 2.0;
-                    inside.galley(Pos2::new(left, top), words.clone(), P.text);
+                    inside.galley(Pos2::new(left, top), words.clone(), theme::c().text);
                     // The name arrives once the words are out, underlined by a
                     // bar that shoots across.
                     let signed = t - effect.words() - typing_seconds(letters);
                     if signed > 0.0 {
                         let y = top + words.size().y + 12.0;
                         let across = theme::ease_out((signed / 0.25).min(1.0));
-                        inside.galley(Pos2::new(left, y), name.clone(), P.accent);
+                        inside.galley(Pos2::new(left, y), name.clone(), theme::c().violet);
                         let under = Pos2::new(left, y + name.size().y + 4.0);
                         let bar = Rect::from_min_size(under, Vec2::new(name.size().x * across, 3.0));
-                        inside.rect_filled(bar, CornerRadius::ZERO, P.accent);
+                        inside.rect_filled(bar, CornerRadius::ZERO, theme::c().violet);
                     }
                     // Last, so the guitarist arrives in front of the card.
                     if t > effect.jump()
@@ -483,7 +482,7 @@ fn scatter(n: u32) -> f32 {
 
 /// Three rings race out from the impact, thinning to nothing.
 fn rings(painter: &egui::Painter, center: Pos2, since: f32) {
-    for (i, color) in [Color32::WHITE, P.accent, P.text_dim].into_iter().enumerate() {
+    for (i, color) in [theme::bright(), theme::c().violet, theme::c().dim].into_iter().enumerate() {
         let s = (since - i as f32 * 0.09) / 0.75;
         if (0.0..1.0).contains(&s) {
             let stroke = Stroke::new(16.0 * (1.0 - s).powi(2), color);
@@ -495,7 +494,7 @@ fn rings(painter: &egui::Painter, center: Pos2, since: f32) {
 /// Pixel confetti: one burst from the card as it hits, then one from each
 /// lower corner of the window. Pieces tumble and shrink away.
 fn confetti(painter: &egui::Painter, screen: Rect, card: Pos2, t: f32) {
-    const COLORS: [Color32; 4] = [Color32::WHITE, P.accent, P.text_dim, P.accent];
+    let colors = [theme::bright(), theme::c().violet, theme::c().dim, theme::c().violet];
     let up = -std::f32::consts::FRAC_PI_2;
     let (impact, landing) = (Effect::Slam.impact(), Effect::Slam.landing());
     let bursts = [
@@ -521,7 +520,7 @@ fn confetti(painter: &egui::Painter, screen: Rect, card: Pos2, t: f32) {
             let pos = from + speed * travel * Vec2::angled(angle) + Vec2::new(0.0, 260.0 * age * age);
             let size = (5.0 + 7.0 * r(3)) * (1.0 - (age / life).powi(3));
             let turn = (age * (6.0 + 10.0 * r(4)) + 6.0 * r(5)).cos().abs().max(0.15);
-            let color = COLORS[(r(6) * 3.99) as usize];
+            let color = colors[(r(6) * 3.99) as usize];
             painter.rect_filled(Rect::from_center_size(pos, Vec2::new(size, size * turn)), CornerRadius::ZERO, color);
         }
     }
@@ -559,7 +558,7 @@ fn bolt(painter: &egui::Painter, from: Pos2, to: Pos2, s: f32, size: f32, seed: 
         let reach = Vec2::new(side * (70.0 + 120.0 * scatter(seed + b)), 90.0 + 90.0 * scatter(seed + 9 + b));
         lines.push((jagged(start, start + reach, 6, 22.0, seed + 50 + b), 0.4));
     }
-    for (grow, color) in [(2.4, P.accent), (1.0, Color32::WHITE)] {
+    for (grow, color) in [(2.4, theme::c().violet), (1.0, theme::bright())] {
         for (points, part) in &lines {
             painter.line(points.clone(), Stroke::new(thick * part * grow, color));
         }
@@ -581,7 +580,7 @@ fn cracks(painter: &egui::Painter, screen: Rect, center: Pos2, since: f32) {
         let reach = far * (0.35 + 0.65 * scatter(i + 500));
         let mut points = jagged(center, center + reach * Vec2::angled(angle), 18, 26.0, i + 600);
         points.truncate((grown * 18.0) as usize + 1);
-        let color = if i % 3 == 0 { P.accent } else { P.text_dim };
+        let color = if i % 3 == 0 { theme::c().violet } else { theme::c().dim };
         // A side crack, once the main one has passed.
         if let Some(&fork) = points.get(8) {
             let turn = angle + if i % 2 == 0 { 0.7 } else { -0.7 };
@@ -608,7 +607,7 @@ fn storm(painter: &egui::Painter, screen: Rect, card: Pos2, t: f32) {
 
 /// Spinning splinters that shrink as they fly.
 fn shards(painter: &egui::Painter, from: Pos2, age: f32, count: u32, seed: u32) {
-    const COLORS: [Color32; 4] = [P.text_dim, Color32::WHITE, P.accent, P.edge];
+    let colors = [theme::c().dim, theme::bright(), theme::c().violet, theme::c().knob_ring];
     for n in 0..count {
         let r = |k: u32| scatter(seed * 5000 + n * 8 + k);
         let life = 0.7 + 0.9 * r(0);
@@ -621,7 +620,7 @@ fn shards(painter: &egui::Painter, from: Pos2, age: f32, count: u32, seed: u32) 
         let size = (6.0 + 14.0 * r(3)) * (1.0 - (age / life).powi(2));
         let spin = age * (14.0 * r(4) - 7.0) + 6.0 * r(5);
         let points = [(0.0, 1.0), (2.5, 0.5), (3.7, 0.4)].map(|(a, far): (f32, f32)| pos + size * far * Vec2::angled(spin + a));
-        painter.add(egui::Shape::convex_polygon(points.to_vec(), COLORS[(r(6) * 3.99) as usize], Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(points.to_vec(), colors[(r(6) * 3.99) as usize], Stroke::NONE));
     }
 }
 
@@ -638,8 +637,8 @@ fn arcs(painter: &egui::Painter, card: Rect, beat: Beat) {
         let out = diagonal(corner - card.center());
         let aim = Vec2::new(out.x * (0.4 + 0.6 * scatter(seed + i)), out.y * (0.4 + 0.6 * scatter(seed + i + 7)));
         let points = jagged(corner - out * 6.0, corner + reach * aim, 6, 13.0, seed + i);
-        painter.line(points.clone(), Stroke::new(5.0 * (1.0 - s), P.accent));
-        painter.line(points, Stroke::new(2.2 * (1.0 - s), Color32::WHITE));
+        painter.line(points.clone(), Stroke::new(5.0 * (1.0 - s), theme::c().violet));
+        painter.line(points, Stroke::new(2.2 * (1.0 - s), theme::bright()));
     }
 }
 
@@ -653,11 +652,11 @@ fn chain(painter: &egui::Painter, x: f32, top: f32, bottom: f32) {
     while y > top {
         if flat {
             let link = Rect::from_center_size(Pos2::new(x, y - 9.0), Vec2::new(13.0, 22.0));
-            painter.rect_stroke(link, CornerRadius::same(6), Stroke::new(4.0, P.edge), StrokeKind::Inside);
-            painter.rect_stroke(link.translate(Vec2::new(-0.5, -0.5)), CornerRadius::same(6), Stroke::new(1.5, P.text_dim), StrokeKind::Inside);
+            painter.rect_stroke(link, CornerRadius::same(6), Stroke::new(4.0, theme::c().knob_ring), StrokeKind::Inside);
+            painter.rect_stroke(link.translate(Vec2::new(-0.5, -0.5)), CornerRadius::same(6), Stroke::new(1.5, theme::c().dim), StrokeKind::Inside);
         } else {
             let link = Rect::from_center_size(Pos2::new(x, y - 9.0), Vec2::new(5.0, 22.0));
-            painter.rect_filled(link, CornerRadius::same(2), P.text_dim);
+            painter.rect_filled(link, CornerRadius::same(2), theme::c().dim);
         }
         flat = !flat;
         y -= 15.0;
@@ -682,10 +681,10 @@ fn jet(painter: &egui::Painter, foot: Pos2, age: f32, burn: f32, height: f32, se
         let snap = |v: f32| (v / GRID).round() * GRID;
         let pos = Pos2::new(snap(foot.x + drift), snap(foot.y - rise));
         let color = match s {
-            s if s < 0.11 => Color32::WHITE,
-            s if s < 0.28 => theme::mix(P.accent, Color32::WHITE, 0.5),
-            s if s < 0.72 => P.accent,
-            _ => P.selection,
+            s if s < 0.11 => theme::bright(),
+            s if s < 0.28 => theme::mix(theme::c().violet, theme::bright(), 0.5),
+            s if s < 0.72 => theme::c().violet,
+            _ => theme::c().violet_soft,
         };
         painter.rect_filled(Rect::from_center_size(pos, Vec2::splat(size)), CornerRadius::ZERO, color);
     }
@@ -722,7 +721,7 @@ fn embers(painter: &egui::Painter, screen: Rect, t: f32) {
         let x = screen.left() + screen.width() * r(2) + 26.0 * (age * (2.0 + 3.0 * r(3)) + 6.0 * r(4)).sin();
         let y = screen.bottom() - age * (160.0 + 320.0 * r(5));
         let size = (3.0 + 5.0 * r(6)) * (1.0 - age / life).sqrt();
-        let color = if r(7) < 0.3 { Color32::WHITE } else { P.accent };
+        let color = if r(7) < 0.3 { theme::bright() } else { theme::c().violet };
         painter.rect_filled(Rect::from_center_size(Pos2::new(x, y), Vec2::splat(size)), CornerRadius::ZERO, color);
     }
 }

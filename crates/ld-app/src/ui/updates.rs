@@ -2,6 +2,7 @@
 //! newer version is out, and the setting for checking at start. The asking is
 //! done by [`crate::update`].
 
+use super::controls::{self, Btn};
 use super::dialogs::Dialog;
 use super::{App, theme};
 use crate::settings::portable_root;
@@ -41,8 +42,8 @@ impl App {
 /// Beside the menus, once a newer version is known of. It opens the window.
 pub(super) fn menu_note(app: &mut App, ui: &mut Ui) {
     let Some(Answer::Newer(version)) = &app.update_answer else { return };
-    let text = RichText::new(format!("Wren {version} is out")).color(theme::ACCENT);
-    if ui.button(text).on_hover_text("See how to get it").clicked() {
+    let words = format!("Wren {version} is out");
+    if controls::chip_response(ui, true, &words, 0.0).on_hover_text("See how to get it").clicked() {
         app.dialog = Some(Dialog::Update);
     }
 }
@@ -58,7 +59,7 @@ fn how_to_install(portable: bool) -> &'static str {
 pub(super) fn window(app: &mut App, ctx: &egui::Context) -> Option<Dialog> {
     const RUNNING: &str = env!("CARGO_PKG_VERSION");
     let mut close = false;
-    let modal = egui::Modal::new(Id::unique("updates")).show(ctx, |ui| {
+    let modal = controls::modal(Id::unique("updates")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.heading("Check for updates");
         ui.add_space(8.0);
@@ -75,31 +76,30 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) -> Option<Dialog> {
             }
             None => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    controls::busy(ui);
                     ui.label("Asking GitHub...");
                 });
             }
         }
         ui.add_space(12.0);
         let mut at_start = app.settings.check_updates;
-        if ui.checkbox(&mut at_start, "Check when Wren starts").changed() {
+        if controls::check(ui, &mut at_start, "Check when Wren starts").changed() {
             app.set_check_updates(at_start);
         }
         ui.label(
-            RichText::new("Wren goes online only to check, when you ask or with this ticked.")
-                .size(11.0)
-                .color(theme::TEXT_DIM),
+            RichText::new("Wren goes online only to check, when you ask or with this on.")
+                .size(12.0)
+                .color(theme::c().dim),
         );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        controls::footer(ui, |ui| {
             let offer = matches!(app.update_answer, Some(Answer::Newer(_) | Answer::Failed(_)));
-            if offer && ui.button("Open the download page").clicked() {
+            if offer && ui.add(Btn::main("Open the download page")).clicked() {
                 if let Err(e) = update::open_page(update::DOWNLOAD_PAGE) {
                     app.report_error(e);
                 }
                 close = true;
             }
-            close |= ui.button("Close").clicked();
+            close |= ui.add(if offer { Btn::quiet("Close") } else { Btn::main("Close") }).clicked();
         });
     });
     (!close && !modal.should_close()).then_some(Dialog::Update)

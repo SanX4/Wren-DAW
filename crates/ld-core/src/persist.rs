@@ -4,13 +4,14 @@
 //! can be moved or copied as a unit.
 
 use crate::edit::clamp_fades;
+use crate::home::ProjectFolder;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// New projects are saved as `.wren`.
 pub const PROJECT_EXTENSION: &str = "wren";
@@ -69,9 +70,13 @@ pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
         1
     };
     let base = parent_dir(path);
+    let home = ProjectFolder::of(path);
     for media in &mut stored.media {
         if let Ok(relative) = media.path.strip_prefix(&base) {
             media.path = relative.to_path_buf();
+        } else if let Some(relative) = media.path.strip_prefix(home.root()).ok().filter(|_| home.is_sorted()) {
+            // From `Saves`, the audio is one folder up.
+            media.path = Path::new("..").join(relative);
         }
     }
     let json = serde_json::to_string_pretty(&stored)?;
@@ -103,11 +108,26 @@ pub fn load(path: &Path) -> Result<Project, PersistError> {
     let base = parent_dir(path);
     for media in &mut project.media {
         if media.path.is_relative() {
-            media.path = base.join(&media.path);
+            media.path = resolve(&base, &media.path);
         }
     }
     sanitize(&mut project);
     Ok(project)
+}
+
+/// `relative` as seen from `base`, without the `..` it may start with, so that
+/// one file always has one path.
+fn resolve(base: &Path, relative: &Path) -> PathBuf {
+    let mut path = base.to_path_buf();
+    for part in relative.components() {
+        match part {
+            Component::ParentDir if path.file_name().is_some() => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    path
 }
 
 /// The version is checked before decoding so a newer file gets a clear message.
@@ -365,6 +385,28 @@ pub(crate) mod tests {
         save(&project, &file).unwrap();
         let loaded = load(&file).unwrap();
         assert_eq!(project, loaded);
+    }
+
+    #[test]
+    fn a_project_with_its_own_folder_moves_with_all_its_audio() {
+        let (first, moved) = (TempDir::new(), TempDir::new());
+        let file = crate::home::create(&first.0.join("Song")).unwrap();
+        let home = ProjectFolder::of(&file);
+        let mut project = Project::default();
+        let (loop_file, take) = (home.imported().join("loop.wav"), home.recordings().join("take.wav"));
+        let elsewhere = first.0.join("library").join("x.wav");
+        for path in [&loop_file, &take, &elsewhere] {
+            project.add_media(path.clone(), 1.0, 1, 44_100);
+        }
+        save(&project, &file).unwrap();
+        let paths = |file: &Path| load(file).unwrap().media.into_iter().map(|m| m.path).collect::<Vec<_>>();
+        assert_eq!(paths(&file), [loop_file, take, elsewhere.clone()], "each comes back as it was");
+
+        // The folder goes somewhere else and gets another name.
+        let root = moved.0.join("Renamed");
+        fs::rename(first.0.join("Song"), &root).unwrap();
+        let there = paths(&root.join("Saves").join("Song.wren"));
+        assert_eq!(there, [root.join("Imported audio").join("loop.wav"), root.join("Recordings").join("take.wav"), elsewhere]);
     }
 
     #[test]

@@ -21,7 +21,8 @@ Rules that decide a review:
 - `ld-core` has no audio or interface code.
 - New third-party code needs a licence that fits GPL-3.0-only.
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the layout and where new features go. The
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the layout and where new
+features go, and [docs/DESIGN.md](docs/DESIGN.md) how the program looks. The
 `ui-test` build feature saves a picture of the app's own window; its options are listed at the top of
 `crates/ld-app/src/ui/screenshot.rs`.
 

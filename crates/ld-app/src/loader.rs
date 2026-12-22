@@ -1,6 +1,7 @@
 //! Decodes audio on worker threads so the UI stays responsive.
 
 use ld_core::TrackId;
+use ld_core::home::ProjectFolder;
 use ld_engine::LoadedMedia;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -36,7 +37,7 @@ pub struct Request {
     pub purpose: Purpose,
     /// The project folder to copy the file into, once it has been read. The
     /// result then names the copy.
-    pub copy_to: Option<PathBuf>,
+    pub copy_to: Option<ProjectFolder>,
 }
 
 pub struct Loaded {
@@ -78,8 +79,8 @@ impl Loader {
                         .and_then(|r| r.map_err(|e| e.to_string()));
                     // Only a file that can be read is worth keeping.
                     let mut copy_error = None;
-                    if let (Ok(_), Some(folder)) = (&result, &request.copy_to) {
-                        match ld_core::files::bring_in(&request.path, folder, &mut |_| true) {
+                    if let (Ok(_), Some(home)) = (&result, &request.copy_to) {
+                        match ld_core::files::bring_in(&request.path, home, &mut |_| true) {
                             Ok(copy) => request.path = copy,
                             Err(e) => copy_error = Some(e.to_string()),
                         }

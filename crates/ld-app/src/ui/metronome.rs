@@ -8,10 +8,9 @@
 use super::theme;
 use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
-const P: &theme::Palette = &theme::PRACTICE;
-const STEEL: Color32 = Color32::from_rgb(206, 206, 206);
-const STEEL_DARK: Color32 = Color32::from_rgb(116, 116, 116);
-const BONE: Color32 = Color32::from_rgb(188, 188, 188);
+const STEEL: Color32 = Color32::from_rgb(222, 222, 228);
+const STEEL_DARK: Color32 = Color32::from_rgb(122, 122, 132);
+const BONE: Color32 = Color32::from_rgb(206, 206, 212);
 
 /// How far the sword leans at the end of its swing, in radians.
 const REACH: f32 = 0.42;
@@ -77,18 +76,24 @@ pub(super) fn draw(painter: &Painter, rect: Rect, pose: Pose) {
     }
 }
 
-/// A slab with cut corners.
+/// A rounded slab.
 fn foot(painter: &Painter, rect: Rect) {
-    let (l, r, b) = (rect.left() + 8.0, rect.right() - 8.0, rect.bottom());
-    let slab = [(l, b), (l, b - 8.0), (l + 8.0, b - 16.0), (r - 8.0, b - 16.0), (r, b - 8.0), (r, b)];
-    let points = slab.map(|(x, y)| Pos2::new(x, y)).to_vec();
-    painter.add(Shape::convex_polygon(points, P.control, Stroke::new(2.0, P.edge)));
+    let slab = Rect::from_min_max(Pos2::new(rect.left() + 12.0, rect.bottom() - 15.0), Pos2::new(rect.right() - 12.0, rect.bottom()));
+    painter.rect_filled(slab, CornerRadius::same(7), theme::c().wood_edge);
+}
+
+/// A filled shape whose corners are round by `radius`.
+fn rounded(painter: &Painter, points: Vec<Pos2>, radius: f32, color: Color32) {
+    for &at in &points {
+        painter.circle_filled(at, radius, color);
+    }
+    painter.add(Shape::convex_polygon(points, color, Stroke::new(2.0 * radius, color)));
 }
 
 /// The coffin's outline, `inset` pixels in from its edge.
 fn outline(rect: Rect, inset: f32) -> Vec<Pos2> {
     let cx = rect.center().x;
-    let (top, bottom) = (rect.top() + inset, rect.bottom() - 16.0 - inset);
+    let (top, bottom) = (rect.top() + inset, rect.bottom() - 14.0 - inset);
     let shoulder = rect.top() + 62.0;
     [(34.0, top), (70.0, shoulder), (42.0, bottom)]
         .into_iter()
@@ -106,11 +111,15 @@ fn coffin(painter: &Painter, rect: Rect) {
         let p = outline(rect, inset);
         vec![p[0], p[2], p[4], p[5], p[3], p[1]]
     };
-    painter.add(Shape::convex_polygon(ring(0.0), P.control, Stroke::new(2.0, P.edge)));
-    painter.add(Shape::convex_polygon(ring(7.0), P.panel, Stroke::new(1.0, P.border)));
-    for at in outline(rect, 12.0) {
-        painter.circle_filled(at, 2.5, STEEL_DARK);
-    }
+    let t = theme::c();
+    rounded(painter, ring(9.0), 9.0, t.wood_edge);
+    rounded(painter, ring(11.0), 9.0, t.wood);
+    rounded(painter, ring(17.0), 6.0, t.wood_inside);
+}
+
+/// The violet that shows on the dark inside, in either theme.
+fn violet() -> Color32 {
+    theme::of(true).violet
 }
 
 /// Notches on an arc. Those the sword passes light up.
@@ -120,7 +129,7 @@ fn marks(painter: &Painter, pivot: Pos2, radius: f32, angle: f32, power: f32) {
         let near = (1.0 - (at - angle).abs() / 0.26).max(0.0) * power;
         let dir = Vec2::new(at.sin(), -at.cos());
         let long = if i % 3 == 0 { 10.0 } else { 6.0 };
-        let color = theme::mix(P.edge, P.accent, near);
+        let color = theme::mix(theme::mix(theme::c().wood_inside, STEEL_DARK, 0.6), violet(), near);
         painter.line_segment([pivot + dir * radius, pivot + dir * (radius + long)], Stroke::new(2.0, color));
     }
 }
@@ -139,7 +148,7 @@ fn sword(painter: &Painter, pivot: Pos2, angle: f32, length: f32, pose: Pose) ->
     polygon(&[(0.0, 0.0), (guard, 0.0), (guard, 4.5), (0.0, 2.5)], STEEL);
     polygon(&[(0.0, 0.0), (guard, 0.0), (guard, -4.5), (0.0, -2.5)], STEEL_DARK);
     // Grip, crossguard with swept ends, pommel.
-    painter.line_segment([at(guard, 0.0), at(length - 4.0, 0.0)], Stroke::new(5.0, P.control_active));
+    painter.line_segment([at(guard, 0.0), at(length - 4.0, 0.0)], Stroke::new(5.0, theme::mix(theme::c().wood_inside, STEEL_DARK, 0.4)));
     for i in 0..3 {
         let up = guard + 8.0 + i as f32 * 6.0;
         painter.line_segment([at(up, -3.0), at(up + 2.0, 3.0)], Stroke::new(1.0, STEEL_DARK));
@@ -155,7 +164,7 @@ fn sword(painter: &Painter, pivot: Pos2, angle: f32, length: f32, pose: Pose) ->
     let mid = 34.0 + (guard - 62.0) * pose.weight.clamp(0.0, 1.0);
     let pick = [(-13.0, 0.0), (-4.0, 8.5), (6.0, 10.5), (9.5, 6.0), (10.0, 0.0), (9.5, -6.0), (6.0, -10.5), (-4.0, -8.5)];
     let points = pick.iter().map(|&(along, side)| at(mid + along, side)).collect();
-    painter.add(Shape::convex_polygon(points, P.accent, Stroke::new(1.5, P.background)));
+    painter.add(Shape::convex_polygon(points, violet(), Stroke::new(1.5, theme::c().wood_inside)));
     pommel
 }
 
@@ -186,14 +195,14 @@ fn skull(painter: &Painter, top: Pos2, hit: f32, power: f32) {
     for (column, row, columns, rows, more) in [(2.0, 5.0, 9.0, 4.0, 0.0), (3.0, 9.0, 7.0, 4.0, drop)] {
         let min = Pos2::new(left + column * CELL, top.y + row * CELL);
         let back = Rect::from_min_size(min, Vec2::new(columns * CELL, rows * CELL + more));
-        painter.rect_filled(back, CornerRadius::ZERO, P.background);
+        painter.rect_filled(back, CornerRadius::ZERO, theme::c().wood_inside);
     }
     pixels(&JAW, top.y + 12.0 * CELL + drop);
     pixels(&SKULL, top.y);
     // The eyes: dark when stopped, dim while it runs, full on the beat.
     let glow = power * (0.30 + 0.70 * hit);
     if glow > 0.01 {
-        let color = theme::mix(P.background, P.accent, glow);
+        let color = theme::mix(theme::c().wood_inside, violet(), glow);
         for column in [3.0, 8.0] {
             let min = Pos2::new(left + column * CELL, top.y + 6.0 * CELL);
             painter.rect_filled(Rect::from_min_size(min, Vec2::splat(2.0 * CELL)), CornerRadius::ZERO, color);
@@ -214,7 +223,7 @@ fn sparks(painter: &Painter, from: Pos2, side: f32, age: f32, first: bool) {
         let dir = Vec2::angled(-0.5 + spread * 0.9) * Vec2::new(side, 1.0);
         let far = (16.0 + 13.0 * ((i * 5 % 7) as f32 / 6.0)) * theme::ease_out(s);
         let pos = from + dir * (6.0 + far) + Vec2::new(0.0, 22.0 * s * s);
-        let color = if i % 2 == 0 { Color32::WHITE } else { P.accent };
+        let color = if i % 2 == 0 { theme::bright() } else { theme::c().violet };
         painter.rect_filled(Rect::from_center_size(pos, Vec2::splat(4.0 * (1.0 - s))), CornerRadius::ZERO, color);
     }
 }

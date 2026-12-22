@@ -1,154 +1,150 @@
 //! The mixer: one channel strip per track, plus the master.
 
+use super::controls::{self, Bit};
+use super::toolbar::MARGIN;
 use super::{App, theme, tracks};
-use eframe::egui::{self, CornerRadius, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
+use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use ld_core::TrackId;
 
-const STRIP_WIDTH: f32 = 92.0;
+const STRIP_WIDTH: f32 = 172.0;
+const MASTER_WIDTH: f32 = 132.0;
+/// The column of buttons at the left of a strip.
+const LEFT: f32 = 92.0;
+const PAD: f32 = 10.0;
 
 /// Slides open and closed with Ctrl+M.
 pub(super) fn show(app: &mut App, ui: &mut Ui) {
     let mut open = app.show_mixer;
+    let margin = egui::Margin { left: MARGIN as i8, right: MARGIN as i8, top: 0, bottom: MARGIN as i8 };
     egui::Panel::bottom("mixer")
         .resizable(true)
         .drag_to_open(false)
-        .default_size(250.0)
-        .size_range(190.0..=440.0)
+        .default_size(238.0)
+        .size_range(226.0..=440.0)
+        .frame(egui::Frame::NONE.inner_margin(margin))
+        .show_separator_line(false)
         .show_collapsible(ui, &mut open, |ui| {
-            let height = ui.available_height();
-            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    strip(app, ui, None, height);
-                    ui.separator();
-                    let ids: Vec<TrackId> = app.session.project.tracks.iter().map(|t| t.id).collect();
-                    for id in ids {
-                        strip(app, ui, Some(id), height);
-                    }
+            let island = ui.max_rect();
+            ui.painter().rect_filled(island, CornerRadius::same(controls::ISLAND), theme::c().island);
+            let inner = island.shrink(PAD);
+            let mut inside = ui.new_child(UiBuilder::new().max_rect(inner));
+            egui::ScrollArea::horizontal()
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(&mut inside, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        strip(app, ui, None, inner.height());
+                        ui.add_space(4.0);
+                        let ids: Vec<TrackId> = app.session.project.tracks.iter().map(|t| t.id).collect();
+                        for id in ids {
+                            strip(app, ui, Some(id), inner.height());
+                        }
+                    });
                 });
-            });
+            ui.allocate_rect(island, Sense::hover());
         });
     app.show_mixer = open;
 }
 
-/// Mute, solo and record-arm. Arming is fixed while recording.
-fn toggle_row(ui: &mut Ui, [mute, solo, armed]: [&mut bool; 3], recording: bool) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add_space(2.0);
-        if theme::toggle(ui, *mute, "M", theme::MUTE, "Mute") {
-            *mute = !*mute;
-        }
-        if theme::toggle(ui, *solo, "S", theme::SOLO, "Solo") {
-            *solo = !*solo;
-        }
-        ui.add_enabled_ui(!recording, |ui| {
-            if theme::toggle(ui, *armed, "R", theme::RECORD, "Arm for recording") {
-                *armed = !*armed;
-            }
-        });
-    });
-}
-
 /// One channel strip. `None` is the master bus.
 fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(STRIP_WIDTH, height - 4.0), Sense::hover());
-    let (name, color) = match id {
-        None => ("MASTER".to_string(), theme::TEXT_DIM),
+    let t = theme::c();
+    let width = if id.is_some() { STRIP_WIDTH } else { MASTER_WIDTH };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let (name, color, db) = match id {
+        None => ("Master".to_string(), t.master, app.session.project.master.volume_db),
         Some(id) => match app.session.project.track(id) {
-            Some(t) => (t.name.clone(), theme::color(t.color)),
+            Some(track) => (track.name.clone(), theme::color(track.color), track.volume_db),
             None => return,
         },
     };
     let selected = id.is_some() && app.session.selected_track == id;
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(3), if selected { theme::PANEL_SELECTED } else { theme::LANE });
-    painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
-    painter.rect_filled(
-        Rect::from_min_size(rect.min, Vec2::new(rect.width(), 4.0)),
-        CornerRadius::same(2),
-        color,
-    );
-
-    let builder = UiBuilder::new()
-        .max_rect(rect.shrink2(Vec2::new(5.0, 7.0)))
-        .layout(Layout::top_down(egui::Align::Center))
-        .id_salt(("mixer-strip", id));
-    let mut ui = ui.new_child(builder);
-    let ui = &mut ui;
-
-    let label = egui::Label::new(egui::RichText::new(name).strong().size(12.0))
-        .truncate()
-        .selectable(false)
-        .sense(Sense::click());
-    if ui.add(label).clicked() && id.is_some() {
+    let on = theme::fade(ui.ctx(), response.id.with("on"), selected);
+    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+    let rest = if id.is_none() { t.well } else { theme::mix(t.island, t.row, hover) };
+    ui.painter().rect_filled(rect, CornerRadius::same(14), theme::mix(rest, t.row_on, on));
+    if response.clicked() && id.is_some() {
         app.session.selected_track = id;
     }
 
+    let inner = rect.shrink2(Vec2::new(12.0, 9.0));
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)).id_salt(("mixer-strip", id)));
+    let ui = &mut ui;
+    ui.set_clip_rect(ui.clip_rect().intersect(rect));
+    if selected || id.is_none() {
+        controls::row_colors(ui);
+    }
+
+    // The name, with its colour before it and its volume after it.
+    let line = inner.top() + 8.0;
+    ui.painter().circle_filled(Pos2::new(inner.left() + 4.5, line), 4.5, color);
+    let words = ui.painter().text(
+        Pos2::new(inner.right(), line),
+        egui::Align2::RIGHT_CENTER,
+        theme::format_db(db).trim_end_matches(" dB"),
+        theme::regular(11.5),
+        t.dim,
+    );
+    let place = Rect::from_min_max(Pos2::new(inner.left() + 17.0, inner.top()), Pos2::new(words.left() - 6.0, inner.top() + 16.0));
+    let mut label = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
+    label.add(egui::Label::new(RichText::new(name).font(theme::semibold(13.0))).truncate().selectable(false));
+
+    let body = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + 26.0), inner.max);
+    let recording = app.recording_from.is_some();
+    // From the top: effects, routing, pan, and the three round buttons,
+    // spread over the height.
+    let spread = ((body.height() - 26.0 * 4.0 - 30.0) / 4.0).clamp(3.0, 12.0);
+    let mut left = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(body.min, Vec2::new(LEFT, body.height()))).layout(Layout::top_down(Align::Min)));
+    left.spacing_mut().item_spacing = Vec2::new(5.0, spread);
     let fx_count = app.session.project.fx_chain(id).map_or(0, Vec::len);
     let fx_label = if fx_count == 0 { "FX".to_string() } else { format!("FX {fx_count}") };
-    if theme::toggle(ui, fx_count > 0, &fx_label, theme::ACCENT, "Effect chain") {
+    let fx_width = if id.is_some() { LEFT } else { 64.0 };
+    if controls::chip_response(&mut left, false, &fx_label, fx_width).on_hover_text("Effect chain").clicked() {
         app.fx_window = Some(id);
         app.fx_selected = None;
     }
-
-    let recording = app.recording_from.is_some();
-    match id {
-        Some(id) => {
-            routing(app, ui, id);
-            let Some(track) = app.session.project.track_mut(id) else { return };
+    if let Some(id) = id {
+        routing(app, &mut left, id);
+        let Some(track) = app.session.project.track_mut(id) else { return };
+        left.horizontal(|ui| {
+            controls::pan_knob(ui, &mut track.pan, color);
             tracks::pan_drag(ui, &mut track.pan);
-            toggle_row(ui, [&mut track.mute, &mut track.solo, &mut track.armed], recording);
-        }
-        // The master has none of these; hidden copies keep its fader level
-        // with the track faders.
-        None => {
-            ui.scope(|ui| {
-                ui.set_invisible();
-                routing_placeholder(ui);
-                tracks::pan_drag(ui, &mut 0.0);
-                toggle_row(ui, [&mut false, &mut false, &mut false], true);
-            });
-        }
+        });
+        left.horizontal(|ui| {
+            for (which, on) in [(Bit::Mute, &mut track.mute), (Bit::Solo, &mut track.solo), (Bit::Arm, &mut track.armed)] {
+                // Arming is fixed while recording.
+                ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
+                    if controls::bit(ui, *on, which) {
+                        *on = !*on;
+                    }
+                });
+            }
+        });
     }
 
-    let travel = (ui.available_height() - 18.0).max(40.0);
     let (clip_lamp, peak, hold) = app
         .levels
         .get(&id)
         .map_or((false, [0.0; 2], [0.0; 2]), |l| (l.clipped, l.peak, l.hold));
-    let mut reset_lamp = false;
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        let volume = match id {
-            Some(id) => match app.session.project.track_mut(id) {
-                Some(t) => &mut t.volume_db,
-                None => return,
-            },
-            None => &mut app.session.project.master.volume_db,
-        };
-        theme::fader(ui, volume, Vec2::new(30.0, travel));
-        ui.add_space(6.0);
-        let (meter, response) = ui.allocate_exact_size(Vec2::new(16.0, travel), Sense::click());
-        theme::meter(ui, meter, peak, hold, clip_lamp);
-        reset_lamp = response.clicked();
-    });
-    if reset_lamp {
+    let meter = Rect::from_min_max(Pos2::new(inner.right() - 12.0, body.top()), body.max);
+    controls::meter(ui, meter, peak, hold, clip_lamp, color);
+    let lamp = ui.interact(meter, egui::Id::unique(("mixer-meter", id)), Sense::click());
+    if lamp.clicked() {
         if let Some(level) = app.levels.get_mut(&id) {
             level.clipped = false;
         }
     }
-    let db = match id {
-        Some(id) => app.session.project.track(id).map_or(0.0, |t| t.volume_db),
-        None => app.session.project.master.volume_db,
+    let volume = match id {
+        Some(id) => match app.session.project.track_mut(id) {
+            Some(t) => &mut t.volume_db,
+            None => return,
+        },
+        None => &mut app.session.project.master.volume_db,
     };
-    ui.label(egui::RichText::new(theme::format_db(db)).size(10.5).color(theme::TEXT_DIM));
-}
-
-/// What a track's routing row takes up, for the master strip to match.
-fn routing_placeholder(ui: &mut Ui) {
-    let _ = ui.button("Master");
-    let _ = ui.button("Sends");
+    let place = Rect::from_min_max(Pos2::new(meter.left() - 34.0, body.top()), Pos2::new(meter.left() - 8.0, body.bottom()));
+    let mut fader = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Min)));
+    controls::fader(&mut fader, volume, place.size(), color);
 }
 
 /// Where a track plays into, and its sends.
@@ -168,9 +164,11 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
     let shown = current.map_or_else(|| "Master".to_string(), name);
 
     let mut output = None;
-    egui::ComboBox::from_id_salt(("output", id))
-        .width(STRIP_WIDTH - 14.0)
-        .selected_text(egui::RichText::new(shown).size(11.0))
+    small_pills(ui);
+    controls::combo(("output", id))
+        .width(LEFT)
+        .truncate()
+        .selected_text(RichText::new(shown).font(theme::medium(12.0)))
         .show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "Master").clicked() {
                 output = Some(None);
@@ -189,30 +187,27 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
     }
 
     let label = if sends.is_empty() { "Sends".to_string() } else { format!("Sends {}", sends.len()) };
-    ui.menu_button(egui::RichText::new(label).size(11.0), |ui| {
-        ui.set_min_width(260.0);
+    let button = egui::Button::new(RichText::new(label).font(theme::medium(12.0))).min_size(Vec2::new(LEFT, 26.0));
+    controls::menu(ui, button, |ui| {
         let mut remove = None;
         if sends.is_empty() {
-            ui.label(egui::RichText::new("A send plays a copy of this track into another track too.").color(theme::TEXT_DIM));
+            controls::menu_note(ui, "A send plays a copy of this track into another track too.");
         }
         for (target, name) in &sends {
             ui.horizontal(|ui| {
-                ui.add_sized([70.0, 18.0], egui::Label::new(name.as_str()).truncate());
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_sized([80.0, 28.0], egui::Label::new(name.as_str()).truncate());
                 let Some(send) = app.session.project.send_mut(id, *target) else { return };
-                ui.add(
-                    egui::Slider::new(&mut send.volume_db, ld_core::MIN_VOLUME_DB..=ld_core::MAX_VOLUME_DB)
-                        .fixed_decimals(1)
-                        .suffix(" dB"),
-                )
-                .on_hover_text("Send level");
+                controls::fader(ui, &mut send.volume_db, Vec2::new(120.0, 22.0), theme::c().violet);
+                ui.add_sized([56.0, 28.0], egui::Label::new(theme::format_db(send.volume_db)));
                 let mut pre = send.pre_fader;
-                if ui.checkbox(&mut pre, "Pre").on_hover_text("Taken before the fader and pan").changed() {
+                if controls::check(ui, &mut pre, "Pre").on_hover_text("Taken before the fader and pan").changed() {
                     app.session.begin("Change send");
                     if let Some(send) = app.session.project.send_mut(id, *target) {
                         send.pre_fader = pre;
                     }
                 }
-                if ui.small_button("Remove").clicked() {
+                if ui.add(controls::Btn::quiet("Remove").height(28.0)).clicked() {
                     remove = Some(*target);
                 }
             });
@@ -231,7 +226,7 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
             .collect();
         ui.menu_button("Add send to", |ui| {
             if open.is_empty() {
-                ui.label(egui::RichText::new("No track it could send to without a loop.").color(theme::TEXT_DIM));
+                controls::menu_note(ui, "No track it could send to without a loop.");
             }
             for (target, name) in &open {
                 if ui.button(name).clicked() {
@@ -242,4 +237,15 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
             }
         });
     });
+}
+
+/// Lists and menu buttons as small as the chips beside them.
+pub(super) fn small_pills(ui: &mut Ui) {
+    ui.spacing_mut().interact_size.y = 26.0;
+    ui.spacing_mut().button_padding = Vec2::new(11.0, 4.0);
+    let w = &mut ui.visuals_mut().widgets;
+    for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        state.corner_radius = CornerRadius::same(13);
+        state.fg_stroke.color = theme::c().dim;
+    }
 }

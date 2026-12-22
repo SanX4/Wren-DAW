@@ -5,10 +5,11 @@
 //! added to the fader and pan knob, so a lane draws their sum and turns a
 //! height the user picks back into what the envelope must hold.
 
+use super::controls::{Icon, Tone};
 use super::arrange::Drag;
 use super::{App, theme};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Layout, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
+    self, Align2, Color32, CursorIcon, FontId, Id, Layout, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
     UiBuilder, Vec2,
 };
 use ld_core::{
@@ -310,7 +311,7 @@ pub(super) fn lane_menu(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoT
         ui.close();
     }
     ui.separator();
-    ui.label(egui::RichText::new("Click to add a point, drag to move it, right-click it to delete.").color(theme::TEXT_DIM));
+    ui.label(egui::RichText::new("Click to add a point, drag to move it, right-click it to delete.").color(theme::c().dim));
 }
 
 /// Ticks for every setting of a track or the master, to show or hide lanes.
@@ -328,9 +329,8 @@ pub(super) fn choose_menu(app: &mut App, ui: &mut Ui, owner: Owner) {
         .collect();
     let mut toggled = None;
     for (target, name, shown, used) in &rows {
-        let mut on = *shown;
         let label = if *used { format!("{name}  (automated)") } else { name.clone() };
-        if ui.checkbox(&mut on, label).changed() {
+        if super::controls::menu_line(ui, Some(*shown), &label, "", true).clicked() {
             toggled = Some(target.clone());
         }
     }
@@ -349,32 +349,32 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoTarg
             app.session.selected_track = owner;
         }
     }
-    background.context_menu(|ui| lane_menu(app, ui, owner, target));
+    super::controls::context_menu(&background, |ui| lane_menu(app, ui, owner, target));
 
     let project = &app.session.project;
-    let color = owner.and_then(|id| project.track(id)).map_or(theme::TEXT_DIM, |t| theme::color(t.color));
-    let painter = ui.painter_at(visible);
-    painter.rect_filled(row, CornerRadius::ZERO, theme::shade(theme::PANEL, 0.7));
-    painter.rect_filled(Rect::from_min_size(row.min, Vec2::new(5.0, row.height())), CornerRadius::ZERO, color);
-    painter.hline(row.x_range(), row.bottom(), Stroke::new(1.0, theme::BORDER));
-
+    let depth = owner.map_or(0, |id| app.view.depth_of(project, id));
     let used = project.envelope(owner, target).is_some();
+    let color = owner.and_then(|id| project.track(id)).map_or(theme::c().master, |t| theme::color(t.color));
+    let color = if used { color } else { theme::c().dim };
     let title = name(project, owner, target);
     let value = value_text(project, owner, target, app.position());
-    let content = Rect::from_min_max(row.min + Vec2::new(26.0, 3.0), row.max - Vec2::new(8.0, 3.0));
+    let left = row.left() + 38.0 + depth as f32 * 12.0;
+    Icon::Sliders.paint(&ui.painter_at(visible), Pos2::new(left - 10.0, row.center().y), 16.0, color);
+    let content = Rect::from_min_max(Pos2::new(left + 6.0, row.top()), Pos2::new(row.right() - 16.0, row.bottom()));
     // Laid out from the right, so a long name is shortened instead of running
     // into the value.
     let mut child = ui.new_child(
         UiBuilder::new().max_rect(content).layout(Layout::right_to_left(egui::Align::Center)).id_salt(("auto", owner, target)),
     );
     child.set_clip_rect(visible);
-    child.spacing_mut().item_spacing.x = 4.0;
-    if child.small_button("X").on_hover_text("Hide this lane. Its points still play.").clicked() {
+    child.spacing_mut().item_spacing.x = 6.0;
+    let hint = "Hide this lane. Its points still play.";
+    if super::controls::round(&mut child, Icon::Close, 26.0, Tone::Quiet { on: false }, hint).clicked() {
         toggle(app, owner, target);
     }
-    child.label(egui::RichText::new(value).size(10.0).color(theme::TEXT_DIM));
+    child.label(egui::RichText::new(value).size(11.5).color(theme::c().dim));
     child.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
-        let text = egui::RichText::new(title).color(if used { theme::TEXT } else { theme::TEXT_DIM });
+        let text = egui::RichText::new(title).color(if used { theme::c().text } else { theme::c().dim });
         ui.add(egui::Label::new(text).truncate().selectable(false)).on_hover_text(if used {
             "This setting follows the line. Click in the lane to add a point, drag one to move it, right-click it to delete."
         } else {
@@ -395,21 +395,20 @@ pub(super) fn paint(app: &App, painter: &Painter, rect: Rect) {
 fn paint_lane(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &AutoTarget, lane: Rect) {
     let project = &app.session.project;
     let view = &app.view;
-    painter.hline(rect.x_range(), lane.bottom(), Stroke::new(1.0, theme::shade(theme::BORDER, 0.8)));
     let Some(kind) = kind(project, owner, target) else { return };
-    let base = owner.and_then(|id| project.track(id)).map_or(theme::TEXT, |t| theme::color(t.color));
-    let line = theme::shade(base, 1.5);
+    let base = owner.and_then(|id| project.track(id)).map_or(theme::c().master, |t| theme::color(t.color));
+    let line = base;
 
     let Some(envelope) = project.envelope(owner, target) else {
         // Without points, the setting as it is, and how to begin.
         let y = y_of(lane, resting_height(kind));
-        painter.hline(rect.x_range(), y, Stroke::new(1.0, theme::mix(theme::MUTED, base, 0.5)));
+        painter.hline(rect.x_range(), y, Stroke::new(1.0, theme::mix(theme::c().raised_hover, base, 0.5)));
         painter.text(
-            Pos2::new(rect.left() + 8.0, lane.top() + 3.0),
+            Pos2::new(rect.left() + 12.0, lane.top() + 7.0),
             Align2::LEFT_TOP,
             "Click to add a point",
-            FontId::proportional(10.0),
-            theme::TEXT_DIM,
+            FontId::proportional(11.0),
+            theme::c().dim,
         );
         return;
     };
@@ -438,7 +437,7 @@ fn paint_lane(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &A
             ));
         }
     }
-    painter.add(Shape::line(samples, Stroke::new(1.5, line)));
+    painter.add(Shape::line(samples, Stroke::new(2.0, line)));
 
     let dragged = match &app.drag {
         Some(Drag::Point { owner: o, target: t, index, .. }) if *o == owner && t == target => Some(*index),
@@ -451,14 +450,14 @@ fn paint_lane(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &A
         }
         let near = hovered.is_some_and(|p| p.distance(point) <= GRAB);
         let active = dragged == Some(index) || near;
-        let radius = if active { 5.0 } else { 3.5 };
-        painter.circle(point, radius, if active { Color32::WHITE } else { line }, Stroke::new(1.0, theme::BACKGROUND));
+        let radius = if active { 6.0 } else { 4.5 };
+        painter.circle(point, radius, theme::c().point, Stroke::new(2.0, line));
         if active {
             let height = shown_height(kind, envelope.points[index].value);
             let label = describe(kind, height);
             let above = point.y - lane.top() > 16.0;
             let at = point + Vec2::new(8.0, if above { -12.0 } else { 4.0 });
-            painter.text(at, Align2::LEFT_TOP, label, FontId::proportional(11.0), theme::TEXT);
+            painter.text(at, Align2::LEFT_TOP, label, FontId::proportional(11.0), theme::c().text);
         }
     }
 }

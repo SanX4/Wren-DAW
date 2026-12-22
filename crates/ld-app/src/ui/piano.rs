@@ -1,9 +1,10 @@
 //! The piano roll: a window for drawing and editing a MIDI item's notes, with
 //! a lane below for how hard each note is played.
 
+use super::controls;
 use super::{App, theme};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, Modifiers, MouseWheelUnit, PointerButton,
+    self, Align2, Color32, CornerRadius, CursorIcon, Event, Id, Key, Modifiers, MouseWheelUnit, PointerButton,
     Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use ld_core::midi::sort_notes;
@@ -65,8 +66,8 @@ impl PianoRoll {
             selected: BTreeSet::new(),
             zoom: 0.0,
             scroll: 0.0,
-            // Middle C a little below the top.
-            top: (127.0 - 84.0) * ROW,
+            // Middle C in the lower half.
+            top: (127.0 - 79.0) * ROW,
             grid: 0.25,
             snap: true,
             length: 0.0,
@@ -144,15 +145,16 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     };
     let title = format!("Piano roll: {}", clip.name);
     let mut open = true;
-    let response = egui::Window::new(title)
+    let response = controls::window(&title)
         .id(Id::unique("piano-roll"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(true)
-        .default_size([820.0, 460.0])
+        .default_size([820.0, 480.0])
         .min_size([360.0, 240.0])
         .default_pos([160.0, 140.0])
-        .show(ctx, |ui| contents(app, ui));
+        .show(ctx, |ui| {
+            controls::title(ui, &title, ui.available_width(), &mut open);
+            contents(app, ui);
+        });
     if !open {
         app.piano = None;
         return;
@@ -168,17 +170,17 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
 
 fn contents(app: &mut App, ui: &mut Ui) {
     toolbar(app, ui);
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
     let Some(piano) = &mut app.piano else { return };
     let Some(clip) = app.session.project.clip(piano.clip) else { return };
     let (offset, length) = (clip.offset, clip.length);
 
-    let notes_area = Rect::from_min_max(area.min, Pos2::new(area.right(), area.bottom() - VELOCITY_HEIGHT - 4.0));
+    let notes_area = Rect::from_min_max(area.min, Pos2::new(area.right(), area.bottom() - VELOCITY_HEIGHT - 8.0));
     let keys = Rect::from_min_max(notes_area.min, Pos2::new(notes_area.left() + KEYS_WIDTH, notes_area.bottom()));
     let grid = Rect::from_min_max(Pos2::new(keys.right(), notes_area.top()), notes_area.max);
-    let velocity = Rect::from_min_max(Pos2::new(grid.left(), notes_area.bottom() + 4.0), area.max);
+    let velocity = Rect::from_min_max(Pos2::new(grid.left(), notes_area.bottom() + 8.0), area.max);
     if piano.zoom == 0.0 {
         piano.zoom = (f64::from(grid.width()) / length.max(0.1)).clamp(MIN_ZOOM, MAX_ZOOM);
         piano.scroll = offset;
@@ -194,6 +196,9 @@ fn contents(app: &mut App, ui: &mut Ui) {
     velocity_input(app, ui, &frame, velocity);
     paint_grid(app, ui, &frame);
     paint_velocity(app, ui, &frame, velocity);
+    // Rounded like everything else, with the window showing at the corners.
+    let edge = Stroke::new(6.0, theme::c().window);
+    ui.painter().rect_stroke(notes_area, CornerRadius::same(12), edge, StrokeKind::Outside);
 }
 
 fn toolbar(app: &mut App, ui: &mut Ui) {
@@ -205,9 +210,9 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
     let mut changed_velocity = false;
     let mut started = false;
     ui.horizontal(|ui| {
-        ui.label("Grid");
+        controls::name(ui, "Grid");
         let name = GRIDS.iter().find(|g| g.0 == piano.grid).map_or("", |g| g.1);
-        egui::ComboBox::from_id_salt("piano-grid").selected_text(name).width(90.0).show_ui(ui, |ui| {
+        controls::combo("piano-grid").selected_text(name).width(90.0).show_ui(ui, |ui| {
             for &(beats, name) in GRIDS {
                 if ui.selectable_label(piano.grid == beats, name).clicked() {
                     piano.grid = beats;
@@ -215,16 +220,16 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
-        ui.checkbox(&mut piano.snap, "Snap").on_hover_text("Hold Shift while dragging to place freely");
-        ui.separator();
+        controls::check(ui, &mut piano.snap, "Snap").on_hover_text("Hold Shift while dragging to place freely");
+        ui.add_space(12.0);
         ui.label(if chosen.is_empty() { "New notes' velocity".to_string() } else { format!("Velocity ({} notes)", chosen.len()) });
         let response = ui.add(egui::DragValue::new(&mut velocity).range(1..=127).speed(0.5));
         started = response.drag_started() || response.gained_focus();
         changed_velocity = response.changed();
-        ui.separator();
+        ui.add_space(12.0);
         let step = piano.grid * 60.0 / tempo;
         let length = if piano.length > 0.0 { piano.length } else { step };
-        ui.label(egui::RichText::new(format!("New note length {:.0} ms", length * 1000.0)).color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new(format!("New note length {:.0} ms", length * 1000.0)).color(theme::c().dim));
     });
     if changed_velocity {
         if chosen.is_empty() {
@@ -548,28 +553,30 @@ fn velocity_input(app: &mut App, ui: &mut Ui, frame: &Frame, lane: Rect) {
 }
 
 fn paint_keys(ui: &Ui, frame: &Frame, keys: Rect) {
+    let t = theme::c();
     let painter = ui.painter_at(keys);
-    painter.rect_filled(keys, CornerRadius::ZERO, theme::PANEL);
+    painter.rect_filled(keys, CornerRadius::ZERO, t.key_black);
     for pitch in 0..=127u8 {
         let y = frame.y(pitch);
         if y > keys.bottom() || y + ROW < keys.top() {
             continue;
         }
         let row = Rect::from_min_size(Pos2::new(keys.left(), y), Vec2::new(keys.width(), ROW));
-        let fill = if is_black(pitch) { Color32::from_rgb(24, 24, 24) } else { Color32::from_rgb(196, 196, 196) };
-        let key = if is_black(pitch) { Rect::from_min_size(row.min, Vec2::new(keys.width() * 0.62, ROW)) } else { row };
-        painter.rect_filled(key.shrink2(Vec2::new(0.0, 0.5)), CornerRadius::ZERO, fill);
+        painter.rect_filled(row.shrink2(Vec2::new(0.0, 0.5)), CornerRadius::ZERO, t.key_white);
+        if is_black(pitch) {
+            let key = Rect::from_min_size(row.min, Vec2::new(keys.width() * 0.62, ROW));
+            painter.rect_filled(key.shrink2(Vec2::new(0.0, 0.5)), CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, t.key_black);
+        }
         if pitch % 12 == 0 {
             painter.text(
-                Pos2::new(keys.right() - 3.0, row.center().y),
+                Pos2::new(keys.right() - 4.0, row.center().y),
                 Align2::RIGHT_CENTER,
                 note_name(pitch),
-                FontId::proportional(8.5),
-                Color32::from_rgb(40, 40, 40),
+                theme::medium(9.0),
+                Color32::from_rgb(60, 58, 72),
             );
         }
     }
-    painter.vline(keys.right() - 0.5, keys.y_range(), Stroke::new(1.0, theme::BORDER));
 }
 
 fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
@@ -577,7 +584,7 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
     let Some(clip) = app.session.project.clip(piano.clip) else { return };
     let grid = frame.grid;
     let painter = ui.painter_at(grid);
-    painter.rect_filled(grid, CornerRadius::ZERO, theme::LANE);
+    painter.rect_filled(grid, CornerRadius::ZERO, theme::c().key_row_white);
     for pitch in 0..=127u8 {
         let y = frame.y(pitch);
         if y > grid.bottom() || y + ROW < grid.top() {
@@ -585,10 +592,10 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
         }
         if is_black(pitch) {
             let row = Rect::from_min_size(Pos2::new(grid.left(), y), Vec2::new(grid.width(), ROW));
-            painter.rect_filled(row, CornerRadius::ZERO, theme::LANE_ALT);
+            painter.rect_filled(row, CornerRadius::ZERO, theme::c().key_row_black);
         }
         if pitch % 12 == 0 {
-            painter.hline(grid.x_range(), y + ROW - 0.5, Stroke::new(1.0, theme::GRID_BEAT));
+            painter.hline(grid.x_range(), y + ROW - 0.5, Stroke::new(1.0, theme::c().roll_beat));
         }
     }
 
@@ -610,23 +617,23 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
             n += 1.0;
         }
     };
-    lines(step, Stroke::new(1.0, Color32::from_rgb(20, 20, 20)));
-    lines(beat, Stroke::new(1.0, theme::GRID_BEAT));
-    lines(app.session.project.bar_seconds(), Stroke::new(1.0, theme::GRID_BAR));
+    lines(step, Stroke::new(1.0, theme::faded(theme::c().roll_beat, 0.5)));
+    lines(beat, Stroke::new(1.0, theme::c().roll_beat));
+    lines(app.session.project.bar_seconds(), Stroke::new(1.0, theme::c().roll_bar));
 
     // Outside the item is darker: notes there are not heard.
-    let shade = Color32::from_black_alpha(130);
+    let shade = Color32::from_black_alpha(if theme::c().dark { 110 } else { 28 });
     let (start_x, end_x) = (frame.x(clip.offset), frame.x(clip.offset + clip.length));
     painter.rect_filled(Rect::from_min_max(grid.min, Pos2::new(start_x, grid.bottom())), CornerRadius::ZERO, shade);
     painter.rect_filled(Rect::from_min_max(Pos2::new(end_x, grid.top()), grid.max), CornerRadius::ZERO, shade);
-    painter.vline(end_x, grid.y_range(), Stroke::new(1.0, theme::TEXT_DIM));
+    painter.vline(end_x, grid.y_range(), Stroke::new(1.0, theme::c().dim));
 
     let track_color = app
         .session
         .project
         .locate_clip(clip.id)
         .map(|(t, _)| theme::color(app.session.project.tracks[t].color))
-        .unwrap_or(theme::ACCENT);
+        .unwrap_or(theme::c().violet);
     for (i, note) in clip.notes.iter().enumerate() {
         let rect = frame.note_rect(note);
         if !rect.intersects(grid) {
@@ -635,27 +642,30 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
         let heard = note.start >= clip.offset && note.start < clip.offset + clip.length;
         let selected = piano.selected.contains(&i);
         let strength = 0.55 + 0.45 * f32::from(note.velocity) / 127.0;
-        let mut fill = theme::shade(track_color, strength * 1.3);
+        let vivid = theme::WaveColors::new(track_color).vivid;
+        let mut fill = theme::mix(theme::c().key_row_white, vivid, strength);
         if !heard {
-            fill = theme::mix(fill, theme::MUTED, 0.7);
+            fill = theme::mix(fill, theme::c().raised_hover, 0.7);
         }
-        painter.rect_filled(rect, CornerRadius::same(2), fill);
-        let edge = if selected { Stroke::new(1.5, Color32::WHITE) } else { Stroke::new(1.0, theme::shade(fill, 0.5)) };
-        painter.rect_stroke(rect, CornerRadius::same(2), edge, StrokeKind::Inside);
+        let corner = CornerRadius::same((rect.height().min(rect.width()) / 2.0).min(4.0) as u8);
+        painter.rect_filled(rect, corner, fill);
+        if selected {
+            painter.rect_stroke(rect, corner, Stroke::new(2.0, theme::c().text), StrokeKind::Outside);
+        }
     }
 
     if let Some(NoteDrag::Select { origin, .. }) = &piano.drag {
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             let area = Rect::from_two_pos(*origin, p);
-            painter.rect_filled(area, CornerRadius::ZERO, Color32::from_white_alpha(14));
-            painter.rect_stroke(area, CornerRadius::ZERO, Stroke::new(1.0, theme::TEXT_DIM), StrokeKind::Inside);
+            painter.rect_filled(area, CornerRadius::same(4), theme::c().violet.gamma_multiply(0.14));
+            painter.rect_stroke(area, CornerRadius::same(4), Stroke::new(1.0, theme::c().violet), StrokeKind::Inside);
         }
     }
 
     // The playhead, in the item's time.
     let at = clip.offset + (app.position() - clip.start);
     if (from..=to).contains(&at) {
-        painter.vline(frame.x(at), grid.y_range(), Stroke::new(1.0, theme::PLAYHEAD));
+        painter.vline(frame.x(at), grid.y_range(), Stroke::new(2.0, theme::c().playhead));
     }
 }
 
@@ -663,13 +673,13 @@ fn paint_velocity(app: &App, ui: &Ui, frame: &Frame, lane: Rect) {
     let Some(piano) = &app.piano else { return };
     let Some(clip) = app.session.project.clip(piano.clip) else { return };
     let painter = ui.painter_at(lane);
-    painter.rect_filled(lane, CornerRadius::ZERO, theme::LANE);
+    painter.rect_filled(lane, CornerRadius::same(10), theme::c().key_row_black);
     ui.painter().text(
-        Pos2::new(lane.left() - 4.0, lane.center().y),
+        Pos2::new(lane.left() - 6.0, lane.center().y),
         Align2::RIGHT_CENTER,
         "Velocity",
-        FontId::proportional(9.0),
-        theme::TEXT_DIM,
+        theme::regular(10.0),
+        theme::c().dim,
     );
     let height = lane.height() - 4.0;
     for (i, note) in clip.notes.iter().enumerate() {
@@ -678,7 +688,7 @@ fn paint_velocity(app: &App, ui: &Ui, frame: &Frame, lane: Rect) {
             continue;
         }
         let top = lane.bottom() - height * f32::from(note.velocity) / 127.0;
-        let color = if piano.selected.contains(&i) { Color32::WHITE } else { theme::ACCENT };
+        let color = if piano.selected.contains(&i) { theme::c().text } else { theme::c().violet };
         painter.vline(x + 1.0, top..=lane.bottom(), Stroke::new(2.0, color));
         painter.circle_filled(Pos2::new(x + 1.0, top), 2.5, color);
     }

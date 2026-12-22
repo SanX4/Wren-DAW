@@ -18,9 +18,12 @@
   itself.
 - Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
   still being recorded is not part of the recovery copy.
-- Wren never removes a file from a song's `audio` folder, so copies and takes the
-  song no longer plays stay there. Songs saved in one folder share its `audio`
-  folder. There is no single-file package of a song.
+- Wren never removes a file from a song's folder, so copies and takes the song no
+  longer plays stay there. Wren does not rename a project: rename its folder in
+  Windows. A project from before 0.7 keeps its one `audio` folder, and songs
+  saved in one folder share it. There is no single-file package of a song.
+- Names in Persian, Arabic, Hebrew, Chinese, Japanese or Korean are saved
+  correctly, but show as empty boxes inside Wren.
 - A missing file that has been renamed is found only by picking it yourself.
   A found file stays where it is until **Collect files**. Files that a plugin
   loads itself, such as a sampler's sounds, are not collected.

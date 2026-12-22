@@ -2473,6 +2473,9 @@ Except as contained in this notice, the names of Gnome, the Gnome Foundation, an
 ------------------------------------------------------------------------------
 Applies to:
     epaint_default_fonts 0.37.0: OFL.txt
+    Inter 4 (Regular, Medium, SemiBold, Display Light, Display Medium), the typeface
+    of the interface. Copyright (c) 2016 The Inter Project Authors
+    (https://github.com/rsms/inter)
 ------------------------------------------------------------------------------
 
 This Font Software is licensed under the SIL Open Font License,

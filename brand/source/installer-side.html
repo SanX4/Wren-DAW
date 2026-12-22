@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>Setup side picture</title>
+<style>
+@font-face { font-family: InterM; src: url(Inter-Medium.ttf) }
+html, body { margin: 0; height: 100%; background: #14132A; overflow: hidden; text-align: center }
+body { font-family: InterM; color: #F4F2FF; position: relative }
+img { position: absolute; left: 24%; width: 52%; top: 11% }
+p { position: absolute; margin: 0; width: 100% } .a { top: 49.5%; font-size: 7.2vw; line-height: 1.42 } .b { top: 92%; font-size: 5.6vw; color: #9B8CFF }
+svg { position: absolute; left: 7%; width: 86%; top: 67% }
+</style>
+<img src="../svg/wren-stacked-on-dark.svg" alt="Wren"><p class="a">Studio and practice<br>room for guitarists</p>
+<svg viewBox="0 0 380 150"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="380" y1="0" y2="0"><stop stop-color="#DCD6FF"/><stop offset=".5" stop-color="#9B8CFF"/><stop offset="1" stop-color="#5B47D6"/></linearGradient></defs><path id="w" stroke="url(#g)" stroke-width="11" stroke-linecap="round"/></svg>
+<p class="b">Free and open source</p>
+<script>
+w.setAttribute('d', [.12, .28, .2, .55, .38, .78, .5, .26, .62, 1, .7, .4, .84, .52, .33, .6, .24, .42, .18, .1].map((h, i) => `M${8 + i * 19.15} ${75 - h * 68}v${h * 136}`).join(''));
+</script>

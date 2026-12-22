@@ -1,10 +1,12 @@
 //! Keeping a song's audio with the song: copying it into the project folder,
 //! and finding files the project has lost.
 
+use super::controls::{self, Btn};
 use super::dialogs::{Dialog, Pending};
 use super::{App, theme};
 use crate::session::Relink;
 use eframe::egui::{self, Id, RichText};
+use ld_core::home::ProjectFolder;
 use ld_core::{Media, files};
 use ld_media::{IMPORT_EXTENSIONS, Probe, probe};
 use std::collections::HashSet;
@@ -51,14 +53,14 @@ struct Collected {
 }
 
 /// `None` if the job was cancelled.
-fn collect(sources: &[PathBuf], folder: &Path, progress: &AtomicU32, cancel: &AtomicBool) -> Option<Collected> {
+fn collect(sources: &[PathBuf], home: &ProjectFolder, progress: &AtomicU32, cancel: &AtomicBool) -> Option<Collected> {
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
     let total = sources.iter().map(|p| size(p)).sum::<u64>().max(1);
     let mut before = 0;
     let mut result = Collected::default();
     for source in sources {
         let mut copied = before;
-        let brought = files::bring_in(source, folder, &mut |more| {
+        let brought = files::bring_in(source, home, &mut |more| {
             copied += more;
             let fraction = (copied as f64 / total as f64).min(1.0) as f32;
             progress.store(fraction.to_bits(), Ordering::Relaxed);
@@ -88,8 +90,8 @@ impl App {
     /// Starts copying the outside files into the folder of `save_to`, if there
     /// are any.
     pub(super) fn start_collect(&mut self, save_to: &Path) -> Option<CollectJob> {
-        let folder = save_to.parent()?.to_path_buf();
-        let sources = files::outside(&self.session.project, &folder);
+        let home = ProjectFolder::of(save_to);
+        let sources = files::outside(&self.session.project, &home);
         if sources.is_empty() {
             return None;
         }
@@ -102,7 +104,7 @@ impl App {
         let (sender, done) = channel();
         let (shown, stopped) = (progress.clone(), cancel.clone());
         std::thread::spawn(move || {
-            if let Some(result) = collect(&sources, &folder, &shown, &stopped) {
+            if let Some(result) = collect(&sources, &home, &shown, &stopped) {
                 let _ = sender.send(result);
             }
         });
@@ -174,12 +176,15 @@ pub(super) fn collecting(app: &mut App, ctx: &egui::Context, mut job: CollectJob
         Err(TryRecvError::Empty) => {}
     }
     let mut cancel = false;
-    egui::Modal::new(Id::unique("collecting")).show(ctx, |ui| {
+    controls::modal(Id::unique("collecting")).show(ctx, |ui| {
         ui.set_width(340.0);
         ui.heading("Copying audio...");
-        ui.label("Into the project folder, before saving.");
-        ui.add(egui::ProgressBar::new(f32::from_bits(job.progress.load(Ordering::Relaxed))).show_percentage());
-        cancel = ui.button("Cancel").clicked();
+        ui.label(RichText::new("Into the project folder, before saving.").color(theme::c().dim));
+        ui.add_space(8.0);
+        let done = f32::from_bits(job.progress.load(Ordering::Relaxed));
+        controls::progress(ui, 340.0, done);
+        ui.label(RichText::new(format!("{:.0}%", done * 100.0)).color(theme::c().dim));
+        controls::footer(ui, |ui| cancel = ui.add(Btn::quiet("Cancel")).clicked());
     });
     if cancel {
         // Dropping the job stops the copying.
@@ -344,39 +349,43 @@ enum Choice {
 
 pub(super) fn missing_files(app: &mut App, ctx: &egui::Context, mut form: MissingForm) -> Option<Dialog> {
     let mut choice = None;
-    let modal = egui::Modal::new(Id::unique("missing-files")).show(ctx, |ui| {
+    let modal = controls::modal(Id::unique("missing-files")).show(ctx, |ui| {
         ui.set_width(460.0);
         ui.heading("Missing files");
         ui.label("The song cannot find this audio. Items that play it are silent until it is found.");
         ui.add_space(6.0);
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             for path in &form.files {
-                ui.horizontal(|ui| {
-                    if ui.button("Find...").clicked() {
-                        choice = Some(Choice::Find(path.clone()));
-                    }
-                    let place = path.display().to_string();
-                    ui.vertical(|ui| {
-                        ui.add(egui::Label::new(file_name(path)).truncate());
-                        ui.add(egui::Label::new(RichText::new(&place).size(11.0).color(theme::TEXT_DIM)).truncate())
-                            .on_hover_text(&place);
+                controls::note(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        // The button takes its room at the right first.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(Btn::soft("Find...")).clicked() {
+                                choice = Some(Choice::Find(path.clone()));
+                            }
+                            let place = path.display().to_string();
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.add(egui::Label::new(file_name(path)).truncate());
+                                ui.add(egui::Label::new(RichText::new(&place).size(12.0).color(theme::c().dim)).truncate())
+                                    .on_hover_text(&place);
+                            });
+                        });
                     });
                 });
             }
         });
         if let Some(note) = &form.note {
             ui.add_space(6.0);
-            ui.label(RichText::new(note).color(theme::SOLO));
+            ui.label(RichText::new(note).color(theme::c().warn));
         }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if ui.button("Search a folder...").on_hover_text("Looks for them by name, in folders inside it too").clicked() {
+        controls::footer(ui, |ui| {
+            if ui.add(Btn::main("Search a folder...")).on_hover_text("Looks for them by name, in folders inside it too").clicked() {
                 choice = Some(Choice::Search);
             }
-            if ui.button("Look again").on_hover_text("After plugging a drive back in, say").clicked() {
+            if ui.add(Btn::soft("Look again")).on_hover_text("After plugging a drive back in, say").clicked() {
                 choice = Some(Choice::Again);
             }
-            if ui.button("Close").clicked() {
+            if ui.add(Btn::quiet("Close")).clicked() {
                 choice = Some(Choice::Close);
             }
         });

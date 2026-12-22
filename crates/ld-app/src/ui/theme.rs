@@ -1,153 +1,463 @@
-//! Colours and the small custom widgets shared by the panels.
+//! Colours, type and movement: what every screen is drawn with. The controls
+//! themselves are in `controls.rs`.
 
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
+use crate::settings::Appearance;
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Response, Stroke, TextStyle, Ui, Vec2};
 use ld_core::MIN_VOLUME_DB;
+use std::cell::Cell;
+use std::sync::Arc;
 
-/// The colours one screen is drawn in.
-pub struct Palette {
-    pub background: Color32,
-    pub panel: Color32,
-    /// Raised controls: buttons, fields, sliders at rest.
-    pub control: Color32,
-    pub control_hover: Color32,
-    pub control_active: Color32,
-    /// Card and panel outlines.
-    pub border: Color32,
-    /// The outline of a control at rest: clear enough to see an empty radio
-    /// button or check box.
-    pub edge: Color32,
+/// Every colour of one theme. Fills are solid: nothing is see-through.
+#[derive(Debug)]
+pub struct Theme {
+    pub dark: bool,
+    /// Behind everything.
+    pub desk: Color32,
+    /// The rounded panels that lie on the desk.
+    pub island: Color32,
+    /// Buttons and fields at rest.
+    pub raised: Color32,
+    pub raised_hover: Color32,
+    /// What is let in: meters, a row of choices.
+    pub well: Color32,
+    /// Thin lines between things.
+    pub line: Color32,
     pub text: Color32,
-    pub text_dim: Color32,
-    pub accent: Color32,
-    /// Text and icons on top of the accent.
-    pub on_accent: Color32,
-    /// Selected text in fields.
-    pub selection: Color32,
+    /// Text that matters less.
+    pub dim: Color32,
+    /// The one accent colour.
+    pub violet: Color32,
+    pub violet_hover: Color32,
+    /// Behind what is switched on.
+    pub violet_soft: Color32,
+    pub violet_text: Color32,
+    pub on_violet: Color32,
+    /// Recording, overs and faults only.
+    pub red: Color32,
+    pub red_soft: Color32,
+    pub red_hover: Color32,
+    pub red_text: Color32,
+    pub on_red: Color32,
+    /// Solo.
+    pub gold: Color32,
+    pub on_gold: Color32,
+    /// Words that warn.
+    pub warn: Color32,
+    pub mute: Color32,
+    pub on_mute: Color32,
+    pub green: Color32,
+    /// The groove of a slider, a switch that is off.
+    pub track: Color32,
+    /// The chosen one in a row of choices.
+    pub thumb: Color32,
+    /// Handles of sliders and faders.
+    pub knob: Color32,
+    pub switch_off: Color32,
+    pub knob_ring: Color32,
+    /// A row under the pointer.
+    pub row: Color32,
+    /// The chosen row.
+    pub row_on: Color32,
+    /// The same inside windows.
+    pub line_hover: Color32,
+    pub line_on: Color32,
+    /// A quiet box inside a window.
+    pub note: Color32,
+    pub playhead: Color32,
+    pub dock: Color32,
+    pub dock_raised: Color32,
+    pub dock_hover: Color32,
+    pub dock_on: Color32,
+    /// Menus and lists.
+    pub pop: Color32,
+    pub pop_hover: Color32,
+    pub window: Color32,
+    /// Messages.
+    pub toast: Color32,
+    pub toast_bad: Color32,
+    pub scroll: Color32,
+    /// Track lanes.
+    pub lane: Color32,
+    pub lane_on: Color32,
+    /// Bar lines.
+    pub bar: Color32,
+    /// Lines between bars.
+    pub beat: Color32,
+    pub auto_lane: Color32,
+    pub point: Color32,
+    pub rail: Color32,
+    pub bar_major: Color32,
+    pub bar_minor: Color32,
+    pub time: Color32,
+    pub mark: Color32,
+    pub mark_text: Color32,
+    /// Takes that do not play.
+    pub spare: Color32,
+    pub song_well: Color32,
+    pub loop_fill: Color32,
+    pub grip: Color32,
+    /// Piano roll rows and keys.
+    pub key_row_black: Color32,
+    pub key_row_white: Color32,
+    pub key_black: Color32,
+    pub key_white: Color32,
+    pub roll_beat: Color32,
+    pub roll_bar: Color32,
+    /// The master's colour, where tracks have theirs.
+    pub master: Color32,
+    /// The coffin metronome.
+    pub wood: Color32,
+    pub wood_edge: Color32,
+    pub wood_inside: Color32,
+    /// Drawn over the program while a window waits for an answer.
+    pub veil: Color32,
+    /// Soft shadows: their colour, and how strong they are.
+    pub shadow: Color32,
+    pub shadow_strength: f32,
 }
 
-/// The editor, "Metallic": black, white and silver, with the logo's violet
-/// (Nightsong Violet, #9B8CFF) as the one colour. Every fill is solid: nothing is see-through.
-pub const EDITOR: Palette = Palette {
-    background: Color32::from_rgb(8, 8, 8),
-    panel: Color32::from_rgb(16, 16, 16),
-    control: Color32::from_rgb(28, 28, 28),
-    control_hover: Color32::from_rgb(42, 42, 42),
-    control_active: Color32::from_rgb(58, 58, 58),
-    border: Color32::from_rgb(40, 40, 40),
-    edge: Color32::from_rgb(96, 96, 96),
-    text: Color32::from_rgb(246, 246, 246),
-    text_dim: Color32::from_rgb(168, 168, 168),
-    accent: Color32::from_rgb(155, 140, 255),
-    on_accent: Color32::from_rgb(0, 0, 0),
-    selection: Color32::from_rgb(52, 46, 100),
+const fn hex(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+static DARK: Theme = Theme {
+    dark: true,
+    desk: hex(0x151518),
+    island: hex(0x1e1e22),
+    raised: hex(0x2a2a30),
+    raised_hover: hex(0x35353c),
+    well: hex(0x131316),
+    line: hex(0x2b2b31),
+    text: hex(0xededf1),
+    dim: hex(0xa2a2ae),
+    violet: hex(0x9b8cff),
+    violet_hover: hex(0xaca0ff),
+    violet_soft: hex(0x322e50),
+    violet_text: hex(0xc9c1ff),
+    on_violet: hex(0x17142b),
+    red: hex(0xea6864),
+    red_soft: hex(0x46272a),
+    red_hover: hex(0x573034),
+    red_text: hex(0xffaeaa),
+    on_red: hex(0x2a0b0a),
+    gold: hex(0xe6c36c),
+    on_gold: hex(0x2b2208),
+    warn: hex(0xe6c36c),
+    mute: hex(0xd6d6de),
+    on_mute: hex(0x1c1c20),
+    green: hex(0x7fcf9b),
+    track: hex(0x35353c),
+    thumb: hex(0x35353c),
+    knob: hex(0xf1f1f5),
+    switch_off: hex(0xc9c9d2),
+    knob_ring: hex(0x43434c),
+    row: hex(0x232328),
+    row_on: hex(0x27272d),
+    line_hover: hex(0x2d2d33),
+    line_on: hex(0x34343b),
+    note: hex(0x1e1e22),
+    playhead: hex(0xf4f4f8),
+    dock: hex(0x29292f),
+    dock_raised: hex(0x35353c),
+    dock_hover: hex(0x404048),
+    dock_on: hex(0x413a6b),
+    pop: hex(0x2b2b31),
+    pop_hover: hex(0x3b3b43),
+    window: hex(0x242429),
+    toast: hex(0x36363d),
+    toast_bad: hex(0x4a2a2d),
+    scroll: hex(0x45454d),
+    lane: hex(0x202024),
+    lane_on: hex(0x222227),
+    bar: hex(0x2b2b31),
+    beat: hex(0x25252a),
+    auto_lane: hex(0x1a1a1e),
+    point: hex(0xf1f1f5),
+    rail: hex(0x29292f),
+    bar_major: hex(0xd8d8de),
+    bar_minor: hex(0x8a8a96),
+    time: hex(0x7e7e8a),
+    mark: hex(0x322e50),
+    mark_text: hex(0xcfc8ff),
+    spare: hex(0x8c8c98),
+    song_well: hex(0x17171b),
+    loop_fill: hex(0x29263f),
+    grip: hex(0xc3baff),
+    key_row_black: hex(0x1a1a1e),
+    key_row_white: hex(0x222227),
+    key_black: hex(0x37373f),
+    key_white: hex(0xdcdce2),
+    roll_beat: hex(0x29292e),
+    roll_bar: hex(0x3a3a42),
+    master: hex(0xc9c9d4),
+    wood: hex(0x2a2a30),
+    wood_edge: hex(0x2f2f36),
+    wood_inside: hex(0x17171b),
+    veil: Color32::from_rgba_premultiplied(7, 7, 8, 153),
+    shadow: Color32::BLACK,
+    shadow_strength: 1.0,
 };
 
-/// The Practice screen: the same black, white and violet, on pure black so the
-/// tempo stands out.
-pub const PRACTICE: Palette = Palette {
-    background: Color32::from_rgb(0, 0, 0),
-    panel: Color32::from_rgb(12, 12, 12),
-    control: Color32::from_rgb(26, 26, 26),
-    control_hover: Color32::from_rgb(40, 40, 40),
-    control_active: Color32::from_rgb(56, 56, 56),
-    border: Color32::from_rgb(36, 36, 36),
-    edge: Color32::from_rgb(92, 92, 92),
-    text: Color32::from_rgb(250, 250, 250),
-    text_dim: Color32::from_rgb(160, 160, 160),
-    // A shade off the editor's violet, so `palette()` can tell them apart.
-    accent: Color32::from_rgb(155, 140, 254),
-    on_accent: Color32::from_rgb(0, 0, 0),
-    selection: Color32::from_rgb(52, 46, 100),
+static LIGHT: Theme = Theme {
+    dark: false,
+    desk: hex(0xe9e7f0),
+    island: hex(0xfbfbfe),
+    raised: hex(0xeeecf5),
+    raised_hover: hex(0xe2dfec),
+    well: hex(0xe7e4ef),
+    line: hex(0xe7e5ef),
+    text: hex(0x211f2e),
+    dim: hex(0x636075),
+    violet: hex(0x6a57e0),
+    violet_hover: hex(0x5b47d6),
+    violet_soft: hex(0xe6e1ff),
+    violet_text: hex(0x4e3cc0),
+    on_violet: hex(0xffffff),
+    red: hex(0xcf433f),
+    red_soft: hex(0xfae0df),
+    red_hover: hex(0xf5cfcd),
+    red_text: hex(0xa42c29),
+    on_red: hex(0xffffff),
+    gold: hex(0xecc04f),
+    on_gold: hex(0x2b2208),
+    warn: hex(0x85600c),
+    mute: hex(0x575369),
+    on_mute: hex(0xffffff),
+    green: hex(0x3f9f63),
+    track: hex(0xd6d3e2),
+    thumb: hex(0xffffff),
+    knob: hex(0xffffff),
+    switch_off: hex(0xffffff),
+    knob_ring: hex(0xd0cddd),
+    row: hex(0xf4f2fa),
+    row_on: hex(0xece9f7),
+    line_hover: hex(0xf1eff8),
+    line_on: hex(0xe8e4f8),
+    note: hex(0xf1eff8),
+    playhead: hex(0x2b2740),
+    dock: hex(0xffffff),
+    dock_raised: hex(0xefedf6),
+    dock_hover: hex(0xe3e0ee),
+    dock_on: hex(0xe4deff),
+    pop: hex(0xffffff),
+    pop_hover: hex(0xefecfa),
+    window: hex(0xfbfbfe),
+    toast: hex(0xffffff),
+    toast_bad: hex(0xfae0df),
+    scroll: hex(0xc2bed2),
+    lane: hex(0xf6f5fb),
+    lane_on: hex(0xf0eef8),
+    bar: hex(0xe6e3ef),
+    beat: hex(0xeeecf5),
+    auto_lane: hex(0xefedf6),
+    point: hex(0xffffff),
+    rail: hex(0xe6e3ef),
+    bar_major: hex(0x38354a),
+    bar_minor: hex(0x6b687c),
+    time: hex(0x75728a),
+    mark: hex(0xe2dcff),
+    mark_text: hex(0x4e3cc0),
+    spare: hex(0x8f8ba3),
+    song_well: hex(0xefedf6),
+    loop_fill: hex(0xdcd5ff),
+    grip: hex(0x4531b4),
+    key_row_black: hex(0xeceaf4),
+    key_row_white: hex(0xf7f6fb),
+    key_black: hex(0x4a4660),
+    key_white: hex(0xdfdbea),
+    roll_beat: hex(0xe4e1ed),
+    roll_bar: hex(0xcbc7d9),
+    master: hex(0x6d6982),
+    wood: hex(0x4a4563),
+    wood_edge: hex(0x57516f),
+    wood_inside: hex(0x262238),
+    veil: Color32::from_rgba_premultiplied(15, 14, 25, 89),
+    shadow: hex(0x3a306e),
+    shadow_strength: 0.42,
 };
 
-pub const BACKGROUND: Color32 = EDITOR.background;
-pub const PANEL: Color32 = EDITOR.panel;
-pub const PANEL_SELECTED: Color32 = Color32::from_rgb(30, 30, 30);
-pub const LANE: Color32 = Color32::from_rgb(11, 11, 11);
-pub const LANE_ALT: Color32 = Color32::from_rgb(15, 15, 15);
-pub const BORDER: Color32 = EDITOR.border;
-pub const GRID_BAR: Color32 = Color32::from_rgb(52, 52, 52);
-pub const GRID_BEAT: Color32 = Color32::from_rgb(26, 26, 26);
-pub const TEXT: Color32 = EDITOR.text;
-pub const TEXT_DIM: Color32 = EDITOR.text_dim;
-pub const ACCENT: Color32 = EDITOR.accent;
-pub const ON_ACCENT: Color32 = EDITOR.on_accent;
-pub const EDGE: Color32 = EDITOR.edge;
-pub const CONTROL: Color32 = EDITOR.control;
-pub const CONTROL_HOVER: Color32 = EDITOR.control_hover;
-pub const CONTROL_ACTIVE: Color32 = EDITOR.control_active;
-/// Muted clips: drained to dark silver.
-pub const MUTED: Color32 = Color32::from_rgb(44, 44, 44);
+thread_local! {
+    /// Whether the light theme is on. The interface is drawn on one thread.
+    static LIT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The colours in use now.
+pub fn c() -> &'static Theme {
+    if LIT.get() { &LIGHT } else { &DARK }
+}
+
+/// The colours of one theme, for a picture of it.
+pub fn of(dark: bool) -> &'static Theme {
+    if dark { &DARK } else { &LIGHT }
+}
+
+/// White on the dark theme, gold on the light one, where white would not show.
+pub fn bright() -> Color32 {
+    if c().dark { Color32::WHITE } else { c().gold }
+}
+
 /// How long hover and toggle fades take, in seconds.
-pub const FADE: f32 = 0.14;
-/// The edit cursor is violet; the playhead is white.
-pub const CURSOR: Color32 = EDITOR.accent;
-pub const PLAYHEAD: Color32 = Color32::from_rgb(255, 255, 255);
-/// Red stays for recording and overs only: it means "danger" everywhere.
-pub const RECORD: Color32 = Color32::from_rgb(222, 64, 64);
-/// Mute lights silver-white, solo violet.
-pub const MUTE: Color32 = Color32::from_rgb(220, 220, 220);
-pub const SOLO: Color32 = EDITOR.accent;
-pub const LOOP: Color32 = Color32::from_rgb(200, 200, 200);
+pub const FADE: f32 = 0.16;
 
-pub fn apply(ctx: &egui::Context) {
-    ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.all_styles_mut(|style| {
-        set_visuals(&mut style.visuals, &EDITOR);
-        style.animation_time = FADE;
-        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+/// Text sizes and weights. Inter has real weights, so what matters is set in
+/// a heavier one and not only in a brighter colour.
+pub fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+/// For headings.
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("display".into()))
+}
+
+/// For very large figures.
+pub fn light(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("light".into()))
+}
+
+/// Sets up both themes and the fonts, and follows `choice`.
+pub fn apply(ctx: &egui::Context, choice: Appearance) {
+    ctx.set_fonts(fonts());
+    for (theme, colours) in [(egui::Theme::Dark, &DARK), (egui::Theme::Light, &LIGHT)] {
+        ctx.style_mut_of(theme, |style| set_style(style, colours));
+    }
+    choose(ctx, choice);
+    sync(ctx);
+}
+
+/// Switches to `choice`. egui also asks Windows to match the title bar.
+pub fn choose(ctx: &egui::Context, choice: Appearance) {
+    ctx.set_theme(match choice {
+        Appearance::Windows => egui::ThemePreference::System,
+        Appearance::Dark => egui::ThemePreference::Dark,
+        Appearance::Light => egui::ThemePreference::Light,
     });
+    ctx.request_repaint();
 }
 
-/// Draws everything added to `ui` from here on in `palette`.
-pub fn use_palette(ui: &mut Ui, palette: &Palette) {
-    set_visuals(&mut ui.style_mut().visuals, palette);
+/// Called before each frame is drawn: takes up the theme egui is in, which
+/// follows Windows by itself.
+pub fn sync(ctx: &egui::Context) {
+    LIT.set(ctx.theme() == egui::Theme::Light);
 }
 
-/// The palette `ui` is drawn in. The accent tells them apart.
-pub fn palette(ui: &Ui) -> &'static Palette {
-    if ui.visuals().hyperlink_color == PRACTICE.accent { &PRACTICE } else { &EDITOR }
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut add = |family: FontFamily, name: &str, bytes: &'static [u8]| {
+        fonts.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_static(bytes)));
+        // egui's own fonts stay behind it, for signs that Inter does not have.
+        let chain = std::iter::once(name.to_string()).chain(fallback.iter().cloned()).collect();
+        fonts.families.insert(family, chain);
+    };
+    add(FontFamily::Proportional, "Inter", include_bytes!("../../assets/fonts/Inter-Regular.ttf"));
+    add(FontFamily::Name("medium".into()), "Inter Medium", include_bytes!("../../assets/fonts/Inter-Medium.ttf"));
+    add(FontFamily::Name("semibold".into()), "Inter SemiBold", include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"));
+    add(FontFamily::Name("display".into()), "Inter Display Medium", include_bytes!("../../assets/fonts/InterDisplay-Medium.ttf"));
+    add(FontFamily::Name("light".into()), "Inter Display Light", include_bytes!("../../assets/fonts/InterDisplay-Light.ttf"));
+    fonts
 }
 
-fn set_visuals(v: &mut egui::Visuals, p: &Palette) {
-    v.panel_fill = p.panel;
-    v.window_fill = p.panel;
-    v.extreme_bg_color = p.background;
-    v.faint_bg_color = mix(p.background, p.panel, 0.6);
-    v.code_bg_color = p.control;
-    v.text_edit_bg_color = Some(p.background);
-    v.override_text_color = Some(p.text);
-    v.hyperlink_color = p.accent;
-    v.selection.bg_fill = p.selection;
-    v.selection.stroke = Stroke::new(1.0, p.text);
-    v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
-    // Flat: no blurred shadows. Windows stand out by their outline.
-    v.window_shadow = egui::Shadow::NONE;
-    v.popup_shadow = egui::Shadow::NONE;
+/// A soft shadow `drop` points below, blurred by `blur`.
+pub fn shadow(t: &Theme, drop: i8, blur: u8, strength: f32) -> egui::Shadow {
+    egui::Shadow { offset: [0, drop], blur, spread: 0, color: t.shadow.gamma_multiply(strength * t.shadow_strength) }
+}
+
+fn set_style(style: &mut egui::Style, t: &Theme) {
+    style.text_styles = [
+        (TextStyle::Small, regular(12.0)),
+        (TextStyle::Body, regular(13.0)),
+        (TextStyle::Button, medium(13.0)),
+        (TextStyle::Heading, display(17.0)),
+        (TextStyle::Monospace, FontId::monospace(12.0)),
+    ]
+    .into();
+    style.animation_time = FADE;
+    style.interaction.selectable_labels = false;
+    style.compact_menu_style = false;
+
+    let s = &mut style.spacing;
+    s.item_spacing = Vec2::new(8.0, 6.0);
+    s.button_padding = Vec2::new(13.0, 6.0);
+    s.interact_size = Vec2::new(40.0, 28.0);
+    s.menu_margin = egui::Margin::symmetric(10, 8);
+    s.window_margin = egui::Margin::symmetric(20, 16);
+    s.icon_width = 16.0;
+    s.icon_spacing = 8.0;
+    s.combo_height = 280.0;
+    s.tooltip_width = 320.0;
+    // Only the part that moves is drawn, beside what it scrolls.
+    s.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 8.0,
+        floating_width: 6.0,
+        floating_allocated_width: 14.0,
+        handle_min_length: 28.0,
+        foreground_color: false,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        ..egui::style::ScrollStyle::floating()
+    };
+
+    let v = &mut style.visuals;
+    v.dark_mode = t.dark;
+    v.panel_fill = t.desk;
+    v.window_fill = t.pop;
+    v.extreme_bg_color = t.well;
+    v.faint_bg_color = t.line_hover;
+    v.code_bg_color = t.raised;
+    v.text_edit_bg_color = Some(t.raised);
+    v.override_text_color = None;
+    v.weak_text_color = Some(t.dim);
+    v.hyperlink_color = t.violet_text;
+    v.warn_fg_color = t.warn;
+    v.error_fg_color = t.red_text;
+    v.selection.bg_fill = t.violet_soft;
+    v.selection.stroke = Stroke::new(1.0, t.violet_text);
+    v.text_cursor.stroke = Stroke::new(1.5, t.violet);
+    v.window_stroke = Stroke::NONE;
+    v.window_corner_radius = CornerRadius::same(24);
+    v.menu_corner_radius = CornerRadius::same(16);
+    v.window_shadow = shadow(t, 20, 60, 0.6);
+    v.popup_shadow = shadow(t, 10, 34, 0.55);
+    v.window_highlight_topmost = false;
+    v.striped = false;
+    v.slider_trailing_fill = true;
+    v.disabled_alpha = 0.42;
 
     let w = &mut v.widgets;
-    let radius = CornerRadius::same(5);
-    w.noninteractive.bg_fill = p.panel;
-    w.noninteractive.weak_bg_fill = p.panel;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text_dim);
+    let radius = CornerRadius::same(14);
+    w.noninteractive.bg_fill = t.window;
+    w.noninteractive.weak_bg_fill = t.window;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, t.line);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, t.text);
     w.noninteractive.corner_radius = radius;
-    for (state, fill, stroke) in [
-        (&mut w.inactive, p.control, Stroke::new(1.0, p.edge)),
-        (&mut w.hovered, p.control_hover, Stroke::new(1.0, shade(p.accent, 0.7))),
-        (&mut w.active, p.control_active, Stroke::new(1.0, p.accent)),
-        (&mut w.open, p.control_hover, Stroke::new(1.0, shade(p.accent, 0.6))),
-    ] {
+    for (state, fill) in [(&mut w.inactive, t.raised), (&mut w.hovered, t.raised_hover), (&mut w.active, t.raised_hover), (&mut w.open, t.raised_hover)] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = stroke;
-        state.fg_stroke = Stroke::new(1.0, p.text);
+        state.bg_stroke = Stroke::NONE;
+        state.fg_stroke = Stroke::new(1.5, t.text);
         state.corner_radius = radius;
+        state.expansion = 0.0;
     }
-    w.hovered.expansion = 1.0;
-    w.active.expansion = 1.0;
+    // The handles of scroll bars.
+    w.inactive.bg_fill = t.scroll;
+    w.hovered.bg_fill = mix(t.scroll, t.dim, 0.4);
+    w.active.bg_fill = mix(t.scroll, t.dim, 0.6);
+    // The keyboard's place: egui draws the active look round what has focus.
+    w.active.bg_stroke = Stroke::new(1.5, t.violet);
 }
 
 /// `a` blended towards `b` by `t` (0 to 1).
@@ -173,6 +483,11 @@ pub fn fade(ctx: &egui::Context, id: egui::Id, on: bool) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, on, FADE, ease_out)
 }
 
+/// `color` see-through by `t`: 0 is not there at all.
+pub fn faded(color: Color32, t: f32) -> Color32 {
+    color.gamma_multiply(t.clamp(0.0, 1.0))
+}
+
 /// How far a pressable element is pressed in, 0 to 1. It answers on
 /// pointer-down, in 100 ms.
 pub fn press(ui: &Ui, response: &Response) -> f32 {
@@ -184,7 +499,7 @@ pub fn press(ui: &Ui, response: &Response) -> f32 {
 pub fn focus(ui: &Ui, response: &Response, rect: Rect, radius: u8, name: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if response.has_focus() {
-        let ring = Stroke::new(2.0, palette(ui).accent);
+        let ring = Stroke::new(2.0, c().violet);
         ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(radius.saturating_add(2)), ring, egui::StrokeKind::Outside);
     }
 }
@@ -258,8 +573,96 @@ pub fn breathe(ctx: &egui::Context, period: f64) -> f32 {
     (0.5 - 0.5 * (t * std::f64::consts::TAU / period).cos()) as f32
 }
 
+/// A track's colour as this theme shows it: a little brighter on dark, deeper
+/// and richer on light. The project keeps the colour that was chosen.
 pub fn color(rgb: [u8; 3]) -> Color32 {
-    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+    let [h, s, v] = to_hsv(Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+    from_hsv(if c().dark { [h, s, v * 1.13] } else { [h, (s * 1.4).min(0.8), v * 1.03] })
+}
+
+/// `color` as text on a clip or tile tinted with it.
+pub fn ink(color: Color32) -> Color32 {
+    if c().dark { mix(color, Color32::WHITE, 0.62) } else { mix(color, Color32::from_rgb(20, 14, 40), 0.55) }
+}
+
+/// A colour as hue, saturation and value, each 0 to 1, in the sRGB values
+/// as they are shown.
+fn to_hsv(c: Color32) -> [f32; 3] {
+    let [r, g, b] = [c.r(), c.g(), c.b()].map(|x| f32::from(x) / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let h = if d <= 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0) / 6.0
+    } else if max == g {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    [h, if max <= 0.0 { 0.0 } else { d / max }, max]
+}
+
+fn from_hsv([h, s, v]: [f32; 3]) -> Color32 {
+    let (s, v) = (s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let h = h.rem_euclid(1.0) * 6.0;
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    let byte = |x: f32| ((x + m) * 255.0).round() as u8;
+    Color32::from_rgb(byte(r), byte(g), byte(b))
+}
+
+/// Moves a hue towards `to` by at most `most`, the short way round.
+fn nudge(hue: f32, to: f32, most: f32) -> f32 {
+    let gap = (to - hue + 0.5).rem_euclid(1.0) - 0.5;
+    (hue + gap.clamp(-most, most)).rem_euclid(1.0)
+}
+
+/// The gradient a clip's waveform is painted with, made from its track's
+/// colour the way sunset posters do it: a deep shade leaning to violet, the
+/// colour itself, and a warm, pale glow. A dimmed track colour gives a
+/// dimmed gradient.
+#[derive(Clone, Copy, Debug)]
+pub struct WaveColors {
+    pub deep: Color32,
+    pub vivid: Color32,
+    pub glow: Color32,
+}
+
+impl WaveColors {
+    pub fn new(base: Color32) -> Self {
+        let [h, s, v] = to_hsv(base);
+        if c().dark {
+            Self {
+                deep: from_hsv([nudge(h, 0.76, 0.06), (s * 1.3).min(0.85), v * 0.85]),
+                vivid: from_hsv([h, (s * 1.25).min(0.75), v * 1.15]),
+                glow: from_hsv([nudge(h, 0.08, 0.04), s * 0.6, v * 1.5]),
+            }
+        } else {
+            // On a light clip low sounds are deep and high ones clear, never
+            // washed out.
+            Self {
+                deep: from_hsv([nudge(h, 0.76, 0.05), (s * 1.06).min(0.78), v * 0.9]),
+                vivid: from_hsv([h, (s * 0.92).min(0.68), v * 1.1]),
+                glow: from_hsv([nudge(h, 0.08, 0.03), s * 0.66, v * 1.24]),
+            }
+        }
+    }
+
+    /// Along the gradient: 0 is the deep shade, 0.5 the colour, 1 the glow.
+    pub fn at(&self, t: f32) -> Color32 {
+        let t = t.clamp(0.0, 1.0);
+        if t < 0.5 { mix(self.deep, self.vivid, t * 2.0) } else { mix(self.vivid, self.glow, t * 2.0 - 1.0) }
+    }
 }
 
 /// Scales a colour towards black (`factor` < 1) or brightens it.
@@ -279,135 +682,67 @@ pub fn format_db(db: f32) -> String {
 // Fader travel follows a cube law, shared with volume automation.
 pub use ld_core::{db_to_fader, fader_to_db};
 
-/// A volume fader. Double-click returns to 0 dB.
-pub fn fader(ui: &mut Ui, db: &mut f32, size: Vec2) -> Response {
-    let vertical = size.y > size.x;
-    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    if response.double_clicked() {
-        *db = 0.0;
-        response.mark_changed();
-    } else if response.dragged() || response.clicked() {
-        if let Some(pointer) = response.interact_pointer_pos() {
-            let position = if vertical {
-                (rect.bottom() - 6.0 - pointer.y) / (rect.height() - 12.0)
-            } else {
-                (pointer.x - rect.left() - 5.0) / (rect.width() - 10.0)
-            };
-            let mut value = fader_to_db(position.clamp(0.0, 1.0));
-            // Settle on unity gain when close to it.
-            if value.abs() < 0.35 {
-                value = 0.0;
-            }
-            *db = value;
-            response.mark_changed();
-        }
-    }
-    let painter = ui.painter_at(rect);
-    let position = db_to_fader(*db);
-    let unity = db_to_fader(0.0);
-    let handle = if vertical {
-        let y = |p: f32| rect.bottom() - 6.0 - p * (rect.height() - 12.0);
-        let x = rect.center().x;
-        painter.vline(x, y(1.0)..=y(0.0), Stroke::new(3.0, BACKGROUND));
-        painter.hline(x - 9.0..=x + 9.0, y(unity), Stroke::new(1.0, TEXT_DIM));
-        Rect::from_center_size(Pos2::new(x, y(position)), Vec2::new(rect.width().min(22.0), 11.0))
-    } else {
-        let x = |p: f32| rect.left() + 5.0 + p * (rect.width() - 10.0);
-        let y = rect.center().y;
-        painter.hline(x(0.0)..=x(1.0), y, Stroke::new(3.0, BACKGROUND));
-        painter.vline(x(unity), y - 6.0..=y + 6.0, Stroke::new(1.0, TEXT_DIM));
-        Rect::from_center_size(Pos2::new(x(position), y), Vec2::new(10.0, rect.height().min(15.0)))
-    };
-    let hot = fade(ui.ctx(), response.id.with("hot"), response.hovered() || response.dragged());
-    let held = fade(ui.ctx(), response.id.with("held"), response.dragged());
-    let handle = handle.expand(held * 1.5);
-    painter.rect_filled(handle, CornerRadius::same(3), mix(TEXT_DIM, ACCENT, hot));
-    response.on_hover_text(format!("{}  (double-click: 0 dB)", format_db(*db)))
-}
-
-/// A small latching button such as mute, solo or record-arm. The lit colour
-/// fades in and out, hovering lights the outline, and a press dips it briefly.
-pub fn toggle(ui: &mut Ui, on: bool, label: &str, lit: Color32, hint: &str) -> bool {
-    let size = Vec2::new((label.len() as f32 * 7.5 + 10.0).max(22.0), 18.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let p = palette(ui);
-        // The accent follows the screen; other colours (mute, solo) stay.
-        let lit = if lit == ACCENT { p.accent } else { lit };
-        let ctx = ui.ctx();
-        let lit_t = fade(ctx, response.id.with("lit"), on);
-        let hover = fade(ctx, response.id.with("hover"), response.hovered());
-        let rect = pressed(rect, press(ui, &response));
-        let painter = ui.painter();
-        let rest = mix(p.control, p.control_hover, hover);
-        let fill = mix(rest, mix(lit, Color32::WHITE, hover * 0.12), lit_t);
-        painter.rect_filled(rect, CornerRadius::same(4), fill);
-        let edge = mix(p.edge, shade(p.accent, 0.7), hover);
-        painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, mix(edge, lit, lit_t)), egui::StrokeKind::Inside);
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(11.0),
-            mix(p.text, p.on_accent, lit_t),
-        );
-    }
-    focus(ui, &response, rect, 4, label);
-    // A greyed button has to say why, which the plain hover text does not.
-    response.on_hover_text(hint).on_disabled_hover_text(hint).clicked()
-}
-
-const METER_FLOOR_DB: f32 = -60.0;
-const METER_CEILING_DB: f32 = 6.0;
-
-fn meter_fraction(level: f32) -> f32 {
-    let db = ld_dsp::util::gain_to_db(level);
-    ((db - METER_FLOOR_DB) / (METER_CEILING_DB - METER_FLOOR_DB)).clamp(0.0, 1.0)
-}
-
-/// Meters: silver-white, violet near the top, red for overs.
-const METER_LOW: Color32 = Color32::from_rgb(214, 214, 214);
-
-/// Two vertical peak bars, each with a peak-hold tick, and a red lamp that
-/// latches after an over.
-pub fn meter(ui: &Ui, rect: Rect, levels: [f32; 2], holds: [f32; 2], clipped: bool) {
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(2), BACKGROUND);
-    let lamp = 3.0;
-    let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + lamp + 1.0), rect.max);
-    let width = (rect.width() - 1.0) / 2.0;
-    for (i, level) in levels.into_iter().enumerate() {
-        let left = rect.left() + i as f32 * (width + 1.0);
-        let bar = |from: f32, to: f32, color: Color32| {
-            if to > from {
-                let y = |f: f32| body.bottom() - f * body.height();
-                painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(left, y(to)), Pos2::new(left + width, y(from))),
-                    CornerRadius::ZERO,
-                    color,
-                );
-            }
-        };
-        let filled = meter_fraction(level);
-        let warm = meter_fraction(ld_dsp::util::db_to_gain(-12.0));
-        let hot = meter_fraction(1.0);
-        bar(0.0, filled.min(warm), METER_LOW);
-        bar(warm, filled.min(hot), SOLO);
-        bar(hot, filled, RECORD);
-        let hold = meter_fraction(holds[i]);
-        if hold > 0.0 {
-            let y = (body.bottom() - hold * body.height()).max(body.top() + 1.0);
-            let tick = if hold >= hot { RECORD } else if hold >= warm { SOLO } else { mix(METER_LOW, Color32::WHITE, 0.4) };
-            painter.hline(left..=left + width, y, Stroke::new(1.5, tick));
-        }
-    }
-    let lamp_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), lamp));
-    painter.rect_filled(lamp_rect, CornerRadius::ZERO, if clipped { RECORD } else { BORDER });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far apart two colours are to the eye, as WCAG counts it.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let light = |c: Color32| {
+            let [r, g, b] = [c.r(), c.g(), c.b()].map(|x| {
+                let x = f32::from(x) / 255.0;
+                if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn words_can_be_read_in_both_themes() {
+        for t in [&DARK, &LIGHT] {
+            for (what, ink, ground) in [
+                ("text on an island", t.text, t.island),
+                ("text on a button", t.text, t.raised),
+                ("text in a window", t.text, t.window),
+                ("dim on an island", t.dim, t.island),
+                ("dim on the desk", t.dim, t.desk),
+                ("dim on a chosen row", t.dim, t.row_on),
+                ("main button", t.on_violet, t.violet),
+                ("switched on", t.violet_text, t.violet_soft),
+                ("record button", t.red_text, t.red_soft),
+                ("record lit", t.on_red, t.red),
+                ("solo lit", t.on_gold, t.gold),
+                ("mute lit", t.on_mute, t.mute),
+                ("warning in a window", t.warn, t.window),
+                ("fault in a window", t.red_text, t.window),
+                ("fault message", t.text, t.toast_bad),
+                ("marker", t.mark_text, t.mark),
+                ("ruler", t.bar_minor, t.island),
+            ] {
+                let found = contrast(ink, ground);
+                assert!(found >= 4.5, "{what}, dark {}: {found:.2}", t.dark);
+            }
+        }
+    }
+
+    #[test]
+    fn the_theme_follows_windows_unless_one_is_chosen() {
+        let ctx = egui::Context::default();
+        let run = |choice, windows| {
+            apply(&ctx, choice);
+            let input = egui::RawInput { system_theme: Some(windows), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| sync(ui.ctx()));
+            output.textures_delta.clear();
+            c().dark
+        };
+        use egui::Theme::{Dark, Light};
+        assert!(run(Appearance::Windows, Dark));
+        assert!(!run(Appearance::Windows, Light));
+        assert!(run(Appearance::Dark, Light));
+        assert!(!run(Appearance::Light, Dark));
+    }
 
     #[test]
     fn fader_travel_round_trips() {
