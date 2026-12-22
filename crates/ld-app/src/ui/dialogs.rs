@@ -26,6 +26,8 @@ pub(super) enum Pending {
     Open(Option<PathBuf>),
     Demo,
     Quit,
+    /// Closing to put a downloaded version in place.
+    Update,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -201,6 +203,7 @@ impl App {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Pending::Update => self.close_for_update(ctx),
         }
     }
 

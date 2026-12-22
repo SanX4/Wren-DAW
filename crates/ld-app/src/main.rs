@@ -9,6 +9,10 @@ fn main() -> eframe::Result {
     if let Some(code) = ld_vst::run_child_if_asked(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
+    // A copy of Wren also finishes an update, once the program has closed.
+    if let Some(code) = ld_app::install::finish_if_asked(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
     // The first argument that is not an option is a project to open, which is
     // how Windows passes a double-clicked file.
     let project = std::env::args_os()

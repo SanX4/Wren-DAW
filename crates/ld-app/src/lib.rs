@@ -2,6 +2,7 @@
 
 pub mod clock;
 pub mod demo;
+pub mod install;
 pub mod loader;
 pub mod recovery;
 pub mod session;

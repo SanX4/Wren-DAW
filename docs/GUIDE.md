@@ -322,14 +322,22 @@ while Windows is dark, light while it is light, changing with it. **Dark** and
 
 ## Get new versions
 
-Choose **Help > Check for updates**. Wren asks GitHub for the latest release and
-says whether yours is the newest. If there is a newer one, **Open the download
-page** takes you to it.
+When it starts, Wren asks GitHub whether there is a newer version. If there is,
+a note appears beside the menus. **Help > Check for updates** asks at any time.
 
-Switch on **Check when Wren starts** to be told without asking: a note appears beside
-the menus when a new version is out. Wren goes online only for this, and nothing
-is downloaded or installed by itself.
+1. Press **Update now**. The new version downloads while you go on working; the
+   note shows how far it is.
+2. Press **Restart and update** when you are ready. If something is not saved,
+   Wren asks first. Then it closes, updates and opens again with your project.
 
-With the installed copy, close Wren and run the new setup; your songs and
-settings stay. With the portable copy, unzip the new version and move your
-`Data` and `Projects` folders into it.
+- Your songs and settings stay as they are, in the installed and the portable
+  copy.
+- Wren does not close for an update while it is recording, or while a second Wren
+  window is open.
+- A copy installed for everyone on the computer needs an administrator's
+  permission, which Windows asks for.
+- If the download is damaged or a file is in use, nothing changes: you keep the
+  version you had, and Wren says why.
+
+To stop the check at start, switch off **Check when Wren starts** in the same
+window. Wren goes online only to check for updates and to get them.

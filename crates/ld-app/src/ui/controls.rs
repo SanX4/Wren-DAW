@@ -366,6 +366,11 @@ pub fn chip(ui: &mut Ui, on: bool, label: &str, hint: &str) -> bool {
     chip_response(ui, on, label, 0.0).on_hover_text(hint).on_disabled_hover_text(hint).clicked()
 }
 
+/// How wide a chip with this label is.
+pub fn chip_width(ui: &Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.to_string(), theme::medium(12.0), Color32::PLACEHOLDER).size().x + 22.0
+}
+
 /// The same with no tooltip, at least `min_width` wide.
 pub fn chip_response(ui: &mut Ui, on: bool, label: &str, min_width: f32) -> Response {
     let t = c();

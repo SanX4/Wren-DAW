@@ -64,8 +64,9 @@ pub struct Settings {
     pub last_project: Option<PathBuf>,
     /// Where new projects are made; `None` is [`documents_dir`].
     pub projects_dir: Option<PathBuf>,
-    /// Ask GitHub at start whether there is a newer Wren. Off until chosen.
-    pub check_updates: bool,
+    /// Do not ask GitHub at start whether there is a newer Wren. Wren 0.7 and
+    /// older had `check_updates` instead, which was off until chosen.
+    pub no_update_check: bool,
     /// Keyboard shortcuts that differ from the defaults, by action.
     pub shortcuts: BTreeMap<String, Vec<String>>,
 }
@@ -137,6 +138,16 @@ fn adopt_old_settings(old: &Path, new: &Path) {
 /// Where recovery copies of unsaved work are kept.
 pub(crate) fn recovery_dir() -> Option<PathBuf> {
     Some(data_dir()?.join("recovery"))
+}
+
+/// Where a new version is kept while it is put in place.
+pub(crate) fn update_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("update"))
+}
+
+/// The file every open Wren window holds a lock on.
+pub(crate) fn open_file() -> Option<PathBuf> {
+    Some(data_dir()?.join("open.lock"))
 }
 
 fn settings_file() -> Option<PathBuf> {

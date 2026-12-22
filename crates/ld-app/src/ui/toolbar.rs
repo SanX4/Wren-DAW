@@ -314,7 +314,10 @@ fn about_song(app: &mut App, ui: &mut Ui) {
         Some(busy) => RichText::new(busy).color(theme::c().violet_text),
         None => RichText::new(name).font(theme::medium(13.0)),
     };
-    ui.add(egui::Label::new(text).truncate().selectable(false));
+    // Dots alone would say nothing.
+    if ui.available_width() > 24.0 {
+        ui.add(egui::Label::new(text).truncate().selectable(false));
+    }
 }
 
 /// The small "Record idea" button: one press to save a riff before it is lost.

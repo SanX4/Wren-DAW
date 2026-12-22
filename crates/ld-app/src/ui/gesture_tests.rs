@@ -2146,14 +2146,20 @@ fn the_setup_of_the_track_recorded_on_is_remembered() {
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("wren-setup-{}", std::process::id())));
 }
 
+/// A release that both kinds of copy can be updated to.
+fn release() -> crate::update::Release {
+    let asset = crate::update::Asset { size: 7 << 20, sha256: [0; 32] };
+    crate::update::Release { version: "9.0.0".into(), setup: Some(asset.clone()), portable: Some(asset) }
+}
+
 #[test]
 fn a_newer_version_is_noted_in_the_menu_bar_and_opens_the_window() {
     use crate::update::{Answer, Check};
     let (mut h, ..) = Harness::new();
     h.ctx.enable_accesskit();
-    h.app.update_check = Some(Check::answered(Answer::Newer("9.0.0".into())));
+    h.app.update_check = Some(Check::answered(Answer::Newer(release())));
     h.settle();
-    assert_eq!(h.app.update_answer, Some(Answer::Newer("9.0.0".into())));
+    assert_eq!(h.app.update_answer, Some(Answer::Newer(release())));
     assert!(h.app.dialog.is_none(), "nothing gets in the way");
 
     let note = h.widgets("Wren 9.0.0 is out");
@@ -2161,18 +2167,127 @@ fn a_newer_version_is_noted_in_the_menu_bar_and_opens_the_window() {
     h.click(note[0]);
     h.settle();
     assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Update)));
+    // It is not known how to replace a copy that was only built.
     assert_eq!(h.widgets("Open the download page").len(), 1);
+    assert!(h.widgets("Update now").is_empty());
 
-    // Checking at start is off until it is ticked.
-    assert!(!h.app.settings.check_updates);
+    // Checking at start is on until it is unticked.
+    assert!(!h.app.settings.no_update_check);
     let tick = h.widgets("Check when Wren starts");
     h.click(tick[0]);
-    assert!(h.app.settings.check_updates);
+    assert!(h.app.settings.no_update_check);
     h.settle();
     let close = h.widgets("Close");
     h.click(close[0]);
     h.settle();
     assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn a_copy_that_can_be_replaced_offers_to_update_itself() {
+    use crate::install::Kind;
+    use crate::update::{Answer, Release};
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.kind = Some(Kind::Portable);
+    h.app.update_answer = Some(Answer::Newer(release()));
+    h.app.dialog = Some(dialogs::Dialog::Update);
+    h.settle();
+    assert_eq!(h.widgets("Update now").len(), 1);
+    let later = h.widgets("Later");
+    h.click(later[0]);
+    h.settle();
+    assert!(h.app.dialog.is_none() && h.app.download.is_none());
+
+    // A release without a file it can check is left to the person.
+    h.app.update_answer = Some(Answer::Newer(Release { portable: None, ..release() }));
+    h.app.dialog = Some(dialogs::Dialog::Update);
+    h.settle();
+    assert!(h.widgets("Update now").is_empty());
+    assert_eq!(h.widgets("Open the download page").len(), 1);
+}
+
+#[test]
+fn a_download_goes_on_behind_the_work_and_can_be_cancelled() {
+    use crate::update::Download;
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.download = Some(Download::at("9.0.0", 25, 100, None));
+    h.app.dialog = Some(dialogs::Dialog::Update);
+    h.settle();
+    let work = h.widgets("Go on working");
+    h.click(work[0]);
+    h.settle();
+    assert!(h.app.dialog.is_none() && h.app.download.is_some());
+
+    let note = h.widgets("Updating 25%");
+    h.click(note[0]);
+    h.settle();
+    let cancel = h.widgets("Cancel");
+    h.click(cancel[0]);
+    h.settle();
+    assert!(h.app.dialog.is_none() && h.app.download.is_none());
+}
+
+#[test]
+fn a_failed_update_says_why_and_keeps_this_version() {
+    use crate::update::{Answer, Download};
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.update_answer = Some(Answer::Newer(release()));
+    h.app.download = Some(Download::at("9.0.0", 0, 100, Some(Err("No connection.".into()))));
+    h.settle();
+    let note = h.widgets("Update failed");
+    h.click(note[0]);
+    h.settle();
+    assert_eq!(h.widgets("No connection.").len(), 1);
+    assert_eq!((h.widgets("Try again").len(), h.widgets("Open the download page").len()), (1, 1));
+    let close = h.widgets("Close");
+    h.click(close[0]);
+    h.settle();
+    assert!(h.app.dialog.is_none() && h.app.download.is_none());
+    assert_eq!(h.widgets("Wren 9.0.0 is out").len(), 1, "it can be tried again");
+}
+
+#[test]
+fn an_update_asks_about_unsaved_work_and_waits_for_a_recording() {
+    use crate::install::Ready;
+    use crate::update::Download;
+    let (mut h, first, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    let ready = || Some(Download::at("9.0.0", 100, 100, Some(Ok(Ready::for_tests()))));
+    h.app.download = ready();
+    h.settle();
+    let note = h.widgets("Restart to update");
+    h.click(note[0]);
+    h.settle();
+
+    // Recording: the button does nothing.
+    h.app.recording_from = Some(0.0);
+    h.settle();
+    assert_eq!(h.widgets("Stop recording first.").len(), 1);
+    let restart = h.widgets("Restart and update");
+    h.click(restart[0]);
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Update)));
+    h.app.recording_from = None;
+
+    // Unsaved work: asked about, and cancelling keeps Wren open.
+    h.app.session.project.track_mut(first).unwrap().name = "Changed".into();
+    h.settle();
+    let restart = h.widgets("Restart and update");
+    h.click(restart[0]);
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Unsaved(dialogs::Pending::Update))));
+    let cancel = h.widgets("Cancel");
+    h.click(cancel[0]);
+    h.settle();
+    assert!(h.app.dialog.is_none() && !h.app.allow_close && h.app.download.is_some());
+
+    // The new version has gone from the disk: Wren says so and stays open.
+    h.app.close_for_update(&h.ctx.clone());
+    assert!(!h.app.allow_close);
+    assert!(h.app.status.as_ref().is_some_and(|s| s.2 && s.0.contains("Download it again")));
 }
 
 #[test]

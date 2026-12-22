@@ -541,14 +541,32 @@ their own. [DESIGN.md](DESIGN.md) has the rules.
 `ld-media/src/peaks.rs` keeps, beside each waveform's height, how high its sound
 is, which the timeline turns into shade.
 
-## Update check
+## Updates
 
 `ld-app/src/update.rs` is the only code that goes online. On a thread of its own
-it asks `api.github.com` for the latest release through WinHTTP and compares the
-version numbers. It opens only the two fixed Wren pages, never an address from
-the reply, and downloads and installs nothing. `ui/updates.rs` has the window
-and the note in the menu bar. It runs when asked from Help, or at start when
-`check_updates` is set, which it is not until the user ticks it.
+it asks `api.github.com` for the latest release through WinHTTP, at start unless
+`no_update_check` is set, and compares the version numbers. From the reply it
+takes the version's three numbers and the size and SHA-256 of the file for this
+kind of copy; names and addresses are made from the fixed repository address.
+**Update now** fetches that file, and a wrong size or checksum throws it away.
+
+`ld-app/src/install.rs` puts it in place. A program cannot replace itself while it
+runs, so `arm` writes a job into the `update` folder beside the settings and
+copies Wren there as `updater.exe`. When the window has closed, `run` starts that
+copy with `--finish-update`. It waits for Wren to end, then:
+
+- **installed copy:** checks the setup program's checksum again and runs it
+  silently, for the user or for everyone as before;
+- **portable copy:** moves the new files, unzipped with Windows' `tar`, over the
+  old ones. The old ones are set aside and put back if any step fails. Folders,
+  such as `Data` and `Projects`, are never touched.
+
+It writes `outcome.json` and opens Wren again, which says how it went and removes
+the folder. A copy that is neither installed nor portable, such as one just built,
+only gets the link to the download page.
+
+Every window holds a shared lock on `open.lock`, so an update waits while another
+one is open. `ui/updates.rs` has the window and the note in the menu bar.
 
 ## Copies of one plugin
 

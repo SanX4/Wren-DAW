@@ -17,9 +17,18 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-# Windows' own HTTPS for the update check, and opening web pages.
+# Windows' own HTTPS and checksums for updates, finding and restarting the
+# installed copy, and opening web pages.
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Networking_WinHttp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 # For tests that need files Wren does not write, such as 4-channel WAV.

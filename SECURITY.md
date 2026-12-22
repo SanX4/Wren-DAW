@@ -18,6 +18,9 @@ Only the latest release gets fixes.
   Wren, but it does not limit what the plugin can do on your computer: install only ones you trust.
 - A project file names the plugins and audio files it uses, so open projects only from people you
   trust.
-- The update check is the only thing that goes online. It asks `api.github.com` for the latest
-  release, naming only the program and its version, and never downloads or runs anything.
+- Updating is the only thing that goes online. Wren asks `api.github.com` for the latest release
+  when it starts, which can be switched off, naming only the program and its version.
+- An update is downloaded and installed only when you press the buttons for it. It comes over HTTPS
+  from this repository's releases and is used only if its SHA-256 is the one GitHub lists. That
+  guards against a damaged or swapped file, not against someone who controls the repository.
 - Releases are not code-signed. Check downloads against `SHA256SUMS.txt` from the release.

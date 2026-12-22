@@ -8,6 +8,7 @@ still keep their own settings elsewhere.
 Keep the folder somewhere you can write to, such as a USB drive or Documents,
 not Program Files.
 
-To update, unzip the new version and copy your Data and Projects folders into it.
+To update, use Help > Check for updates. The Data and Projects folders stay as
+they are.
 
 Delete this file if you want this copy to behave like an installed one.

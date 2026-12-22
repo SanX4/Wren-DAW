@@ -62,3 +62,8 @@ small sizes and its licence, the SIL Open Font License, allows this.
 ## 13. The logo is a wren that is a guitar pick
 A small bird with a loud song, for a small program for guitarists. It is one shape at 16 pixels and
 at any size. The files and rules are in [the logo kit](../brand/README.md).
+
+## 14. Updates take one click, and a second to restart
+Wren looks for a new version by itself but never downloads or closes by itself: a person may be on a
+slow connection, or about to record. The installed copy runs the same setup program as before, so
+there is one way to install. It uses what Windows already has, and no updater library.

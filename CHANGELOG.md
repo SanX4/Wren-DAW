@@ -7,6 +7,21 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+### Added
+
+- **Updates from inside Wren.** When a new version is out, **Update now**
+  downloads it while you go on working, and **Restart and update** puts it in
+  place and opens your project again. It works for the installed and the portable
+  copy. The download is held against GitHub's checksum before it is used, and if
+  anything fails you keep the version you had.
+
+### Changed
+
+- Wren now checks for a new version when it starts. **Help > Check for updates**
+  has the switch that turns this off.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
@@ -358,7 +373,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/SanX4/Wren-DAW/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SanX4/Wren-DAW/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SanX4/Wren-DAW/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/SanX4/Wren-DAW/compare/v0.5.0...v0.5.1

@@ -196,7 +196,7 @@ A take you cannot play again matters more than any feature.
 - **Autosave** keeps a recovery copy every 30 seconds, apart from your project file, and offers it back if Wren closed without warning.
 - A plugin that **crashes goes quiet** instead of closing Wren.
 - Opening a project **never switches your input on** by itself.
-- Wren goes online only to **check for updates**, when you ask it to or have turned that on.
+- Wren goes online only to **check for updates** when it starts, which you can switch off, and to download one when you say so.
 
 ## Download
 
@@ -209,8 +209,9 @@ Get Wren from the [latest release](https://github.com/SanX4/Wren-DAW/releases/la
 | `Wren-<version>-windows-x64-portable.zip` | Unzip and run `wren.exe`, also from a USB drive. While `portable.txt` is beside it, settings and projects stay in the folder. |
 | `SHA256SUMS.txt` | Checksums of the files above. |
 
-What changed in each version is in the [changelog](CHANGELOG.md). From version 0.5.1,
-**Help > Check for updates** tells you when there is a new one.
+What changed in each version is in the [changelog](CHANGELOG.md). From version 0.8.0, Wren
+updates itself: when a new one is out, **Update now** downloads it and **Restart and update** puts it
+in place. To come from 0.7.0 or older, install the new one by hand, once.
 
 > [!NOTE]
 > The downloads are not code-signed, so Windows SmartScreen may warn the first time you run them

@@ -2,7 +2,8 @@
 //! It captures only this window's own pixels, never the rest of the screen.
 //!
 //! `wren project.wren --screenshot out.png
-//! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|practice|practice-running|practice-quote
+//! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
+//!     |update-ready|update-failed|practice|practice-running|practice-quote
 //!     |automation|song|piano|properties|appearance|reopen|unsaved|missing] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
@@ -197,6 +198,9 @@ impl App {
                     self.check_for_updates(ctx);
                     self.dialog = Some(dialogs::Dialog::Update);
                 }
+                Some("update-offer" | "update-download" | "update-ready" | "update-failed") => {
+                    self.show_update(show.as_deref().unwrap_or_default());
+                }
                 Some("shortcuts") => self.dialog = Some(dialogs::Dialog::Shortcuts(Default::default())),
                 Some("automation") => {
                     let first = self.session.project.tracks.first().map(|t| t.id);
@@ -284,6 +288,37 @@ impl App {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+}
+
+impl App {
+    /// The update window at one of its steps, without going online. "Ready"
+    /// takes the portable zip that `WREN_UPDATE_FILE` names, of the version
+    /// `WREN_UPDATE_VERSION`, and can really be installed in a portable copy.
+    fn show_update(&mut self, step: &str) {
+        use crate::install::{Kind, prepare};
+        use crate::update::{Answer, Asset, Download, Release};
+        const SIZE: u64 = 7_759_462;
+        let version = std::env::var("WREN_UPDATE_VERSION").unwrap_or_else(|_| "9.0.0".into());
+        let asset = Some(Asset { size: SIZE, sha256: [0; 32] });
+        self.kind = Some(Kind::Portable);
+        self.update_answer = Some(Answer::Newer(Release { version: version.clone(), setup: None, portable: asset }));
+        self.download = match step {
+            "update-download" => Some(Download::at(&version, SIZE * 3 / 5, SIZE, None)),
+            "update-failed" => {
+                let reason = "The download is damaged or not the file GitHub lists, so it was thrown away.";
+                Some(Download::at(&version, SIZE, SIZE, Some(Err(reason.into()))))
+            }
+            "update-ready" => {
+                let file = std::env::var_os("WREN_UPDATE_FILE").and_then(|file| std::fs::read(file).ok());
+                let ready = file.ok_or_else(|| "No WREN_UPDATE_FILE.".to_string()).and_then(|file| {
+                    prepare(&file, "Wren.zip", &version, Kind::Portable, &Default::default())
+                });
+                Some(Download::at(&version, SIZE, SIZE, Some(ready)))
+            }
+            _ => None,
+        };
+        self.dialog = Some(dialogs::Dialog::Update);
     }
 }
 

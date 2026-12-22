@@ -35,7 +35,8 @@ use crate::clock;
 use crate::loader::{Loader, Purpose, Request};
 use crate::stretcher::Stretcher;
 use crate::session::Session;
-use crate::settings::{IdeaSetup, Settings, documents_dir, portable_root, recovery_dir};
+use crate::settings::{IdeaSetup, Settings, documents_dir, open_file, portable_root, recovery_dir};
+use crate::install;
 use crate::update;
 use audio::{Audio, Pulse, Restarts};
 use shortcuts::{Action, Keymap};
@@ -161,6 +162,12 @@ pub struct App {
     /// Plugins that are there more than once, kept in step.
     twins: twins::Twins,
     update_answer: Option<update::Answer>,
+    /// A newer version being fetched, or ready to be installed.
+    download: Option<update::Download>,
+    /// How this copy can be updated, if it can.
+    kind: Option<install::Kind>,
+    /// Tells other Wren windows that this one is open. `None` in tests.
+    presence: Option<install::Presence>,
     /// A project has just been opened: say if any of its files are lost.
     check_files: bool,
 
@@ -221,7 +228,14 @@ impl App {
             app.load_project(&path);
         }
         app.offer_recovery(nothing_asked_for);
-        if app.settings.check_updates {
+        app.kind = install::Kind::of_this_copy();
+        app.presence = open_file().and_then(|file| install::Presence::new(&file).ok());
+        app.settle_update();
+        #[cfg(feature = "ui-test")]
+        let check = app.screenshot.is_none();
+        #[cfg(not(feature = "ui-test"))]
+        let check = true;
+        if check && !app.settings.no_update_check {
             app.check_for_updates(&cc.egui_ctx);
         }
         app
@@ -305,6 +319,9 @@ impl App {
             devices: Default::default(),
             twins: Default::default(),
             update_answer: None,
+            download: None,
+            kind: None,
+            presence: None,
             check_files: false,
             playing: false,
             recording_from: None,
@@ -1570,7 +1587,11 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native("Wren", options, Box::new(move |cc| Ok(Box::new(App::new(cc, open)))))
+    let result = eframe::run_native("Wren", options, Box::new(move |cc| Ok(Box::new(App::new(cc, open)))));
+    // The window is gone and the plugins are closed, so a downloaded version
+    // can take this one's place.
+    install::start_waiting();
+    result
 }
 
 #[cfg(test)]
