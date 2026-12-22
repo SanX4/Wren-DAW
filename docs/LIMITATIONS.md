@@ -22,8 +22,8 @@
   longer plays stay there. Wren does not rename a project: rename its folder in
   Windows. A project from before 0.7 keeps its one `audio` folder, and songs
   saved in one folder share it. There is no single-file package of a song.
-- Names in Persian, Arabic, Hebrew, Chinese, Japanese or Korean are saved
-  correctly, but show as empty boxes inside Wren.
+- Wren is in English. Names in Latin, Greek and Cyrillic letters show properly;
+  those in other scripts are saved correctly but show as empty boxes.
 - A missing file that has been renamed is found only by picking it yourself.
   A found file stays where it is until **Collect files**. Files that a plugin
   loads itself, such as a sampler's sounds, are not collected.

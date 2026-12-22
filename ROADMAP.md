@@ -18,8 +18,6 @@ Ordered by what a person using Wren would miss first. See
     way to).
 - **Round out exclusive mode.** Measure its round trip with a loopback cable on a
   few interfaces, and reopen a device that was unplugged and plugged back in.
-- **Show names in any script,** such as Persian, Arabic and Japanese, which are
-  empty boxes today.
 - Remember window layout, snap, grid and mixer settings between runs.
 
 ## 2. Everyday editing

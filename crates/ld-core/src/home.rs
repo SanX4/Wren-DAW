@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn names_that_windows_refuses_are_caught() {
-        for good in ["Untitled", "Night drive (demo) #2", "آهنگ من", "Console", "COM10", "v1.2"] {
+        for good in ["Untitled", "Night drive (demo) #2", "Café Noël", "Console", "COM10", "v1.2"] {
             assert_eq!(name_problem(good), None, "{good}");
         }
         for bad in ["", "  ", "a/b", r"a\b", "what?", "a:b", "end.", "con", "NUL.txt", "lpt1", "a\tb", &"x".repeat(81)] {

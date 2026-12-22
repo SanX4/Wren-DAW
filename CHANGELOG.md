@@ -7,6 +7,8 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
 
 - **New project** asks for a name and gives the project a folder of its own in
@@ -356,7 +358,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/SanX4/Wren-DAW/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SanX4/Wren-DAW/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/SanX4/Wren-DAW/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SanX4/Wren-DAW/compare/v0.4.0...v0.5.0
