@@ -32,9 +32,9 @@
 <br>
 
 <p align="center">
-  <a href="docs/video/wren-ad.mp4"><img src="docs/images/wren-ad.webp" alt="Moving preview of the Wren video: the app flies in, an idea is recorded, takes are combined, the metronome speeds up" width="100%"></a>
+  <a href="docs/video/wren-ad.mp4?raw=true"><img src="docs/images/wren-ad.webp" alt="Moving preview of the Wren video: the app flies in, an idea is recorded, takes are combined, the metronome speeds up" width="100%"></a>
   <br>
-  <a href="docs/video/wren-ad.mp4"><b>▶ Watch the video with sound</b></a> <sub>(31 seconds; the app is redrawn for it)</sub>
+  <a href="docs/video/wren-ad.mp4?raw=true"><b>⬇ Download the video with sound</b></a> <sub>(MP4, 31 seconds, 6.4 MB; the app is redrawn for it)</sub>
 </p>
 
 <br>
