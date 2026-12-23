@@ -52,8 +52,14 @@ release may change how things work.
 - A song keeps up to 99 loops instead of 12. A project with more than 12 loops,
   or with a sampler that has a sound, is saved in format 6, which Wren 0.8 and
   earlier refuse to open rather than lose them.
+- A big song that is stopped uses far less of the computer: effects on tracks
+  where nothing is sounding rest until sound or a note reaches them. Echoes and
+  reverb tails still ring out, and exports stay exactly the same.
 
 ### Fixed
+
+- **Clean up project folder** no longer offers a recording or imported file
+  that unsaved work kept for later with **Not now** still needs.
 
 - On a second screen with another scale (125%, for example), the Wren window
   could be made so small that buttons and tracks no longer fitted. The smallest

@@ -332,3 +332,67 @@ fn a_keyboards_pedal_holds_notes_and_is_recorded_with_them() {
     pull(&mut processor, 24_000);
     assert!(pull(&mut processor, 1_000).iter().all(|s| s.abs() < 1e-4), "lifted");
 }
+
+fn settings(pairs: &[(&str, f32)]) -> BTreeMap<String, f32> {
+    pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+}
+
+fn loudest(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0, |m, s| m.max(s.abs()))
+}
+
+// Effects that hear nothing rest, so a big song costs little while stopped.
+// These check that resting never changes what is heard.
+
+#[test]
+fn a_long_echo_still_comes_after_the_sound_stops() {
+    let mut f = Fixture::new();
+    let mut burst = vec![0.5; SR as usize / 10];
+    burst.extend(vec![0.0; SR as usize * 3]);
+    let (track, _) = f.track_with(burst, 0.0);
+    let delay = f.project.add_fx(Some(track), "delay", settings(&[("time", 2000.0), ("feedback", 0.0), ("mix", 100.0)])).unwrap();
+    assert!(f.project.fx_slot(delay).is_some());
+    let (mut controller, mut processor) = start(&f);
+    controller.play();
+    let out = pull(&mut processor, SR as usize * 5 / 2);
+    let at = 2 * SR as usize;
+    assert!(loudest(&out[at - 2_000..at - 100]) < 1e-4, "nothing between the sound and its echo");
+    assert!(loudest(&out[at + 100..at + 4_000]) > 0.2, "the echo two seconds later");
+}
+
+#[test]
+fn sound_after_a_long_silence_starts_on_its_exact_sample() {
+    let mut f = Fixture::new();
+    let (track, _) = f.track_with(vec![0.5; SR as usize], 3.0);
+    f.project.add_fx(Some(track), "gain", BTreeMap::new()).unwrap();
+    let (mut controller, mut processor) = start(&f);
+    controller.play();
+    let out = pull(&mut processor, SR as usize * 7 / 2);
+    let at = 3 * SR as usize;
+    assert!(loudest(&out[..at]) == 0.0);
+    assert_eq!(out[at], 0.5, "the first sample after three silent seconds");
+}
+
+#[test]
+fn a_held_sample_plays_on_after_a_silent_stretch_in_it() {
+    let mut f = Fixture::new();
+    // A blip, a second and a half of nothing, and another blip.
+    let blip = |n: usize| (0..n).map(|i| (i as f32 * 0.06).sin() * 0.5).collect::<Vec<f32>>();
+    let mut sound = blip(SR as usize / 5);
+    sound.extend(vec![0.0; SR as usize * 3 / 2]);
+    sound.extend(blip(SR as usize / 5));
+    let (holder, clip) = f.track_with(sound, 0.0);
+    let media = f.project.clip(clip).unwrap().source.media();
+    f.project.remove_track(holder);
+    let track = f.project.add_track("sampler");
+    let sampler = f.project.set_instrument(track, "sampler", None).unwrap();
+    f.project.fx_slot_mut(sampler).unwrap().sample = media;
+    let note = ld_core::Note { pitch: 60, velocity: 127, start: 0.0, length: 3.0 };
+    f.project.add_midi_clip_with(track, 0.0, 3.0, "m".into(), vec![note]).unwrap();
+    let (mut controller, mut processor) = start(&f);
+    controller.play();
+    let out = pull(&mut processor, SR as usize * 5 / 2);
+    let second = SR as usize * 17 / 10;
+    assert!(loudest(&out[second - 4_000..second - 500]) < 1e-4);
+    assert!(loudest(&out[second + 500..second + 4_000]) > 0.2, "the second blip, while the key is still down");
+}

@@ -525,6 +525,7 @@ impl Processor {
             track.next_event = i64::MIN;
         }
         for strip in graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master)) {
+            strip.rest.all_off();
             for effect in strip.fx.iter_mut().filter_map(|n| n.effect.as_mut()) {
                 effect.notes_off();
             }
@@ -590,6 +591,11 @@ impl Processor {
         }
         automate(&mut graph.master, &mut [], position);
         graph.master.gain = graph.master.target;
+        // A render is exact to the last bit: every effect runs all through it.
+        for strip in graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master)) {
+            strip.rest.allowed = false;
+            strip.rest.wake();
+        }
     }
 
     /// Whether an offline render could not read a long file.
@@ -975,6 +981,7 @@ fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
 /// Hands a MIDI message to the effects of a strip that are switched on. Only
 /// instruments and plugins do anything with it.
 fn send_midi(strip: &mut Strip, offset: usize, message: [u8; 3]) {
+    strip.rest.heard(message);
     let [status, first, second] = message;
     for node in strip.fx.iter_mut().filter(|n| !n.bypass) {
         if let Some(effect) = &mut node.effect {
@@ -1025,6 +1032,7 @@ fn play_events(track: &mut TrackNode, start: i64, frames: usize, limit: i64) {
         send_midi(&mut track.strip, (event.at - start) as usize, event.message);
     }
     if start < limit && limit <= end {
+        track.strip.rest.all_off();
         for effect in track.strip.fx.iter_mut().filter_map(|n| n.effect.as_mut()) {
             effect.notes_off();
         }
@@ -1044,6 +1052,15 @@ fn run_effects_with<'a>(
     right: &mut [f32],
     transport: &Transport,
 ) {
+    if strip.rest.allowed {
+        if peak(left, right) > SILENT {
+            strip.rest.wake();
+        } else if strip.rest.asleep {
+            return;
+        } else {
+            strip.rest.quiet += left.len();
+        }
+    }
     for node in &mut strip.fx {
         if let Some(effect) = &mut node.effect {
             if node.bypass {
@@ -1066,6 +1083,23 @@ fn run_effects_with<'a>(
             *s = 0.0;
         }
     }
+    let rest = &strip.rest;
+    if rest.allowed && rest.quiet > 0 && rest.free() {
+        let tail: f64 = strip.fx.iter().filter_map(|n| n.effect.as_ref()).map(|e| e.tail_seconds()).sum();
+        let after = ((tail + REST_MARGIN_SECONDS) * f64::from(rest.sample_rate)) as usize;
+        if rest.quiet > after && peak(left, right) <= SILENT {
+            strip.rest.asleep = true;
+        }
+    }
+}
+
+/// Below this, about -100 dB, a block counts as silent for letting effects rest.
+const SILENT: f32 = 1e-5;
+/// How much longer than their tails effects keep running after the sound stops.
+const REST_MARGIN_SECONDS: f64 = 0.5;
+
+fn peak(left: &[f32], right: &[f32]) -> f32 {
+    left.iter().chain(right).fold(0.0, |m, s| m.max(s.abs()))
 }
 
 fn run_fader(strip: &mut Strip, left: &mut [f32], right: &mut [f32], coefficient: f32) {

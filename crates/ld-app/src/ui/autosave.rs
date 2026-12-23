@@ -30,6 +30,21 @@ pub(super) struct Autosave {
 }
 
 impl Autosave {
+    /// What copies left by earlier runs hold, kept to be restored another
+    /// time: each project, with the recordings that had not reached it yet.
+    pub(super) fn kept_for_later(&self) -> Vec<Project> {
+        find_orphans(&self.folder, self.root.as_deref())
+            .into_iter()
+            .map(|orphan| {
+                let mut project = orphan.copy.project;
+                for take in orphan.copy.takes {
+                    project.add_media(take.path, 0.0, 1, 48_000);
+                }
+                project
+            })
+            .collect()
+    }
+
     /// The project the recovery copy holds, if one was written.
     pub(super) fn written(&self) -> Option<&Project> {
         self.written.as_ref().map(|work| &work.project)

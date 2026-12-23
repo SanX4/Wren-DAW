@@ -68,8 +68,9 @@ Move or rename the project's folder, and everything in it goes along.
 - **File > Clean up project folder...** lists audio that nothing in the project
   needs any more, such as takes you deleted, with each file's size and date.
   Tick what to remove and press **Move to Recycle Bin**: anything moved can be
-  put back from the Recycle Bin. Files that any saved version, undo step or the
-  recovery copy still uses are never listed.
+  put back from the Recycle Bin. Files that any saved version, undo step or
+  recovery copy still uses are never listed, including unsaved work you kept
+  for later with **Not now**.
 
 ## Play your guitar through an amp sim
 

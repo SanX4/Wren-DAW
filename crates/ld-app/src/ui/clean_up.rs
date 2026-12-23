@@ -2,8 +2,8 @@
 //! nothing needs any more, to send to the Recycle Bin.
 //!
 //! A file stays if any version of the project in its folder names it, or the
-//! open project, an undo step, the clipboard, the recovery copy, or another
-//! project Wren knows of. If a version cannot be read, nothing is offered.
+//! open project, an undo step, the clipboard, the recovery copy, a copy an
+//! earlier run left to be restored later, or another project Wren knows of. If a version cannot be read, nothing is offered.
 
 use super::controls::{self, Btn};
 use super::dialogs::Dialog;
@@ -76,8 +76,10 @@ impl App {
             .filter(|p| p.parent() != file.parent())
             .filter_map(|p| ld_core::persist::load(p).ok())
             .collect();
+        let kept = self.autosave.as_ref().map_or_else(Vec::new, |a| a.kept_for_later());
         let mut keep = self.session.every_project();
         keep.extend(&known);
+        keep.extend(&kept);
         keep.extend(self.autosave.as_ref().and_then(|a| a.written()));
         let mut clipboard = Project::default();
         for path in self.session.clipboard_files() {

@@ -206,6 +206,65 @@ pub(crate) struct Strip {
     pub gain: [f32; 2],
     pub meter: Arc<Meter>,
     pub automation: Option<Box<Automation>>,
+    pub rest: Rest,
+}
+
+/// Lets a strip's effects stop running while nothing reaches them: once no
+/// sound and no MIDI has come in for longer than their tails, and what comes
+/// out is silent. Sound or MIDI wakes them on the same sample. Only built-in
+/// effects rest, which make nothing out of silence; plugins always run, and so
+/// do effects that follow another track's sound. An offline render never rests.
+pub(crate) struct Rest {
+    pub allowed: bool,
+    pub sample_rate: f32,
+    /// Samples since anything last came in.
+    pub quiet: usize,
+    pub asleep: bool,
+    /// Keys down, one bit for each note number, and the sustain pedal: while
+    /// either holds a note, it may sound after a silent stretch.
+    pub held: u128,
+    pub pedal: bool,
+}
+
+impl Rest {
+    pub fn new(fx: &[FxNode], sample_rate: u32) -> Self {
+        Rest {
+            allowed: fx.iter().all(|f| f.key.1 & PLUGIN_KEY == 0 && f.sidechain.is_none()),
+            sample_rate: sample_rate as f32,
+            quiet: 0,
+            asleep: false,
+            held: 0,
+            pedal: false,
+        }
+    }
+
+    pub fn wake(&mut self) {
+        self.quiet = 0;
+        self.asleep = false;
+    }
+
+    /// Wakes the strip, and keeps count of the keys and the pedal.
+    pub fn heard(&mut self, [status, first, second]: [u8; 3]) {
+        self.wake();
+        let key = 1_u128 << (first & 0x7F);
+        match status & 0xF0 {
+            0x90 if second > 0 => self.held |= key,
+            0x80 | 0x90 => self.held &= !key,
+            0xB0 if first == 64 => self.pedal = second >= 64,
+            _ => {}
+        }
+    }
+
+    /// Every note has been let go.
+    pub fn all_off(&mut self) {
+        self.held = 0;
+        self.pedal = false;
+    }
+
+    /// Whether nothing keeps a note sounding.
+    pub fn free(&self) -> bool {
+        self.held == 0 && !self.pedal
+    }
 }
 
 impl Strip {
@@ -331,7 +390,14 @@ impl Graph {
         Graph {
             compiled: false,
             tracks: Vec::new(),
-            master: Strip { fx: Vec::new(), target: [1.0; 2], gain: [1.0; 2], meter: Arc::default(), automation: None },
+            master: Strip {
+                fx: Vec::new(),
+                target: [1.0; 2],
+                gain: [1.0; 2],
+                meter: Arc::default(),
+                automation: None,
+                rest: Rest::new(&[], 48_000),
+            },
             buses: Vec::new(),
             loop_samples: None,
             samples_per_beat: 24_000.0,
@@ -746,7 +812,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             midi_monitor: track.armed && track.has_instrument(),
             input: input_bus.get(&track.id).copied(),
             own_delay: Delay::default(),
-            strip: Strip { fx, target, gain: target, meter: context.meters.get(Some(track.id)), automation },
+            strip: Strip { rest: Rest::new(&fx, sample_rate), fx, target, gain: target, meter: context.meters.get(Some(track.id)), automation },
             output: route(track.output),
             sends,
             keys: Vec::new(),
@@ -756,7 +822,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     let target = [fader_gain(project.master.volume_db); 2];
     let fx = compile_chain(&project.master.fx, &project.media, &project.master.automation, tempo, context, sample_rate, &mut live);
     let automation = compile_automation(&project.master.automation, &fx, &[], (project.master.volume_db, 0.0), true, rate);
-    let mut master = Strip { fx, target, gain: target, meter: context.meters.get(None), automation };
+    let mut master = Strip { rest: Rest::new(&fx, sample_rate), fx, target, gain: target, meter: context.meters.get(None), automation };
 
     // Key signals: each keyed effect gets a bus, filled by its source track,
     // which always runs before the effect's own track.
@@ -774,6 +840,8 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             node.sidechain = Some(bus);
             taps.push((from, KeyTap { fx: node.key.0, bus, delay: Delay::default() }));
         }
+        // A keyed effect follows another track's sound, so it never rests.
+        strip.rest = Rest::new(&strip.fx, sample_rate);
     }
     for (from, tap) in taps {
         tracks[from].keys.push(tap);

@@ -109,6 +109,13 @@ connection and is what loop checks and the engine's order are built on.
   (a keyed effect reads its key bus through `Effect::process_keyed`). Keys and
   pre-fader sends are taken there, then the fader and pan, then post-fader sends
   and the output.
+- **Resting.** A strip of built-in effects stops running them (`Strip::rest`)
+  once nothing has come in for longer than their tails plus half a second, no
+  key or sustain pedal holds a note, and what comes out is silent (below about
+  -100 dB). Sound or any MIDI message wakes it on the same sample. Built-in
+  effects make nothing from silence, so nothing heard changes; plugins and
+  keyed effects always run, and an offline render never rests, so exports stay
+  exact.
 - **Mute and solo.** `Project::audible_tracks`: while anything is soloed, the
   tracks feeding a soloed track and those it feeds stay audible. An inaudible
   track's fader and sends are at zero; its keys still sound. An export keeps the

@@ -1855,6 +1855,39 @@ fn clean_up_lists_only_audio_that_nothing_needs() {
 }
 
 #[test]
+fn clean_up_keeps_what_a_recovery_copy_left_for_later_needs() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, source) = song_with_outside_audio(&folder.0);
+    let projects = folder.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    h.app.settings.projects_dir = Some(projects.clone());
+    let ctx = h.ctx.clone();
+    h.app.perform(dialogs::Pending::NewSong(source.clone()), &ctx);
+    wait_until(&mut h, "reading the song", |h| h.app.session.project.song.is_some());
+    let root = projects.join("hit");
+    // An earlier run recorded a take and brought in a file, then stopped
+    // before saving, and its work was kept with "Not now".
+    let take = root.join("Recordings").join("unsaved take.wav");
+    let imported = root.join("Imported audio").join("unsaved import.wav");
+    std::fs::create_dir_all(imported.parent().unwrap()).unwrap();
+    std::fs::copy(&source, &take).unwrap();
+    std::fs::copy(&source, &imported).unwrap();
+    let copies = folder.0.join("recovery");
+    let mut slot = crate::recovery::Slot::new(&copies, None);
+    let mut work = h.app.session.project.clone();
+    work.add_media(imported.clone(), 1.0, 1, RATE);
+    let pending = PendingTake { track: work.tracks[0].id, path: take.clone(), start: 0.0, looped: None, punch: None };
+    slot.write(&work, h.app.session.path.as_deref(), &[pending]).unwrap();
+    drop(slot);
+    h.app.autosave = Some(autosave::Autosave::new(copies.clone(), None));
+
+    h.app.show_clean_up();
+    let Some(dialogs::Dialog::CleanUp(form)) = h.app.dialog.take() else { panic!("no clean-up window") };
+    assert!(form.listed().is_empty(), "restoring it later still finds its files: {:?}", form.listed());
+    assert_eq!(crate::recovery::find_orphans(&copies, None).len(), 1, "the copy is still there to restore");
+}
+
+#[test]
 fn audio_imported_into_a_saved_project_is_copied_into_its_folder() {
     let folder = crate::recovery::tests::TempDir::new();
     let song = folder.0.join("song");
