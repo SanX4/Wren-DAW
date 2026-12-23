@@ -69,6 +69,25 @@ pub struct Settings {
     pub no_update_check: bool,
     /// Keyboard shortcuts that differ from the defaults, by action.
     pub shortcuts: BTreeMap<String, Vec<String>>,
+    /// Projects with a practice song, the one used last first, for the
+    /// Practice screen's Songs menu.
+    pub practice_songs: Vec<PracticeSongEntry>,
+}
+
+/// A project with a practice song in it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PracticeSongEntry {
+    pub project: PathBuf,
+    /// The song's name, as the Songs menu shows it.
+    pub song: String,
+}
+
+/// Most songs the Songs menu remembers.
+const MOST_SONGS: usize = 30;
+
+/// Whether two paths name the same file, as Windows compares them.
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
 }
 
 /// How a track that was recorded on was set up.
@@ -185,8 +204,35 @@ impl Settings {
         if let Some(root) = portable_root() {
             settings.last_project = settings.last_project.map(|kept| path_to_use(&root, &kept));
             settings.projects_dir = settings.projects_dir.map(|kept| path_to_use(&root, &kept));
+            for entry in &mut settings.practice_songs {
+                entry.project = path_to_use(&root, &entry.project);
+            }
         }
         settings
+    }
+
+    /// Puts `project`, whose song is called `song`, first in the Songs menu.
+    /// Returns whether that changed anything.
+    pub fn remember_song(&mut self, project: &Path, song: &str) -> bool {
+        let entry = PracticeSongEntry { project: project.to_path_buf(), song: song.to_string() };
+        if self.practice_songs.first() == Some(&entry) {
+            return false;
+        }
+        self.practice_songs.retain(|e| !same_path(&e.project, project));
+        self.practice_songs.insert(0, entry);
+        self.practice_songs.truncate(MOST_SONGS);
+        true
+    }
+
+    /// Moves a remembered project from one file to another, as a rename does.
+    /// Returns whether it was there.
+    pub fn song_moved(&mut self, from: &Path, to: &Path) -> bool {
+        let mut found = false;
+        for entry in self.practice_songs.iter_mut().filter(|e| same_path(&e.project, from)) {
+            entry.project = to.to_path_buf();
+            found = true;
+        }
+        found
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -198,6 +244,9 @@ impl Settings {
         if let Some(root) = portable_root() {
             kept.last_project = kept.last_project.map(|full| path_to_keep(&root, &full));
             kept.projects_dir = kept.projects_dir.map(|full| path_to_keep(&root, &full));
+            for entry in &mut kept.practice_songs {
+                entry.project = path_to_keep(&root, &entry.project);
+            }
         }
         std::fs::write(path, serde_json::to_string_pretty(&kept)?)
     }
@@ -219,6 +268,26 @@ pub fn documents_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn practice_songs_keep_the_newest_first_without_repeats() {
+        let mut settings = Settings::default();
+        let (a, b) = (Path::new(r"C:\Songs\A\Saves\A.wren"), Path::new(r"C:\Songs\B\Saves\B.wren"));
+        assert!(settings.remember_song(a, "Shadow Moses"));
+        assert!(settings.remember_song(b, "Back in Black"));
+        assert!(!settings.remember_song(b, "Back in Black"), "already first");
+        assert!(settings.remember_song(Path::new(r"c:\songs\a\saves\a.wren"), "Shadow Moses"));
+        let names: Vec<_> = settings.practice_songs.iter().map(|e| e.song.as_str()).collect();
+        assert_eq!(names, ["Shadow Moses", "Back in Black"], "letter case makes no other file");
+        for n in 0..40 {
+            settings.remember_song(&PathBuf::from(format!(r"C:\x\{n}.wren")), "x");
+        }
+        assert_eq!(settings.practice_songs.len(), MOST_SONGS);
+        assert!(settings.song_moved(Path::new(r"C:\x\39.wren"), Path::new(r"C:\y\39.wren")));
+        assert_eq!(settings.practice_songs[0].project, Path::new(r"C:\y\39.wren"));
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.practice_songs.is_empty(), "settings from before still load");
+    }
 
     #[test]
     fn settings_saved_before_asio_still_use_windows_audio() {

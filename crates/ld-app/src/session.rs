@@ -273,6 +273,42 @@ impl Session {
         }
     }
 
+    /// Points every file under the folder `from` at the same place under `to`,
+    /// after the folder was renamed. Like [`Session::move_media`] it is not an
+    /// undo step, and undo never goes back to the old folder.
+    pub fn move_folder(&mut self, from: &Path, to: &Path) {
+        self.checkpoint();
+        let change = |project: &mut Project| {
+            for media in &mut project.media {
+                if let Some(moved) = moved_to(&media.path, from, to) {
+                    media.path = moved;
+                }
+            }
+        };
+        change(&mut self.project);
+        change(&mut self.baseline);
+        self.history.for_each_project(change);
+        for media in self.clipboard.iter_mut().filter_map(|item| item.media.as_mut()) {
+            if let Some(moved) = moved_to(&media.path, from, to) {
+                media.path = moved;
+            }
+        }
+    }
+
+    /// Every version of the project this session can bring back: the one open,
+    /// the one last saved, each undo and redo step, and what is on the
+    /// clipboard. A file any of them names must stay.
+    pub fn every_project(&self) -> Vec<&Project> {
+        let mut all = vec![&self.project, &self.baseline];
+        all.extend(self.history.projects());
+        all
+    }
+
+    /// The audio files on the clipboard, which a paste would bring back.
+    pub fn clipboard_files(&self) -> Vec<PathBuf> {
+        self.clipboard.iter().filter_map(|item| item.media.as_ref()).map(|m| m.path.clone()).collect()
+    }
+
     /// Points the project at files the user has found again. One undo step.
     pub fn relink(&mut self, found: &[Relink]) {
         self.begin("Relink files");
@@ -554,6 +590,21 @@ impl Session {
         Some(id)
     }
 
+    /// Gives the sampler `fx` the file at `path` to play. False if there is no
+    /// such sampler any more.
+    pub fn set_sample(&mut self, fx: FxId, path: PathBuf, duration: f64, channels: u16, sample_rate: u32) -> bool {
+        if self.project.fx_slot(fx).is_none() {
+            return false;
+        }
+        self.begin("Choose sampler sound");
+        let media = self.project.add_media(path, duration, channels, sample_rate);
+        if let Some(slot) = self.project.fx_slot_mut(fx) {
+            slot.sample = Some(media);
+        }
+        self.checkpoint();
+        true
+    }
+
     pub fn remove_instrument(&mut self, track: TrackId) {
         self.begin("Remove instrument");
         self.project.remove_instrument(track);
@@ -801,6 +852,20 @@ fn without_arming(mut project: Project) -> Project {
         track.armed = false;
     }
     project
+}
+
+
+/// Where `path` is once the folder `from` is called `to`, if it is in it.
+/// Windows does not tell letter case apart, so neither does this.
+pub fn moved_to(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let lower = |c: std::path::Component<'_>| c.as_os_str().to_string_lossy().to_lowercase();
+    let mut rest = path.components();
+    for part in from.components() {
+        if rest.next().map(lower) != Some(lower(part)) {
+            return None;
+        }
+    }
+    Some(to.join(rest.as_path()))
 }
 
 #[cfg(test)]

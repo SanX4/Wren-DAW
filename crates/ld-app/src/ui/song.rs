@@ -8,7 +8,7 @@
 
 use super::controls::{self, Btn, Icon};
 use super::practice::{field_row, section_title};
-use super::{Action, App, theme};
+use super::{Action, App, dialogs, theme};
 use crate::loader::{Purpose, Request};
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Id, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
@@ -39,6 +39,8 @@ pub(super) struct SongUi {
     drag: Option<Drag>,
     /// A loop's name being typed.
     renaming: Option<(usize, String)>,
+    /// The Speed Trainer's run while Play loop lasts.
+    pub trainer: Option<super::song_trainer::Run>,
     /// Where the waveform was drawn last, so tests can drag on it.
     #[cfg(test)]
     pub wave_rect: Option<Rect>,
@@ -78,8 +80,17 @@ enum Ready {
 }
 
 fn readiness(app: &App) -> Ready {
+    readiness_at(app, None)
+}
+
+/// [`readiness`] for the loop at `speed`, if not at the song's own speed.
+fn readiness_at(app: &App, speed: Option<f64>) -> Ready {
     let project = &app.session.project;
-    let (Some(media), Some(clip)) = (project.song_media(), project.song_clip()) else {
+    let clip = match speed {
+        Some(speed) => project.song_clip_at(speed),
+        None => project.song_clip().cloned(),
+    };
+    let (Some(media), Some(clip)) = (project.song_media(), clip.as_ref()) else {
         return Ready::Trouble("The song's item was removed from the timeline.".to_string());
     };
     if let Some(why) = app.failed.get(&media.path) {
@@ -122,8 +133,13 @@ impl App {
     /// The song's file is read: it becomes the song.
     pub(super) fn song_loaded(&mut self, path: PathBuf, duration: f64, channels: u16, sample_rate: u32) {
         self.stop();
+        let save = std::mem::take(&mut self.save_when_song_read);
         if self.session.open_song(path, duration, channels, sample_rate) {
             self.practice.song.reset_view();
+            // A new song's own project is saved with the song in it.
+            if save {
+                self.save();
+            }
         } else {
             self.report_error(format!("That file is shorter than {MIN_SONG_LOOP} seconds: there is nothing to loop."));
         }
@@ -139,6 +155,7 @@ impl App {
             return;
         }
         self.session.cursor = 0.0;
+        self.start_song_trainer();
         self.play();
     }
 
@@ -220,6 +237,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     loops(app, ui, locked);
     speed(app, ui, locked);
+    super::song_trainer::card(app, ui, locked);
 }
 
 /// Before a song is chosen: a place to drop one, and a button.
@@ -246,10 +264,58 @@ fn empty(app: &mut App, ui: &mut Ui) {
 }
 
 fn pick_song(app: &mut App) {
-    let file = rfd::FileDialog::new().add_filter("Audio files", ld_media::IMPORT_EXTENSIONS).pick_file();
-    if let Some(file) = file {
+    if let Some(file) = pick_audio() {
         app.open_song_file(file);
     }
+}
+
+fn pick_audio() -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter("Audio files", ld_media::IMPORT_EXTENSIONS).pick_file()
+}
+
+/// The Songs menu: the songs practised before, each in its own project, a new
+/// one, and putting another file in place of this song.
+fn songs_menu(app: &mut App, button: &egui::Response, has_song: bool) {
+    let ctx = button.ctx.clone();
+    controls::menu_under(button, |ui| {
+        ui.set_min_width(260.0);
+        let open = app.session.path.clone();
+        let entries = app.settings.practice_songs.clone();
+        let mut shown = 0;
+        for entry in entries.iter().filter(|e| e.project.is_file()) {
+            shown += 1;
+            let here = open.as_deref().is_some_and(|p| same_file(p, &entry.project));
+            let line = controls::menu_line(ui, Some(here), &entry.song, "", true).on_hover_text(entry.project.display().to_string());
+            if line.clicked() && !here {
+                ui.close();
+                app.ask_then(dialogs::Pending::Open(Some(entry.project.clone())), &ctx);
+            }
+        }
+        if shown > 0 {
+            ui.separator();
+        }
+        let new = controls::menu_line(ui, None, "New song...", "", true)
+            .on_hover_text("Opens a song in a new project of its own, named after the file");
+        if new.clicked() {
+            ui.close();
+            if let Some(file) = pick_audio() {
+                app.ask_then(dialogs::Pending::NewSong(file), &ctx);
+            }
+        }
+        if has_song {
+            let replace = controls::menu_line(ui, None, "Replace this song...", "", true)
+                .on_hover_text("Puts another file in this song's place, in this project");
+            if replace.clicked() {
+                ui.close();
+                pick_song(app);
+            }
+        }
+    });
+}
+
+/// Whether two paths name the same file, as Windows compares them.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
 }
 
 /// The song's name and length, a way to open another, and "Record idea": one
@@ -278,11 +344,15 @@ fn header(app: &mut App, ui: &mut Ui, locked: bool) {
         if side.add(button).on_hover_text(hint).clicked() {
             app.record_idea();
         }
-        if let Some((_, duration)) = song {
+        let others = !app.settings.practice_songs.is_empty();
+        if song.is_some() || others {
             side.add_space(4.0);
-            if side.add_enabled(!locked, Btn::quiet("Open another song...")).clicked() {
-                pick_song(app);
-            }
+            let button = side
+                .add_enabled(!locked, Btn::quiet("Songs").icon(Icon::Down))
+                .on_hover_text("Your practice songs, each in a project of its own");
+            songs_menu(app, &button, song.is_some());
+        }
+        if let Some((_, duration)) = song {
             if app.practice.song.view.is_some() {
                 if side.add(Btn::quiet("Show the whole song")).clicked() {
                     app.practice.song.view = None;
@@ -455,8 +525,7 @@ fn waveform(app: &mut App, ui: &mut Ui, locked: bool) {
     // The playhead, where the loop is now in the file.
     if app.playing {
         let position = app.position();
-        if let Some(clip) = app.session.project.song_clip() {
-            let time = clip.source_time(position);
+        if let Some(time) = app.song_playhead(position) {
             if (view_start..=view_end).contains(&time) {
                 painter.vline(x_of(time), outer.top() + 6.0..=outer.bottom() - 6.0, Stroke::new(2.0, t.playhead));
             }
@@ -512,8 +581,9 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
     let duration = app.session.project.song_media().map_or(start, |m| m.duration);
     let mut picked = None;
     let mut rename = None;
-    field_row(ui, "Loops", |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    field_row(ui, "Loops", |ui| { ui.horizontal_wrapped(|ui| {
+        // Many loops wrap onto more lines.
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         for (i, name) in names.iter().enumerate() {
             if app.practice.song.renaming.as_ref().is_some_and(|(r, _)| *r == i) {
                 let Some((_, text)) = app.practice.song.renaming.as_mut() else { continue };
@@ -550,7 +620,7 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
         if ui.add_enabled(!locked && names.len() > 1, delete).on_hover_text(hint).on_disabled_hover_text("A song keeps at least one loop").clicked() {
             app.change_song("Delete loop", |p| p.remove_song_loop(current));
         }
-    });
+    }); });
     if let Some(i) = picked.filter(|i| *i != current) {
         app.change_song("Choose loop", |p| p.select_song_loop(i));
     }
@@ -590,11 +660,13 @@ fn time_field(value: &mut f64, lower: f64, upper: f64) -> egui::DragValue<'_> {
 /// The speed: quick buttons, and any value between.
 fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
     let Some(song) = &app.session.project.song else { return };
-    let percent = (song.speed * 100.0).round();
+    // While the Speed Trainer plays the loop, it sets the speed.
+    let training = app.practice.song.trainer.as_ref().map(|_| app.song_play_speed().map_or(song.speed, |(s, _)| s));
+    let percent = (training.unwrap_or(song.speed) * 100.0).round();
     let mut chosen = None;
     field_row(ui, "Speed", |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_enabled_ui(!locked, |ui| {
+        ui.add_enabled_ui(!locked && training.is_none(), |ui| {
             for quick in QUICK_SPEEDS {
                 let on = (percent - f64::from(quick)).abs() < 0.5;
                 if controls::chip_response(ui, on, &format!("{quick}%"), 0.0).clicked() {
@@ -615,7 +687,8 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("the pitch stays the same").color(theme::c().dim));
+        let note = if training.is_some() { "set by the Speed Trainer" } else { "the pitch stays the same" };
+        ui.label(RichText::new(note).color(theme::c().dim));
     });
     if let Some(value) = chosen.filter(|v| (v - percent).abs() >= 0.5) {
         app.change_song("Change song speed", |p| p.set_song_speed(value / 100.0));
@@ -624,9 +697,14 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
 
 /// Play the loop, record over it, and what is going on.
 fn transport(app: &mut App, ui: &mut Ui) {
-    let state = readiness(app);
     let recording = app.recording_from.is_some();
+    // Play loop plays at the Speed Trainer's speed when it is on; Record over
+    // it at the Speed row's.
+    let trained = app.song_play_speed().filter(|(_, by_trainer)| *by_trainer && !recording).map(|(s, _)| s);
+    let state = readiness(app);
+    let play_state = if trained.is_some() { readiness_at(app, trained) } else { state.clone() };
     let ready = state == Ready::Ready;
+    let play_ready = play_state == Ready::Ready;
     let to_arm = (!song_armed(app)).then(|| {
         guitar_track(app).and_then(|id| app.session.project.track(id)).map_or("a new Idea track".to_string(), |t| t.name.clone())
     });
@@ -642,7 +720,7 @@ fn transport(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let playing = app.playing && !recording;
         let button = if playing { Btn::soft("Stop").icon(Icon::Stop) } else { Btn::main("Play loop").icon(Icon::Play) };
-        if ui.add_enabled(ready && !recording, button).on_hover_text(play_hint).clicked() {
+        if ui.add_enabled((play_ready || app.playing) && !recording, button).on_hover_text(play_hint).clicked() {
             app.toggle_song();
         }
         let button = if recording { Btn::record("Stop recording", true).icon(Icon::Stop) } else { Btn::soft("Record over it").icon(Icon::Record) };
@@ -650,7 +728,8 @@ fn transport(app: &mut App, ui: &mut Ui) {
             app.record_over_song();
         }
         ui.add_space(6.0);
-        let (words, color) = match &state {
+        let shown = if recording { &state } else if play_state != Ready::Ready { &play_state } else { &state };
+        let (words, color) = match shown {
             Ready::Preparing(words) => {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 ((*words).to_string(), theme::c().violet_text)
@@ -665,9 +744,14 @@ fn transport(app: &mut App, ui: &mut Ui) {
 /// What the loop is doing, in a few words.
 fn status_line(app: &App, recording: bool) -> String {
     let Some(song) = &app.session.project.song else { return String::new() };
+    if let (false, Some(words)) = (recording, app.song_trainer_status()) {
+        return words;
+    }
     let l = song.current_loop();
-    let percent = (song.speed * 100.0).round();
-    let length = clock((l.end - l.start) / song.speed);
+    // Play loop starts at the Speed Trainer's first speed when it is on.
+    let speed = if recording { song.speed } else { app.song_play_speed().map_or(song.speed, |(s, _)| s) };
+    let percent = (speed * 100.0).round();
+    let length = clock((l.end - l.start) / speed);
     if recording {
         format!("Recording at {percent}%: each time round the loop is a take.")
     } else if app.playing {

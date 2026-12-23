@@ -63,6 +63,13 @@ Move or rename the project's folder, and everything in it goes along.
   folder...** looks by name in a folder and the folders in it, and takes a file
   only if its length and format match. **File > Missing files...** brings the
   list back, and Undo takes a choice back.
+- **File > Rename project...** renames the project's folder and its file in one
+  step. Save first if the title shows `*`.
+- **File > Clean up project folder...** lists audio that nothing in the project
+  needs any more, such as takes you deleted, with each file's size and date.
+  Tick what to remove and press **Move to Recycle Bin**: anything moved can be
+  put back from the Recycle Bin. Files that any saved version, undo step or the
+  recovery copy still uses are never listed.
 
 ## Play your guitar through an amp sim
 
@@ -235,12 +242,19 @@ works on audio tracks: turn it off to record notes on an instrument track.
    **Ctrl+C** and **Ctrl+V** copy and paste notes. Drag up and down in the
    **Velocity** lane to set how hard notes play.
 3. Double-click a MIDI item to open its notes again.
-4. To use a plugin, open the track's menu and choose **Instrument**. The same
+4. In the synth's window, the **Sound** row picks one of eight ready sounds:
+   Keys, Pluck, Lead, Pad, Bass, Organ, Strings and Bell. Change any setting
+   after that to make it your own; the row then says *Custom*.
+5. To play a sound file from the keys, open the track's menu and choose
+   **Instrument > Sampler**, then **Choose...** a file of up to a minute. On its
+   **Root note** it plays as recorded. Switch off **Follow keys** for drums, so
+   every key plays it the same, and set **Plays** to **To the end** for a one-shot.
+6. To use a plugin, open the track's menu and choose **Instrument**. The same
    menu goes back to the synth.
-5. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
+7. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
    settings** and arm the track (its **R** button). Recording puts what you play
    in a new MIDI item.
-6. **File > Insert audio files** also takes `.mid` files: each part of the file
+8. **File > Insert audio files** also takes `.mid` files: each part of the file
    becomes a track with the synth.
 
 ## Change volume, pan or an effect over time
@@ -286,12 +300,21 @@ works on audio tracks: turn it off to record notes on an instrument track.
    **Record**, under the waveform. If no track is armed, Record arms that one
    first. Each time round the loop is a take: open the Arrange screen to pick
    the best parts.
-6. The loops and the speed are saved with the project and are back when you open
-   it again.
+6. To work up to speed, switch on the **Speed Trainer** under the loop. Set where
+   to start (say 60%), where to end (100%), and how much faster it gets every
+   few times round. **Play loop** then starts slow and steps up each time the
+   loop begins again; the bar shows how far it has come, and **Start over** goes
+   back to the slowest speed.
+7. The loops, the speed and the trainer are saved with the project and are back
+   when you open it again.
+
+Each song has a project of its own. The **Songs** menu at the top of the Song
+part lists the songs you have practised: click one to open it. **New song...**
+makes a project for another file, named after it, and **Replace this song...**
+puts a new file in this project.
 
 The song plays on a track of its own, as one item, from the start of the
-timeline, and the timeline's loop is set to the loop you picked. Practising in
-a project of its own keeps your other work out of the way.
+timeline, and the timeline's loop is set to the loop you picked.
 
 ## Shortcuts
 

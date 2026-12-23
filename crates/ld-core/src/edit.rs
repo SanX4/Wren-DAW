@@ -357,7 +357,7 @@ impl Project {
             self.track(t)?;
         }
         let id = FxId(self.alloc_id());
-        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None, sidechain: None, instrument: false };
+        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None, sidechain: None, instrument: false, sample: None };
         self.fx_chain_mut(track)?.push(slot);
         Some(id)
     }

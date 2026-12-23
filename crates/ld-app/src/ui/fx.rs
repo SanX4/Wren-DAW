@@ -329,6 +329,8 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
                 .collect()
         })
         .unwrap_or_default();
+    let sample = app.fx_selected.and_then(|id| sample_file(app, id));
+    let mut choose_sample = false;
     let mut toggle = None;
     let Some(slot) = app
         .session
@@ -348,6 +350,33 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     };
     ui.heading(spec.name);
     ui.add_space(4.0);
+    let values = spec.resolve_params(&slot.params);
+    // Ready-made sounds: picking one sets every setting; changing any after
+    // makes it the user's own.
+    let sounds = ld_dsp::sounds(&slot.kind);
+    if !sounds.is_empty() {
+        let current = sounds.iter().position(|s| s.is(spec, &values));
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            controls::name(ui, "Sound");
+            for (i, sound) in sounds.iter().enumerate() {
+                if controls::chip_response(ui, current == Some(i), sound.name, 0.0).clicked() {
+                    picked = Some(i);
+                }
+            }
+            if current.is_none() {
+                ui.label(RichText::new("Custom").color(theme::c().dim));
+            }
+        });
+        ui.add_space(6.0);
+        if let Some(i) = picked {
+            slot.params = sounds[i].params(spec);
+        }
+    }
+    if slot.kind == SAMPLER {
+        choose_sample = sample_row(ui, sample.as_ref());
+    }
     let values = spec.resolve_params(&slot.params);
     egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
         for (param, current) in spec.params.iter().zip(values) {
@@ -373,14 +402,78 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     if ui.add(Btn::soft("Reset to defaults")).clicked() {
         slot.params = spec.default_params();
     }
+    let id = slot.id;
     if spec.keyed {
-        let id = slot.id;
         ui.add_space(8.0);
         sidechain(app, ui, target, id);
     }
     if let Some(lane) = toggle {
         automation::toggle(app, target, &lane);
     }
+    if choose_sample {
+        let picked = rfd::FileDialog::new().add_filter("Audio files", ld_media::IMPORT_EXTENSIONS).pick_file();
+        if let Some(path) = picked {
+            app.choose_sample(id, path);
+        }
+    }
+}
+
+const SAMPLER: &str = "sampler";
+
+/// What the panel says about a sampler's sound file.
+struct SampleFile {
+    name: String,
+    seconds: f64,
+    lost: bool,
+    loading: bool,
+}
+
+fn sample_file(app: &App, id: FxId) -> Option<SampleFile> {
+    let project = &app.session.project;
+    let media = project.media(project.fx_slot(id)?.sample?)?;
+    Some(SampleFile {
+        name: media.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        seconds: media.duration,
+        lost: app.failed.contains_key(&media.path) || !media.path.is_file(),
+        loading: app.loading.contains(&media.path),
+    })
+}
+
+/// The sampler's sound: its file, and a button to choose another. True when
+/// the button is pressed.
+fn sample_row(ui: &mut Ui, sample: Option<&SampleFile>) -> bool {
+    let mut choose = false;
+    ui.horizontal(|ui| {
+        controls::name(ui, "Sound file");
+        match sample {
+            Some(file) => {
+                ui.label(RichText::new(&file.name).strong());
+                let note = if file.lost {
+                    "not found".to_string()
+                } else if file.loading {
+                    "reading...".to_string()
+                } else {
+                    format!("{:.1} s", file.seconds)
+                };
+                ui.label(RichText::new(note).color(theme::c().dim));
+            }
+            None => {
+                ui.label(RichText::new("None yet").color(theme::c().dim));
+            }
+        }
+        let label = if sample.is_some() { "Change..." } else { "Choose..." };
+        choose = ui
+            .add(Btn::soft(label))
+            .on_hover_text("A sound up to a minute long. Wren copies it into the project folder.")
+            .clicked();
+    });
+    ui.label(
+        RichText::new("Plays the file at its own pitch on the Root note. Turn off Follow keys for drums.")
+            .color(theme::c().dim)
+            .small(),
+    );
+    ui.add_space(6.0);
+    choose
 }
 
 /// Picks the track whose sound drives an effect. `owner` is the track the

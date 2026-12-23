@@ -88,6 +88,41 @@ fn looping_jumps_back_on_the_exact_sample() {
 }
 
 #[test]
+fn a_graph_sent_for_the_loop_takes_over_on_its_first_sample() {
+    let mut f = Fixture::new();
+    let source = ramp(48_000);
+    f.track_with(source.clone(), 0.0);
+    f.project.loop_region = Some(Region::new(seconds(1_000), seconds(1_777)));
+    f.project.loop_enabled = true;
+    let (mut controller, mut processor) = start(&f);
+    controller.seek(seconds(1_000));
+    controller.play();
+    let wraps = controller.shared().loop_wraps();
+    let first = pull(&mut processor, 300);
+
+    // The next speed's loop: another stretch of the file, and shorter.
+    let mut next = f.project.clone();
+    next.loop_region = Some(Region::new(seconds(5_000), seconds(5_500)));
+    assert!(controller.update_at_loop(&next, &f.library, LiveOptions::default(), &mut ld_engine::NoPlugins));
+    let rest = pull(&mut processor, 3_000);
+    let out: Vec<f32> = first.into_iter().chain(rest).collect();
+    for (i, &s) in out.iter().enumerate().skip(RAMP) {
+        let expected = if i < 777 { source[1_000 + i] } else { source[5_000 + (i - 777) % 500] };
+        assert_eq!(s, expected, "output sample {i}");
+    }
+    assert_eq!(controller.shared().loop_wraps(), wraps + 1 + (3_300 - 777) as u64 / 500);
+
+    // Stopped, it takes over at once.
+    controller.stop();
+    pull(&mut processor, 2_000);
+    assert!(controller.update_at_loop(&f.project, &f.library, LiveOptions::default(), &mut ld_engine::NoPlugins));
+    controller.seek(seconds(1_000));
+    controller.play();
+    let out = pull(&mut processor, 1_000);
+    assert_eq!(out[RAMP + 777], source[1_000 + RAMP], "the first loop again");
+}
+
+#[test]
 fn playing_after_the_loop_runs_on() {
     let mut f = Fixture::new();
     f.track_with(ramp(48_000), 0.0);

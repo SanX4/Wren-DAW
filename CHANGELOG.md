@@ -7,6 +7,38 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- **Several practice songs.** Each song lives in a project of its own. The
+  **Songs** menu on the Practice screen lists the songs you have practised,
+  opens one, makes a **New song...** project from a file, or puts another file in
+  place of this song.
+- **A Speed Trainer for the song.** It starts the loop slow and speeds it up a
+  step every few times round, up to the speed you set. The new speed starts
+  exactly where the loop begins again.
+- **File > Rename project...** renames the project's folder and its file
+  together, and everything the project uses follows.
+- **File > Clean up project folder...** lists the audio files in the project's
+  folder that no saved version, undo step or recovery copy needs, with their
+  sizes, and moves the ones you tick to the Recycle Bin.
+- **Eight ready sounds for the synth**: Keys, Pluck, Lead, Pad, Bass, Organ,
+  Strings and Bell, from new settings: a second wave, detune, sub, resonance,
+  tone envelope, vibrato and stereo width. A synth you already have sounds as
+  before.
+- **A sampler.** A built-in instrument that plays a sound file of up to a minute
+  from the keys, at their pitch or the same on every key for drums, while a key
+  is held or to its end. The file is copied into the project's folder.
+
+### Changed
+
+- Text is easier to read. In the dark theme, violet text, such as a chosen
+  button's label, is nearly white instead of pale lavender, and grey labels and
+  the ruler's times are brighter. In the light theme they are darker. Item names
+  stand out more from their item's colour.
+- A song keeps up to 99 loops instead of 12. A project with more than 12 loops,
+  or with a sampler that has a sound, is saved in format 6, which Wren 0.8 and
+  earlier refuse to open rather than lose them.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

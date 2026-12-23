@@ -54,8 +54,14 @@ pub fn now() -> Stamp {
     from_unix(seconds)
 }
 
+/// The day a file was last changed, as `2026-12-01` (in UTC).
+pub fn date_of(time: std::time::SystemTime) -> String {
+    let seconds = time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let day = from_unix(seconds);
+    format!("{:04}-{:02}-{:02}", day.year, day.month, day.day)
+}
+
 /// UTC from seconds since 1970 (Howard Hinnant's civil-from-days).
-#[cfg_attr(windows, allow(dead_code))]
 fn from_unix(seconds: u64) -> Stamp {
     let days = (seconds / 86_400) as i64;
     let of_day = seconds % 86_400;

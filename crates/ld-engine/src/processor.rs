@@ -37,6 +37,10 @@ pub(crate) const MAX_RESTART: usize = 32;
 
 pub(crate) enum Command {
     Graph(Box<Graph>),
+    /// A graph to take over when the playhead next goes back round the loop,
+    /// so a change of the loop's speed lands on its first sample. While not
+    /// playing round a loop it takes over at once.
+    GraphAtLoop(Box<Graph>),
     Play,
     /// Play and capture input.
     Record,
@@ -126,6 +130,8 @@ impl MonitorFeed {
 pub struct Processor {
     sample_rate: u32,
     graph: Box<Graph>,
+    /// Waits for the loop to go round: see [`Command::GraphAtLoop`].
+    next_graph: Option<Box<Graph>>,
     commands: Consumer<Command>,
     garbage: Producer<Garbage>,
     shared: Arc<Shared>,
@@ -182,6 +188,7 @@ impl Processor {
         Self {
             sample_rate,
             graph: Box::new(Graph::empty()),
+            next_graph: None,
             commands,
             garbage,
             shared,
@@ -220,6 +227,10 @@ impl Processor {
     /// Fills the output buffers. `left` and `right` must be the same length.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.handle_commands();
+        // Stopped, or the loop switched off: nothing to wait for.
+        if self.next_graph.is_some() && self.active_loop().is_none() {
+            self.take_next_graph();
+        }
         let total = left.len().min(right.len());
         let mut done = 0;
         while done < total {
@@ -258,6 +269,12 @@ impl Processor {
                     if before < end && self.position >= end {
                         self.position = start;
                         self.release_notes();
+                        // A graph waiting for this moment plays from its own
+                        // loop's start.
+                        if self.take_next_graph() {
+                            self.position = self.graph.loop_samples.map_or(start, |(from, _)| from);
+                        }
+                        self.shared.loop_wraps.fetch_add(1, Release);
                     }
                 }
                 if self.stopping && self.ramp <= 0.0 {
@@ -346,19 +363,29 @@ impl Processor {
         loop {
             // Commands that retire something wait until there is room to hand it back.
             match self.commands.peek() {
-                Ok(Command::Graph(_) | Command::Monitor(_) | Command::Midi(_)) if self.garbage.is_full() => break,
+                // A new graph may retire one waiting for the loop as well.
+                Ok(Command::Graph(_) | Command::GraphAtLoop(_)) if self.garbage.slots() < 2 => break,
+                Ok(Command::Monitor(_) | Command::Midi(_)) if self.garbage.is_full() => break,
                 Ok(_) => {}
                 Err(_) => break,
             }
             let Ok(command) = self.commands.pop() else { break };
             match command {
-                Command::Graph(mut graph) => {
-                    graph.adopt(&mut self.graph);
-                    std::mem::swap(&mut self.graph, &mut graph);
-                    self.retire(Garbage::Graph(graph));
-                    // Notes may have moved, so none must be left hanging.
-                    if self.playing {
-                        self.release_notes();
+                Command::Graph(graph) => {
+                    // What waited for the loop is older than this.
+                    if let Some(waiting) = self.next_graph.take() {
+                        self.retire(Garbage::Graph(waiting));
+                    }
+                    self.use_graph(graph);
+                }
+                Command::GraphAtLoop(graph) => {
+                    if let Some(waiting) = self.next_graph.take() {
+                        self.retire(Garbage::Graph(waiting));
+                    }
+                    if self.active_loop().is_some() {
+                        self.next_graph = Some(graph);
+                    } else {
+                        self.use_graph(graph);
                     }
                 }
                 Command::Midi(feed) => {
@@ -440,6 +467,29 @@ impl Processor {
     }
 
     /// Ends every note the instruments are playing.
+    /// Puts `graph` in place of the one playing, which goes back to be freed.
+    fn use_graph(&mut self, mut graph: Box<Graph>) {
+        graph.adopt(&mut self.graph);
+        std::mem::swap(&mut self.graph, &mut graph);
+        self.retire(Garbage::Graph(graph));
+        // Notes may have moved, so none must be left hanging.
+        if self.playing {
+            self.release_notes();
+        }
+    }
+
+    /// A graph waiting for the loop takes over now, if there is room to hand
+    /// the old one back. Returns whether it did.
+    fn take_next_graph(&mut self) -> bool {
+        if self.next_graph.is_none() || self.garbage.is_full() {
+            return false;
+        }
+        if let Some(graph) = self.next_graph.take() {
+            self.use_graph(graph);
+        }
+        true
+    }
+
     fn release_notes(&mut self) {
         let graph = &mut *self.graph;
         for strip in graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master)) {

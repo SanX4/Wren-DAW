@@ -1,0 +1,342 @@
+//! A built-in sampler: plays one sound file from the keys, at their pitch or
+//! the same on every key (for drums), while a key is held or to the end.
+//!
+//! The sound is handed in, in memory and at the engine's rate, before the
+//! sampler first runs (see [`Effect::set_sample`]).
+
+use crate::util::{Smoothed, db_to_gain};
+use crate::{Effect, ParamSpec, SampleSource, Scale};
+use std::sync::Arc;
+
+/// The names of the 128 MIDI notes, middle C being C4.
+pub(crate) const NOTE_NAMES: &[&str] = &[
+    "C-1", "C#-1", "D-1", "D#-1", "E-1", "F-1", "F#-1", "G-1", "G#-1", "A-1", "A#-1", "B-1",
+    "C0", "C#0", "D0", "D#0", "E0", "F0", "F#0", "G0", "G#0", "A0", "A#0", "B0",
+    "C1", "C#1", "D1", "D#1", "E1", "F1", "F#1", "G1", "G#1", "A1", "A#1", "B1",
+    "C2", "C#2", "D2", "D#2", "E2", "F2", "F#2", "G2", "G#2", "A2", "A#2", "B2",
+    "C3", "C#3", "D3", "D#3", "E3", "F3", "F#3", "G3", "G#3", "A3", "A#3", "B3",
+    "C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4",
+    "C5", "C#5", "D5", "D#5", "E5", "F5", "F#5", "G5", "G#5", "A5", "A#5", "B5",
+    "C6", "C#6", "D6", "D#6", "E6", "F6", "F#6", "G6", "G#6", "A6", "A#6", "B6",
+    "C7", "C#7", "D7", "D#7", "E7", "F7", "F#7", "G7", "G#7", "A7", "A#7", "B7",
+    "C8", "C#8", "D8", "D#8", "E8", "F8", "F#8", "G8", "G#8", "A8", "A#8", "B8",
+    "C9", "C#9", "D9", "D#9", "E9", "F9", "F#9", "G9",
+];
+const PLAYS: &[&str] = &["While held", "To the end"];
+
+pub(crate) const SAMPLER_PARAMS: &[ParamSpec] = &[
+    ParamSpec { id: "root", name: "Root note", min: 0.0, max: 127.0, default: 60.0, unit: "", scale: Scale::Choice(NOTE_NAMES) },
+    ParamSpec::toggle("follow", "Follow keys", 1.0),
+    ParamSpec::choice("plays", "Plays", PLAYS),
+    ParamSpec::linear("start_ms", "Start", 0.0, 5000.0, 0.0, "ms"),
+    ParamSpec::log("attack_ms", "Attack", 1.0, 2000.0, 2.0, "ms"),
+    ParamSpec::log("release_ms", "Release", 1.0, 5000.0, 150.0, "ms"),
+    ParamSpec::linear("volume_db", "Volume", -40.0, 6.0, 0.0, "dB"),
+];
+
+/// The longest sound a sampler takes, in seconds.
+pub const MAX_SAMPLE_SECONDS: f64 = 60.0;
+const VOICES: usize = 16;
+const EVENTS: usize = 256;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Off,
+    Attack,
+    Held,
+    Release,
+}
+
+#[derive(Clone, Copy)]
+struct Voice {
+    pitch: u8,
+    gain: f32,
+    /// Where in the sound, in frames.
+    at: f64,
+    step: f64,
+    level: f32,
+    stage: Stage,
+    age: u64,
+}
+
+impl Voice {
+    const SILENT: Voice = Voice { pitch: 0, gain: 0.0, at: 0.0, step: 1.0, level: 0.0, stage: Stage::Off, age: 0 };
+}
+
+#[derive(Clone, Copy)]
+struct Event {
+    offset: usize,
+    pitch: u8,
+    velocity: u8,
+}
+
+pub(crate) struct Sampler {
+    sample_rate: f32,
+    sound: Option<Arc<dyn SampleSource>>,
+    root: f32,
+    follow: bool,
+    to_the_end: bool,
+    start: f64,
+    attack: f32,
+    release: f32,
+    release_seconds: f32,
+    volume: Smoothed,
+    voices: [Voice; VOICES],
+    events: [Event; EVENTS],
+    pending: usize,
+    started: u64,
+}
+
+impl Sampler {
+    pub(crate) fn boxed(sample_rate: f32) -> Box<dyn Effect> {
+        Box::new(Sampler {
+            sample_rate,
+            sound: None,
+            root: 60.0,
+            follow: true,
+            to_the_end: false,
+            start: 0.0,
+            attack: 1.0,
+            release: 1.0,
+            release_seconds: 0.15,
+            volume: Smoothed::new(0.01, sample_rate),
+            voices: [Voice::SILENT; VOICES],
+            events: [Event { offset: 0, pitch: 0, velocity: 0 }; EVENTS],
+            pending: 0,
+            started: 0,
+        })
+    }
+
+    /// Per-sample step of an envelope stage that lasts `ms`.
+    fn rate(&self, ms: f32) -> f32 {
+        1.0 / (ms * 0.001 * self.sample_rate).max(1.0)
+    }
+
+    fn frames(&self) -> usize {
+        self.sound.as_ref().map_or(0, |s| s.left().len())
+    }
+
+    fn start(&mut self, pitch: u8, velocity: u8) {
+        if self.start >= self.frames() as f64 {
+            return;
+        }
+        self.started += 1;
+        let slot = self
+            .voices
+            .iter()
+            .position(|v| v.stage == Stage::Off)
+            .unwrap_or_else(|| (0..VOICES).min_by_key(|&i| self.voices[i].age).unwrap_or(0));
+        let step = if self.follow { 2_f64.powf((f64::from(pitch) - f64::from(self.root)) / 12.0) } else { 1.0 };
+        let velocity = f32::from(velocity.min(127)) / 127.0;
+        self.voices[slot] = Voice {
+            pitch,
+            gain: velocity * velocity,
+            at: self.start,
+            step,
+            level: 0.0,
+            stage: Stage::Attack,
+            age: self.started,
+        };
+    }
+
+    fn stop(&mut self, pitch: u8) {
+        // A sound that plays to the end does not stop when the key is let go.
+        if self.to_the_end {
+            return;
+        }
+        for voice in self.voices.iter_mut().filter(|v| v.pitch == pitch && v.stage != Stage::Off) {
+            voice.stage = Stage::Release;
+        }
+    }
+
+    fn apply(&mut self, event: Event) {
+        if event.velocity == 0 { self.stop(event.pitch) } else { self.start(event.pitch, event.velocity) }
+    }
+}
+
+/// The sound at a place between frames, with straight lines between them.
+fn read(channel: &[f32], at: f64) -> f32 {
+    let i = at as usize;
+    let Some(&a) = channel.get(i) else { return 0.0 };
+    let b = channel.get(i + 1).copied().unwrap_or(0.0);
+    a + (b - a) * (at - i as f64) as f32
+}
+
+impl Effect for Sampler {
+    fn set_params(&mut self, v: &[f32], _tempo: f64) {
+        self.root = v[0].round();
+        self.follow = v[1] >= 0.5;
+        self.to_the_end = v[2] >= 0.5;
+        self.start = f64::from(v[3]) * 0.001 * f64::from(self.sample_rate);
+        self.attack = self.rate(v[4]);
+        self.release = self.rate(v[5]);
+        self.release_seconds = v[5] * 0.001;
+        self.volume.set(db_to_gain(v[6]));
+    }
+
+    fn set_sample(&mut self, sample: Option<Arc<dyn SampleSource>>) {
+        self.sound = sample;
+        self.voices = [Voice::SILENT; VOICES];
+    }
+
+    fn note(&mut self, offset: usize, pitch: u8, velocity: u8) {
+        if pitch > 127 || self.pending == EVENTS {
+            return;
+        }
+        let event = Event { offset, pitch, velocity };
+        let at = self.events[..self.pending].iter().rposition(|e| e.offset <= offset).map_or(0, |i| i + 1);
+        self.events.copy_within(at..self.pending, at + 1);
+        self.events[at] = event;
+        self.pending += 1;
+    }
+
+    fn notes_off(&mut self) {
+        self.pending = 0;
+        for voice in &mut self.voices {
+            if voice.stage != Stage::Off {
+                voice.stage = Stage::Release;
+            }
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let frames = left.len().min(right.len());
+        let mut next = 0;
+        let sound = self.sound.clone();
+        for i in 0..frames {
+            while next < self.pending && self.events[next].offset <= i {
+                self.apply(self.events[next]);
+                next += 1;
+            }
+            let Some(sound) = &sound else { continue };
+            let (l, r) = (sound.left(), sound.right());
+            let (mut sum_left, mut sum_right) = (0.0, 0.0);
+            for voice in self.voices.iter_mut().filter(|v| v.stage != Stage::Off) {
+                match voice.stage {
+                    Stage::Attack => {
+                        voice.level += self.attack;
+                        if voice.level >= 1.0 {
+                            voice.level = 1.0;
+                            voice.stage = Stage::Held;
+                        }
+                    }
+                    Stage::Release => {
+                        voice.level -= self.release;
+                        if voice.level <= 0.0 {
+                            voice.level = 0.0;
+                            voice.stage = Stage::Off;
+                        }
+                    }
+                    Stage::Held | Stage::Off => {}
+                }
+                let gain = voice.level * voice.gain;
+                sum_left += read(l, voice.at) * gain;
+                sum_right += read(r, voice.at) * gain;
+                voice.at += voice.step;
+                // The sound has ended.
+                if voice.at >= l.len() as f64 {
+                    voice.stage = Stage::Off;
+                }
+            }
+            let volume = self.volume.tick();
+            left[i] += sum_left * volume;
+            right[i] += sum_right * volume;
+        }
+        while next < self.pending {
+            self.apply(self.events[next]);
+            next += 1;
+        }
+        self.pending = 0;
+    }
+
+    fn tail_seconds(&self) -> f64 {
+        let length = if self.to_the_end { self.frames() as f64 / f64::from(self.sample_rate) } else { 0.0 };
+        length + f64::from(self.release_seconds) + 0.05
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::*;
+    use crate::SampleSource;
+    use std::sync::Arc;
+
+    struct Tone(Vec<f32>);
+
+    impl SampleSource for Tone {
+        fn left(&self) -> &[f32] {
+            &self.0
+        }
+        fn right(&self) -> &[f32] {
+            &self.0
+        }
+    }
+
+    /// A sampler holding one second of a 440 Hz sine.
+    fn sampler(settings: &[(&str, f32)]) -> Box<dyn crate::Effect> {
+        let mut sampler = make("sampler", settings);
+        sampler.set_sample(Some(Arc::new(Tone(sine(SR as usize, 440.0, 0.5)))));
+        sampler
+    }
+
+    fn play(effect: &mut dyn crate::Effect, frames: usize) -> Vec<f32> {
+        let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
+        for (l, r) in left.chunks_mut(256).zip(right.chunks_mut(256)) {
+            effect.process(l, r);
+        }
+        left
+    }
+
+    fn pitch(samples: &[f32]) -> f32 {
+        let ups = samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        ups as f32 / (samples.len() as f32 / SR as f32)
+    }
+
+    #[test]
+    fn the_root_note_plays_the_sound_as_it_is_and_others_follow_the_keys() {
+        let mut s = sampler(&[]);
+        s.note(0, 60, 127);
+        assert!((pitch(&play(s.as_mut(), 24_000)) - 440.0).abs() < 4.0);
+        let mut s = sampler(&[]);
+        s.note(0, 72, 127);
+        assert!((pitch(&play(s.as_mut(), 12_000)) - 880.0).abs() < 8.0, "an octave up");
+        let mut s = sampler(&[("follow", 0.0)]);
+        s.note(0, 72, 127);
+        assert!((pitch(&play(s.as_mut(), 24_000)) - 440.0).abs() < 4.0, "the same on every key");
+    }
+
+    #[test]
+    fn a_held_sound_stops_on_release_and_a_one_shot_plays_on() {
+        let mut s = sampler(&[("release_ms", 10.0)]);
+        s.note(0, 60, 127);
+        play(s.as_mut(), 4800);
+        s.note(0, 60, 0);
+        play(s.as_mut(), 1200);
+        assert!(peak(&play(s.as_mut(), 1200)) < 1e-6, "let go, it stops");
+
+        let mut s = sampler(&[("plays", 1.0), ("release_ms", 10.0)]);
+        s.note(0, 60, 127);
+        play(s.as_mut(), 4800);
+        s.note(0, 60, 0);
+        play(s.as_mut(), 1200);
+        assert!(peak(&play(s.as_mut(), 1200)) > 0.1, "plays on to the end");
+        play(s.as_mut(), SR as usize);
+        assert!(peak(&play(s.as_mut(), 1200)) < 1e-6, "and stops there");
+    }
+
+    #[test]
+    fn without_a_sound_or_past_its_end_there_is_silence() {
+        let mut empty = make("sampler", &[]);
+        empty.note(0, 60, 127);
+        assert!(play(empty.as_mut(), 4800).iter().all(|&x| x == 0.0));
+        let mut late = sampler(&[("start_ms", 5000.0)]);
+        late.note(0, 60, 127);
+        assert!(play(late.as_mut(), 4800).iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn notes_are_named_from_c_minus_one() {
+        assert_eq!(super::NOTE_NAMES.len(), 128);
+        assert_eq!((super::NOTE_NAMES[0], super::NOTE_NAMES[60], super::NOTE_NAMES[127]), ("C-1", "C4", "G9"));
+    }
+}

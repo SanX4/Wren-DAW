@@ -8,11 +8,15 @@
 mod biquad;
 mod dynamics;
 mod space;
+mod sampler;
 mod synth;
+pub use sampler::MAX_SAMPLE_SECONDS;
+pub use synth::Sound;
 mod tone;
 pub mod util;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Where the song is, for effects that follow it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -75,6 +79,17 @@ pub trait Effect: Send {
     fn tail_seconds(&self) -> f64 {
         0.0
     }
+
+    /// Gives a sampler the sound it plays. Called before it first runs, never
+    /// on the audio thread. Other effects ignore it.
+    fn set_sample(&mut self, _sample: Option<Arc<dyn SampleSource>>) {}
+}
+
+/// Audio a sampler plays: in memory, at the engine's sample rate.
+pub trait SampleSource: Send + Sync {
+    fn left(&self) -> &[f32];
+    /// The same as the left for a mono sound.
+    fn right(&self) -> &[f32];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,7 +213,33 @@ pub static EFFECTS: &[EffectSpec] = &[
     EffectSpec { instrument: false, kind: "double", name: "Stereo double", params: space::DOUBLE_PARAMS, keyed: false, create: space::Double::boxed },
     EffectSpec { instrument: false, kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, keyed: false, create: space::Reverb::boxed },
     EffectSpec { instrument: true, kind: "synth", name: "Synth", params: synth::SYNTH_PARAMS, keyed: false, create: synth::Synth::boxed },
+    EffectSpec { instrument: true, kind: "sampler", name: "Sampler", params: sampler::SAMPLER_PARAMS, keyed: false, create: sampler::Sampler::boxed },
 ];
+
+impl Sound {
+    /// All of `spec`'s settings for this sound.
+    pub fn params(&self, spec: &EffectSpec) -> BTreeMap<String, f32> {
+        let mut params = spec.default_params();
+        for (id, value) in self.settings {
+            params.insert((*id).to_string(), *value);
+        }
+        params
+    }
+
+    /// Whether settings `values`, in `spec`'s order, are this sound's.
+    pub fn is(&self, spec: &EffectSpec, values: &[f32]) -> bool {
+        let wanted = spec.resolve_params(&self.params(spec));
+        wanted.iter().zip(values).all(|(a, b)| (a - b).abs() <= 1e-3 * a.abs().max(1.0))
+    }
+}
+
+/// The ready-made sounds an instrument offers, if any.
+pub fn sounds(kind: &str) -> &'static [Sound] {
+    match kind {
+        "synth" => synth::SYNTH_SOUNDS,
+        _ => &[],
+    }
+}
 
 pub fn find(kind: &str) -> Option<&'static EffectSpec> {
     EFFECTS.iter().find(|e| e.kind == kind)

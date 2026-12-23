@@ -6,6 +6,7 @@ mod audio;
 mod automation;
 mod autosave;
 mod calibrate;
+mod clean_up;
 mod controls;
 mod devices;
 mod dialogs;
@@ -22,6 +23,7 @@ mod piano;
 mod metronome;
 mod practice;
 mod song;
+mod song_trainer;
 #[cfg(feature = "ui-test")]
 mod screenshot;
 mod shortcuts;
@@ -44,7 +46,7 @@ use eframe::egui::{self, Key, Modifiers};
 use ld_core::home::ProjectFolder;
 use ld_core::time::Grid;
 use ld_core::{ClipId, FxId, FxSlot, TrackId, persist};
-use ld_engine::{LiveOptions, StretchKey};
+use ld_engine::StretchKey;
 use ld_engine::record::TakeRequest;
 use ld_vst::{PluginHost, PluginStatus};
 use std::collections::{HashMap, HashSet};
@@ -170,6 +172,8 @@ pub struct App {
     presence: Option<install::Presence>,
     /// A project has just been opened: say if any of its files are lost.
     check_files: bool,
+    /// The project was made for a new song: save it once the song is read.
+    save_when_song_read: bool,
 
     /// The user's intent; the engine only stops when told to.
     playing: bool,
@@ -254,10 +258,19 @@ impl App {
 
     /// Notes the open project's file, to offer it again at the next start.
     fn remember_project(&mut self) {
-        if self.session.path.is_none() || self.settings.last_project == self.session.path {
+        let Some(path) = self.session.path.clone() else { return };
+        let mut changed = false;
+        if self.settings.last_project.as_ref() != Some(&path) {
+            self.settings.last_project = Some(path.clone());
+            changed = true;
+        }
+        // A project with a song is one of the songs the Practice screen lists.
+        if let Some(song) = self.session.project.song_media().map(|m| m.name.clone()) {
+            changed |= self.settings.remember_song(&path, &song);
+        }
+        if !changed {
             return;
         }
-        self.settings.last_project = self.session.path.clone();
         // Tests leave the real settings file alone.
         if cfg!(not(test)) {
             if let Err(e) = self.settings.save() {
@@ -323,6 +336,7 @@ impl App {
             kind: None,
             presence: None,
             check_files: false,
+            save_when_song_read: false,
             playing: false,
             recording_from: None,
             punch: false,
@@ -361,6 +375,7 @@ impl App {
         self.window_wanted = None;
         self.plugin_failures_told.clear();
         self.session = session;
+        self.save_when_song_read = false;
         self.audio.forget_others(&self.session.project);
         self.generation += 1;
         self.loading.clear();
@@ -446,6 +461,7 @@ impl App {
             .flat_map(|t| &t.clips)
             .filter(|c| c.is_stretched())
             .filter_map(|c| Some(StretchKey::of(&project.media(c.source.media()?)?.path, c)))
+            .chain(self.song_trainer_keys())
             .filter(|key| !self.stretch_failed.contains(key))
             .collect();
         self.audio.keep_stretched(&keys);
@@ -471,6 +487,21 @@ impl App {
                 copy_to: self.copy_folder(),
             });
         }
+    }
+
+    /// Reads the file at `path` for the sampler `fx`, copying it into the
+    /// project folder like an import.
+    fn choose_sample(&mut self, fx: FxId, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        self.failed.remove(&path);
+        self.loader.request(Request {
+            path,
+            sample_rate: self.audio.rate(),
+            mix_down: false,
+            generation: self.generation,
+            purpose: Purpose::Sample { fx },
+            copy_to: None,
+        });
     }
 
     /// The project folder that new audio is copied into: none while that is
@@ -507,6 +538,17 @@ impl App {
                 self.loader.request(Request { sample_rate: self.audio.rate(), ..request });
                 continue;
             }
+            // A sound too long for a sampler is turned down before it is copied in.
+            if matches!(request.purpose, Purpose::Sample { .. }) && media.source_duration > ld_dsp::MAX_SAMPLE_SECONDS + 0.05 {
+                let name = request.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let seconds = media.source_duration.round() as u64;
+                self.report_error(format!(
+                    "{name} is {}:{:02} long. A sampler plays sounds up to a minute long.",
+                    seconds / 60,
+                    seconds % 60
+                ));
+                continue;
+            }
             if let Some(e) = loaded.copy_error {
                 self.report_error(format!(
                     "Could not copy {} into the project folder: {e}. The song uses it where it is.",
@@ -537,6 +579,12 @@ impl App {
                     self.session
                         .place_audio(path, duration, channels, source_rate, track, position, "Import audio");
                     self.batch_ends.insert(batch, position + duration);
+                }
+                Purpose::Sample { fx } => {
+                    if self.session.set_sample(fx, path.clone(), duration, channels, source_rate) {
+                        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        self.info(format!("The sampler plays {name}"));
+                    }
                 }
                 Purpose::Song => {
                     let new_file = !self.session.project.media.iter().any(|m| m.path == path);
@@ -1464,8 +1512,8 @@ impl App {
             self.audio.take_recorded_midi(&mut self.midi_taken);
         }
         self.follow_punch();
-        let options = LiveOptions { metronome: self.metronome, count_in_bars: self.settings.count_in_bars };
-        self.audio.sync(&self.session.project, options, &mut self.plugins);
+        self.tick_song_trainer();
+        self.sync_engine();
         self.keep_twins_in_step();
         // So that long files are ready where playing would start.
         if let (false, Some(controller)) = (self.playing, &mut self.audio.controller) {

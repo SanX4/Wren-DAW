@@ -527,6 +527,28 @@ mod midi {
     }
 
     #[test]
+    fn a_sampler_plays_its_sound_from_the_keys_and_is_silent_without_one() {
+        let mut f = Fixture::new();
+        let track = f.project.add_track("sampler");
+        let sampler = f.project.set_instrument(track, "sampler", None).unwrap();
+        f.project.fx_slot_mut(sampler).unwrap().params = params(&[("release_ms", 1.0)]);
+        f.project.add_midi_clip_with(track, 0.0, 2.0, "m".into(), vec![note(72, 0.5, 0.5)]).unwrap();
+        let (left, _) = f.render_to(1.5);
+        assert!(left.iter().all(|&s| s == 0.0), "no sound chosen yet");
+
+        // The sound is a project file like any other: one second of 440 Hz.
+        let sound: Vec<f32> = (0..S).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / SR as f32).sin() * 0.5).collect();
+        let (holder, clip) = f.track_with(sound, 0.0);
+        let media = f.project.clip(clip).unwrap().source.media();
+        f.project.remove_track(holder);
+        f.project.fx_slot_mut(sampler).unwrap().sample = media;
+        let (left, _) = f.render_to(1.5);
+        assert!(silent(&left[..S / 2]));
+        assert!((pitch(&left[S / 2 + S / 20..S - S / 20]) - 880.0).abs() < 8.0, "an octave above the root, C4");
+        assert!(silent(&left[S + S / 50..]), "let go, it stops");
+    }
+
+    #[test]
     fn an_instrument_needs_notes_and_notes_need_an_instrument() {
         let mut f = Fixture::new();
         let track = f.project.add_track("no instrument");

@@ -7,7 +7,8 @@ use super::{App, theme};
 use crate::session::Session;
 use crate::settings::documents_dir;
 use eframe::egui::{self, Align2, Id, Key, Pos2, RichText, Sense, Stroke, Ui, Vec2};
-use ld_core::home::{self, IMPORTED_FOLDER, RECORDINGS_FOLDER, SAVES_FOLDER, UNTITLED};
+use crate::session::moved_to;
+use ld_core::home::{self, IMPORTED_FOLDER, ProjectFolder, RECORDINGS_FOLDER, SAVES_FOLDER, UNTITLED};
 use ld_core::{MAX_TEMPO_BPM, MIN_TEMPO_BPM, TimeSignature, persist};
 use std::path::PathBuf;
 
@@ -25,6 +26,14 @@ pub(super) enum Purpose {
         collect: bool,
         /// What to do once it is saved, when that was a step towards it.
         then: Option<Pending>,
+    },
+    /// A new name for the project saved at `file`.
+    Rename {
+        file: PathBuf,
+        /// Its name now.
+        before: String,
+        /// It has a folder of its own, which takes the name too.
+        sorted: bool,
     },
 }
 
@@ -48,6 +57,27 @@ impl Form {
         Form { purpose, name, location, offered: true, problem: None, opened: None, started: false }
     }
 
+    /// For renaming the project saved at `file`.
+    fn rename(file: PathBuf) -> Self {
+        let home = ProjectFolder::of(&file);
+        let sorted = file.parent().is_some_and(|f| f != home.root());
+        let before = if sorted {
+            home.root().file_name().map(|n| n.to_string_lossy().into_owned())
+        } else {
+            file.file_stem().map(|n| n.to_string_lossy().into_owned())
+        }
+        .unwrap_or_default();
+        let location = if sorted { home.shelf().to_path_buf() } else { home.root().to_path_buf() };
+        let name = before.clone();
+        let purpose = Purpose::Rename { file, before, sorted };
+        Form { purpose, name, location, offered: false, problem: None, opened: None, started: false }
+    }
+
+    /// The name has not been changed yet.
+    fn unchanged(&self) -> bool {
+        matches!(&self.purpose, Purpose::Rename { before, .. } if self.name.trim() == before)
+    }
+
     /// Has `action` done once the project is saved.
     pub(super) fn carry_on_with(&mut self, action: Pending) {
         if let Purpose::Save { then, .. } = &mut self.purpose {
@@ -61,10 +91,21 @@ impl Form {
     }
 
     pub(super) fn check(&mut self) {
-        self.problem = match home::name_problem(&self.name) {
-            Some(problem) => Some(problem.to_string()),
-            None if home::is_taken(&self.root()) => Some("There is a folder with that name here already.".to_string()),
-            None => None,
+        let name = self.name.trim();
+        // Another name for the same thing, as Windows sees it.
+        let same = |other: &str| other.to_lowercase() == name.to_lowercase();
+        self.problem = match (home::name_problem(&self.name), &self.purpose) {
+            (Some(problem), _) => Some(problem.to_string()),
+            (None, Purpose::Rename { before, .. }) if same(before) => None,
+            (None, Purpose::Rename { file, sorted: false, .. }) => {
+                let taken = file.with_file_name(format!("{name}.{}", persist::PROJECT_EXTENSION)).symlink_metadata().is_ok();
+                taken.then(|| "There is a project file with that name here already.".to_string())
+            }
+            (None, Purpose::Rename { .. }) => {
+                self.root().symlink_metadata().is_ok().then(|| "There is a folder with that name here already.".to_string())
+            }
+            (None, _) if home::is_taken(&self.root()) => Some("There is a folder with that name here already.".to_string()),
+            (None, _) => None,
         };
     }
 
@@ -84,14 +125,90 @@ impl App {
         self.dialog = Some(Dialog::NewProject(Form::new(purpose, self.projects_dir())));
     }
 
+    /// File > Rename project: a new name for the project and its folder.
+    pub(super) fn name_anew(&mut self) {
+        if self.recording_from.is_some() {
+            self.report_error("Stop recording before renaming the project.");
+            return;
+        }
+        match self.session.path.clone().filter(|p| p.is_file()) {
+            Some(file) => self.dialog = Some(Dialog::NewProject(Form::rename(file))),
+            None => self.report_error("Save the project first: then it has a name to change."),
+        }
+    }
+
+    /// Gives the project and its folder the name `name`, and points everything
+    /// that knew the old place at the new one.
+    pub(super) fn rename_project(&mut self, name: &str) -> Result<(), String> {
+        if self.recording_from.is_some() {
+            return Err("Stop recording first.".to_string());
+        }
+        let Some(file) = self.session.path.clone() else { return Err("Save the project first.".to_string()) };
+        let done = home::rename(&file, name)?;
+        if let Some((from, to)) = &done.folder {
+            // What is read already need not be read again.
+            for media in &self.session.project.media {
+                if let Some(moved) = moved_to(&media.path, from, to) {
+                    self.audio.alias(&media.path, &moved);
+                }
+            }
+            self.session.move_folder(from, to);
+            self.failed.retain(|path, _| moved_to(path, from, to).is_none());
+            self.audio.forget_others(&self.session.project);
+        }
+        self.session.path = Some(done.file.clone());
+        let mut changed = self.settings.song_moved(&file, &done.file);
+        if self.settings.last_project.as_ref() == Some(&file) {
+            self.settings.last_project = Some(done.file.clone());
+            changed = true;
+        }
+        // Tests leave the real settings file alone.
+        if changed && cfg!(not(test)) {
+            if let Err(e) = self.settings.save() {
+                self.report_error(format!("Could not save settings: {e}"));
+            }
+        }
+        // The recovery copy says where the project is now.
+        if self.session.is_dirty() {
+            self.autosave_now();
+        }
+        self.info(format!("Renamed the project to {}", name.trim()));
+        Ok(())
+    }
+
     pub(super) fn name_and_save(&mut self, collect: bool) {
         let purpose = Purpose::Save { collect, then: None };
         self.dialog = Some(Dialog::NewProject(Form::new(purpose, self.projects_dir())));
     }
 
     /// Where new projects go: the folder chosen last, while it is there.
-    fn projects_dir(&self) -> PathBuf {
+    pub(super) fn projects_dir(&self) -> PathBuf {
         self.settings.projects_dir.clone().filter(|f| f.is_dir()).unwrap_or_else(documents_dir)
+    }
+
+    /// Makes a project of its own for the song `file`, named after it, where
+    /// new projects go, and opens the song in it. The project is saved now and
+    /// again once the song is read.
+    pub(super) fn new_song_project(&mut self, file: PathBuf) {
+        let location = self.projects_dir();
+        let root = location.join(home::free_name(&location, &song_project_name(&file)));
+        let path = match home::create(&root) {
+            Ok(path) => std::path::absolute(&path).unwrap_or(path),
+            Err(e) => {
+                self.report_error(format!("Could not make a folder for the song: {e}"));
+                return;
+            }
+        };
+        let project = Session::new().project;
+        if let Err(e) = persist::save(&project, &path) {
+            home::remove_if_empty(&root);
+            self.report_error(format!("Could not save the song's project: {e}"));
+            return;
+        }
+        self.replace_session(Session::open(project, Some(path)));
+        self.remember_project();
+        self.save_when_song_read = true;
+        self.open_song_file(file);
     }
 
     /// Makes the folders and the project in them. Gives the form back if that
@@ -100,6 +217,18 @@ impl App {
         form.check();
         if form.problem.is_some() {
             return Some(Dialog::NewProject(form));
+        }
+        if let Purpose::Rename { .. } = &form.purpose {
+            if form.unchanged() {
+                return None;
+            }
+            return match self.rename_project(&form.name) {
+                Ok(()) => None,
+                Err(problem) => {
+                    form.problem = Some(problem);
+                    Some(Dialog::NewProject(form))
+                }
+            };
         }
         let root = form.root();
         let file = match home::create(&root) {
@@ -128,6 +257,7 @@ impl App {
                 self.info(format!("Created {}", root.display()));
                 None
             }
+            Purpose::Rename { .. } => None,
             Purpose::Save { collect, then } => {
                 if self.write_project(file, *collect) {
                     if let Some(action) = then.take() {
@@ -155,14 +285,24 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
         ctx.request_repaint();
     }
     let is_new = matches!(form.purpose, Purpose::New { .. });
+    let renaming = match &form.purpose {
+        Purpose::Rename { before, sorted, .. } => Some((before.clone(), *sorted)),
+        _ => None,
+    };
     let (mut go, mut cancel, mut browse) = (false, false, false);
 
     let mut modal = controls::modal(Id::unique("new-project"));
     modal.area = modal.area.anchor(Align2::CENTER_CENTER, Vec2::new(0.0, RISE_FROM * (1.0 - age).powi(3)));
     let modal = modal.show(ctx, |ui| {
         ui.set_width(WIDTH);
-        ui.heading(if is_new { "New project" } else { "Save project" });
-        ui.label(RichText::new("Give it a name. All its files stay together in one folder.").color(theme::c().dim));
+        let (heading, purpose) = match &renaming {
+            Some((_, true)) => ("Rename project", "Its folder and this version's file take the new name. Nothing in them changes."),
+            Some((_, false)) => ("Rename project", "Its file takes the new name. Nothing in it changes."),
+            None if is_new => ("New project", "Give it a name. All its files stay together in one folder."),
+            None => ("Save project", "Give it a name. All its files stay together in one folder."),
+        };
+        ui.heading(heading);
+        ui.label(RichText::new(purpose).color(theme::c().dim));
         ui.add_space(14.0);
 
         let edit = name_field(ui, &mut form.name, &mut form.started);
@@ -185,7 +325,10 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
 
         row(ui, "Location", |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                browse = ui.add(Btn::soft("Change...")).on_hover_text("Choose where new projects are kept").clicked();
+                // A rename leaves the project where it is.
+                if renaming.is_none() {
+                    browse = ui.add(Btn::soft("Change...")).on_hover_text("Choose where new projects are kept").clicked();
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let place = form.location.display().to_string();
                     ui.add(egui::Label::new(&place).truncate()).on_hover_text(place);
@@ -196,11 +339,27 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
             row(ui, "Tempo", |ui| tempo_row(ui, tempo, signature));
         }
         ui.add_space(10.0);
-        controls::note(ui, |ui| folders(ui, &form.name));
+        match &renaming {
+            Some((before, true)) => controls::note(ui, |ui| {
+                was(ui, before);
+                folders(ui, &form.name);
+            }),
+            Some((before, false)) => controls::note(ui, |ui| {
+                let ext = persist::PROJECT_EXTENSION;
+                was(ui, &format!("{before}.{ext}"));
+                ui.label(controls::strong(&format!("{}.{ext}", form.name.trim())));
+            }),
+            None => controls::note(ui, |ui| folders(ui, &form.name)),
+        }
 
         controls::footer(ui, |ui| {
-            let ready = form.problem.is_none();
-            go |= ui.add_enabled(ready, Btn::main(if is_new { "Create" } else { "Save" }).min_width(84.0)).clicked();
+            let ready = form.problem.is_none() && !form.unchanged();
+            let button = match &renaming {
+                Some(_) => "Rename",
+                None if is_new => "Create",
+                None => "Save",
+            };
+            go |= ui.add_enabled(ready, Btn::main(button).min_width(84.0)).clicked();
             cancel = ui.add(Btn::quiet("Cancel")).clicked();
         });
     });
@@ -273,6 +432,11 @@ fn tempo_row(ui: &mut Ui, tempo: &mut f64, signature: &mut TimeSignature) {
 }
 
 /// What will be made on the disk, as it will look there.
+/// The name the project has now, above the picture of the new one.
+fn was(ui: &mut Ui, name: &str) {
+    ui.label(RichText::new(format!("Now called {name}. After:")).size(12.0).color(theme::c().dim));
+}
+
 fn folders(ui: &mut Ui, name: &str) {
     const LINE: f32 = 24.0;
     const IN: f32 = 26.0;
@@ -304,5 +468,30 @@ fn folders(ui: &mut Ui, name: &str) {
         let rest = rect.with_min_x(rect.left() + 160.0);
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rest).layout(egui::Layout::left_to_right(egui::Align::Center)));
         row.add(egui::Label::new(RichText::new(what).size(12.0).color(t.dim)).truncate().selectable(false));
+    }
+}
+
+/// A project name from a song file's name: characters Windows does not allow
+/// in a folder's name become spaces, and a name it cannot use is "Song".
+fn song_project_name(file: &std::path::Path) -> String {
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let cleaned: String = stem.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).collect();
+    let cleaned: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+    let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
+    if home::name_problem(&cleaned).is_none() { cleaned } else { "Song".to_string() }
+}
+
+#[cfg(test)]
+mod song_name_tests {
+    use super::song_project_name;
+    use std::path::Path;
+
+    #[test]
+    fn a_song_file_names_its_project() {
+        assert_eq!(song_project_name(Path::new(r"C:\Music\Shadow Moses.mp3")), "Shadow Moses");
+        assert_eq!(song_project_name(Path::new("a  b.wav")), "a b");
+        assert_eq!(song_project_name(Path::new("con.wav")), "Song");
+        assert_eq!(song_project_name(Path::new("...wav")), "Song");
+        assert_eq!(song_project_name(Path::new("Live. .flac")), "Live");
     }
 }
