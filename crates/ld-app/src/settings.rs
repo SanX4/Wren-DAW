@@ -72,6 +72,9 @@ pub struct Settings {
     /// Projects with a practice song, the one used last first, for the
     /// Practice screen's Songs menu.
     pub practice_songs: Vec<PracticeSongEntry>,
+    /// The version of Wren last opened, to show what is new after an update.
+    /// Wren 0.8.0 and older did not note it.
+    pub seen_version: Option<String>,
 }
 
 /// A project with a practice song in it.
@@ -193,6 +196,11 @@ impl Settings {
     /// Where the list of installed plugins is kept.
     pub fn plugin_cache() -> Option<PathBuf> {
         Some(data_dir()?.join("vst3-plugins.json"))
+    }
+
+    /// Whether Wren has kept settings here before.
+    pub fn exist() -> bool {
+        settings_file().is_some_and(|file| file.is_file())
     }
 
     /// Falls back to defaults if the file is absent or unreadable.

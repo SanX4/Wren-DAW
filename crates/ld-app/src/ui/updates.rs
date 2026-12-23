@@ -33,8 +33,11 @@ impl App {
 
     /// Says how the update went that Wren closed for, if it did, and clears up
     /// after it.
-    pub(super) fn settle_update(&mut self) {
-        match install::take_outcome() {
+    /// Returns whether an update has just been put in place.
+    pub(super) fn settle_update(&mut self) -> bool {
+        let outcome = install::take_outcome();
+        let updated = matches!(outcome, Some(Outcome { problem: None, .. }));
+        match outcome {
             Some(Outcome { version, problem: None }) => self.info(format!("Wren is now {version}.")),
             Some(Outcome { problem: Some(problem), .. }) => self.report_error(format!(
                 "Wren was not updated: {problem}. You still have {}. Try again from Help > Check for updates.",
@@ -45,6 +48,7 @@ impl App {
         if self.presence.as_ref().is_some_and(install::Presence::alone) {
             install::tidy();
         }
+        updated
     }
 
     fn start_download(&mut self, release: &Release, ctx: &egui::Context) {

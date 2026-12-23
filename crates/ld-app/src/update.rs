@@ -81,7 +81,7 @@ pub enum Answer {
 }
 
 /// The three numbers of a version such as `v0.5.0`.
-fn numbers(version: &str) -> Option<[u32; 3]> {
+pub(crate) fn numbers(version: &str) -> Option<[u32; 3]> {
     let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
     let mut next = || parts.next()?.parse().ok();
     let read = [next()?, next()?, next()?];
@@ -336,8 +336,8 @@ fn fetch(_: &str, _: &str, _: u64, _: &AtomicU64, _: &AtomicBool) -> Result<Vec<
     Err("Checking for updates works only on Windows.".into())
 }
 
-/// Opens one of Wren's own pages, [`HOME_PAGE`] or [`DOWNLOAD_PAGE`], in the web
-/// browser.
+/// Opens one of Wren's own pages, such as [`HOME_PAGE`] or [`DOWNLOAD_PAGE`], in
+/// the web browser.
 #[cfg(windows)]
 pub fn open_page(page: &'static str) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;

@@ -11,14 +11,16 @@ release may change how things work.
 
 ### Added
 
+- **What's new.** The first time Wren opens after an update, it shows what
+  changed since the version you had. **Help > What's new** shows it again.
 - **Sustain pedal, pitch bend and controllers.** A MIDI keyboard's are heard and
   recorded, `.mid` files bring theirs in, and the built-in instruments and
-  plugins follow them. **Remove pedal and bend** in the piano roll takes them off an
-  item. A project with any of them needs this version or a later one.
+  plugins follow them. **Remove pedal and bend** in the piano roll takes them
+  off an item. A project with any of them needs this version or a later one.
 - **Several practice songs.** Each song lives in a project of its own. The
   **Songs** menu on the Practice screen lists the songs you have practised,
-  opens one, makes a **New song...** project from a file, or puts another file in
-  place of this song.
+  opens one, makes a **New song...** project from a file, or puts another file
+  in place of this song.
 - **A Speed Trainer for the song.** It starts the loop slow and speeds it up a
   step every few times round, up to the speed you set. The new speed starts
   exactly where the loop begins again.
@@ -37,34 +39,39 @@ release may change how things work.
 
 ### Changed
 
-- A plugin that crashes is started again once by itself, with the settings it
-  had, including a change made just before the crash.
-- A plugin's window in its own process comes back in front when you click in
-  Wren.
-- The latest changes are in the recovery copy about a second after you make
-  them, not half a minute later, and so is a take still being recorded and the
-  notes being played.
-- Starting an export shows which plugin set to **Run inside Wren** is loading.
-- Copies of one plugin are also restarted together after one is changed or
-  misses audio.
-- Text is easier to read. In the dark theme, violet text, such as a chosen
+- **Plugins restart themselves.** A plugin that crashes is started again once by
+  itself, with the settings it had, including a change made just before the
+  crash.
+- **Plugin windows stay in reach.** A plugin's window in its own process comes
+  back in front when you click in Wren.
+- **Your work is safe sooner.** The latest changes are in the recovery copy
+  about a second after you make them, not half a minute later, and so is a take
+  still being recorded and the notes being played.
+- **Export says what it waits for.** Starting an export shows which plugin set
+  to **Run inside Wren** is loading.
+- **Copies of a plugin stay together.** Copies of one plugin are also restarted
+  together after one is changed or misses audio.
+- **Easier-to-read text.** In the dark theme, violet text, such as a chosen
   button's label, is nearly white instead of pale lavender, and grey labels and
   the ruler's times are brighter. In the light theme they are darker. Item names
   stand out more from their item's colour.
-- A song keeps up to 99 loops instead of 12. A project with more than 12 loops,
-  or with a sampler that has a sound, is saved in format 6, which Wren 0.8.0 and
-  earlier refuse to open rather than lose them.
-- A big song that is stopped uses far less of the computer: effects on tracks
-  where nothing is sounding rest until sound or a note reaches them. Echoes and
-  reverb tails still ring out, and exports stay exactly the same.
+- **99 loops for each song.** A song keeps up to 99 loops instead of 12. A
+  project with more than 12 loops, or with a sampler that has a sound, is saved
+  in format 6, which Wren 0.8.0 and earlier refuse to open rather than lose
+  them.
+- **A lighter load when stopped.** A big song that is stopped uses far less of
+  the computer: effects on tracks where nothing is sounding rest until sound or
+  a note reaches them. Echoes and reverb tails still ring out, and exports stay
+  exactly the same.
 
 ### Fixed
 
-- **Clean up project folder** no longer offers a recording or imported file
-  that unsaved work kept for later with **Not now** still needs.
-- On a second screen with another scale (125%, for example), the Wren window
-  could be made so small that buttons and tracks no longer fitted. The smallest
-  size now follows the screen that the window is on.
+- **Clean up project folder** no longer offers a recording or imported file that
+  unsaved work kept for later with **Not now** still needs.
+- **The right size on a second screen.** On a second screen with another scale
+  (125%, for example), the Wren window could be made so small that buttons and
+  tracks no longer fitted. The smallest size now follows the screen that the
+  window is on.
 
 ## [0.8.0] - 2026-12-22
 

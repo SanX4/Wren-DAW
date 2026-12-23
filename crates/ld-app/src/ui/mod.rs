@@ -33,6 +33,7 @@ mod toolbar;
 mod tracks;
 mod twins;
 mod updates;
+mod whats_new;
 
 use crate::clock;
 use crate::loader::{Loader, Purpose, Request};
@@ -161,6 +162,8 @@ pub struct App {
     copied_notes: Vec<ld_core::Note>,
     renaming: Option<(TrackId, String)>,
     dialog: Option<dialogs::Dialog>,
+    /// What is new in this version, waiting for the dialogs before it.
+    whats_new: Option<whats_new::WhatsNew>,
     /// Asking GitHub for the latest version, and what it said.
     update_check: Option<update::Check>,
     /// The audio and MIDI devices there are, for Audio settings.
@@ -211,6 +214,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
+        let had_settings = Settings::exist();
         let settings = Settings::load();
         let audio = Audio::open(settings.output_choice());
         let mut app = App::with_audio(&cc.egui_ctx, settings, audio);
@@ -244,11 +248,14 @@ impl App {
         app.offer_recovery(nothing_asked_for);
         app.kind = install::Kind::of_this_copy();
         app.presence = open_file().and_then(|file| install::Presence::new(&file).ok());
-        app.settle_update();
+        let updated = app.settle_update();
         #[cfg(feature = "ui-test")]
         let check = app.screenshot.is_none();
         #[cfg(not(feature = "ui-test"))]
         let check = true;
+        if check {
+            app.note_version(had_settings, updated);
+        }
         if check && !app.settings.no_update_check {
             app.check_for_updates(&cc.egui_ctx);
         }
@@ -339,6 +346,7 @@ impl App {
             copied_notes: Vec::new(),
             renaming: None,
             dialog: None,
+            whats_new: None,
             update_check: None,
             devices: Default::default(),
             twins: Default::default(),
@@ -1574,6 +1582,7 @@ impl App {
         self.receive_update_answer();
         self.report_missing_files();
         self.ask_about_channels();
+        self.show_whats_new_when_free();
         fx::show(self, &ctx);
         dialogs::properties(self, &ctx);
         piano::show(self, &ctx);

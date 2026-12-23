@@ -156,6 +156,8 @@ pub(super) enum Dialog {
     About,
     /// Whether there is a newer version.
     Update,
+    /// What changed in this version.
+    WhatsNew(super::whats_new::WhatsNew),
     /// At startup: whether to open the project from last time.
     Reopen(PathBuf),
     /// At startup: whether to bring back work that was never saved.
@@ -508,6 +510,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Help => help(&app.keys, ctx),
         Dialog::About => about(app, ctx),
         Dialog::Update => super::updates::window(app, ctx),
+        Dialog::WhatsNew(window) => super::whats_new::show(app, ctx, window).map(Dialog::WhatsNew),
         Dialog::Reopen(path) => reopen(app, ctx, path),
         Dialog::Recover(offer) => autosave::show(app, ctx, offer),
         Dialog::Channels(files) => channels(app, ctx, files),

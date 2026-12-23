@@ -279,6 +279,9 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                     app.check_for_updates(&ctx);
                     app.dialog = Some(dialogs::Dialog::Update);
                 }
+                if item(ui, "What's new", "", true) {
+                    app.dialog = Some(dialogs::Dialog::WhatsNew(super::whats_new::WhatsNew::this_version()));
+                }
                 if item(ui, "Shortcuts and mouse", "", true) {
                     app.dialog = Some(dialogs::Dialog::Help);
                 }

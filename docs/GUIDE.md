@@ -355,6 +355,8 @@ a note appears beside the menus. **Help > Check for updates** asks at any time.
    note shows how far it is.
 2. Press **Restart and update** when you are ready. If something is not saved,
    Wren asks first. Then it closes, updates and opens again with your project.
+3. The first time the new version opens, it shows what changed since the one you
+   had. **Help > What's new** shows it again.
 
 - Your songs and settings stay as they are, in the installed and the portable
   copy.

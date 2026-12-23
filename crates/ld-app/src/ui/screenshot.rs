@@ -4,7 +4,7 @@
 //! `wren project.wren --screenshot out.png
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
-//!     |automation|song|piano|properties|appearance|reopen|unsaved|missing] [--theme dark|light] [--size "900,560"]
+//!     |automation|song|piano|properties|appearance|reopen|unsaved|missing|whats-new|whats-new-menu] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -194,6 +194,12 @@ impl App {
                     }
                 }
                 Some("about") => self.dialog = Some(dialogs::Dialog::About),
+                Some("whats-new") => {
+                    self.dialog = super::whats_new::WhatsNew::after_update(Some("0.7.0".into())).map(dialogs::Dialog::WhatsNew)
+                }
+                Some("whats-new-menu") => {
+                    self.dialog = Some(dialogs::Dialog::WhatsNew(super::whats_new::WhatsNew::this_version()))
+                }
                 Some("update") => {
                     self.check_for_updates(ctx);
                     self.dialog = Some(dialogs::Dialog::Update);
