@@ -536,6 +536,47 @@ mod midi {
         assert!(left.iter().all(|&s| s == 0.0));
     }
 
+    fn control(time: f64, number: u8, value: u16) -> ld_core::Control {
+        ld_core::Control { time, number, value }
+    }
+
+    const PEDAL: u8 = ld_core::midi::SUSTAIN_PEDAL;
+    const BEND: u8 = ld_core::midi::PITCH_BEND;
+
+    #[test]
+    fn the_pedal_and_the_pitch_wheel_of_an_item_are_played() {
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        let clip = f.project.add_midi_clip_with(track, 0.0, 2.0, "m".into(), vec![note(69, 0.0, 0.25)]).unwrap();
+        f.project.set_controls(clip, vec![control(0.0, BEND, 16383), control(0.1, PEDAL, 127), control(1.0, PEDAL, 0)]);
+        let (left, _) = f.render_to(2.0);
+        assert!((pitch(&left[S / 20..S / 5]) - 493.9).abs() < 8.0, "bent two semitones up");
+        assert!(!silent(&left[S / 2..3 * S / 4]), "held by the pedal after the key is up");
+        assert!(silent(&left[S + S / 50..]), "gone when the pedal is lifted");
+    }
+
+    #[test]
+    fn playing_from_the_middle_finds_the_controllers_as_they_are_there() {
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        let clip = f.project.add_midi_clip_with(track, 0.0, 2.0, "m".into(), vec![note(69, 1.0, 0.5)]).unwrap();
+        f.project.set_controls(clip, vec![control(0.1, BEND, 16383)]);
+        let options = RenderOptions { start: 0.5, end: 2.0, include_tail: false, sample_rate: SR };
+        let left = render(&f.project, &f.library, options, |_| true).unwrap().audio.left().to_vec();
+        assert!((pitch(&left[S / 2 + S / 20..S - S / 20]) - 493.9).abs() < 4.0);
+    }
+
+    #[test]
+    fn the_end_of_an_item_lifts_the_pedal() {
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        let clip = f.project.add_midi_clip_with(track, 0.0, 0.5, "m".into(), vec![note(69, 0.0, 0.2)]).unwrap();
+        f.project.set_controls(clip, vec![control(0.1, PEDAL, 127)]);
+        let (left, _) = f.render_to(1.0);
+        assert!(!silent(&left[S / 4..2 * S / 5]));
+        assert!(silent(&left[S / 2 + S / 50..]));
+    }
+
     #[test]
     fn effects_after_the_instrument_shape_its_sound_and_the_tail_rings_out() {
         let mut f = Fixture::new();

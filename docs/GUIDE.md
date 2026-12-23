@@ -115,9 +115,9 @@ the middle instead, and add **+ Add effect > Stereo double** after the amp sim.
 It plays the right side 20 ms later, which widens the sound without moving
 it. Turn the amp sim's own doubler off.
 
-**A plugin crashed?** Wren keeps running and that plugin goes quiet. Its effect
-window says it stopped; press **Restart** there to load it again with its
-settings. If a plugin misbehaves in its own process, switch on **Run inside Wren** in
+**A plugin crashed?** Wren keeps running, and starts that plugin again with its
+settings. If it stops again within five minutes it stays quiet: its effect window
+says it stopped, and **Restart** there loads it again. If a plugin misbehaves in its own process, switch on **Run inside Wren** in
 its effect window. That applies to every copy of that plugin, and a crash of a
 plugin run that way closes Wren.
 
@@ -239,9 +239,11 @@ works on audio tracks: turn it off to record notes on an instrument track.
    menu goes back to the synth.
 5. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
    settings** and arm the track (its **R** button). Recording puts what you play
-   in a new MIDI item.
+   in a new MIDI item, with the sustain pedal, pitch bend and controllers.
 6. **File > Insert audio files** also takes `.mid` files: each part of the file
    becomes a track with the synth.
+7. A pedal or wheel recorded by mistake: **Remove pedal and bend** in the piano
+   roll takes them off the item and leaves the notes.
 
 ## Change volume, pan or an effect over time
 

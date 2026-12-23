@@ -1,4 +1,6 @@
-//! A small built-in synthesizer, so MIDI items make sound without plugins.
+//! A small built-in synthesizer, so MIDI items make sound without plugins. It
+//! follows the sustain pedal, the pitch wheel (two semitones each way), the mod
+//! wheel (vibrato) and expression.
 
 use crate::util::{Smoothed, db_to_gain, flush};
 use crate::{Effect, ParamSpec, Scale};
@@ -17,8 +19,13 @@ pub(crate) const SYNTH_PARAMS: &[ParamSpec] = &[
 
 /// Notes that can sound at once. A new note beyond this takes the oldest one's place.
 const VOICES: usize = 16;
-/// Note events kept for one block. More are dropped.
+/// Note and controller events kept for one block. More are dropped.
 const EVENTS: usize = 256;
+/// How far the pitch wheel goes, in semitones.
+const BEND_SEMITONES: f32 = 2.0;
+/// Vibrato with the mod wheel all the way: its speed and depth in semitones.
+const VIBRATO_HZ: f32 = 5.5;
+const VIBRATO_SEMITONES: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -39,17 +46,19 @@ struct Voice {
     stage: Stage,
     /// When it started, to find the oldest.
     age: u64,
+    /// The key is up and only the pedal keeps it sounding.
+    pedalled: bool,
 }
 
 impl Voice {
-    const SILENT: Voice = Voice { pitch: 0, gain: 0.0, phase: 0.0, step: 0.0, level: 0.0, stage: Stage::Off, age: 0 };
+    const SILENT: Voice = Voice { pitch: 0, gain: 0.0, phase: 0.0, step: 0.0, level: 0.0, stage: Stage::Off, age: 0, pedalled: false };
 }
 
 #[derive(Clone, Copy)]
 struct Event {
     offset: usize,
-    pitch: u8,
-    velocity: u8,
+    /// A MIDI message on channel 1; a note with velocity 0 ends.
+    message: [u8; 3],
 }
 
 pub(crate) struct Synth {
@@ -68,10 +77,20 @@ pub(crate) struct Synth {
     pending: usize,
     started: u64,
     low: [f32; 2],
+    pedal: bool,
+    /// What the pitch wheel multiplies every frequency by.
+    bend: f32,
+    /// The mod wheel, 0 to 1.
+    vibrato: f32,
+    /// Where the vibrato's wave is, 0 to 1.
+    wobble: f32,
+    expression: Smoothed,
 }
 
 impl Synth {
     pub(crate) fn boxed(sample_rate: f32) -> Box<dyn Effect> {
+        let mut expression = Smoothed::new(0.01, sample_rate);
+        expression.set(1.0);
         Box::new(Synth {
             sample_rate,
             wave: 0,
@@ -83,10 +102,15 @@ impl Synth {
             cutoff: Smoothed::new(0.01, sample_rate),
             volume: Smoothed::new(0.01, sample_rate),
             voices: [Voice::SILENT; VOICES],
-            events: [Event { offset: 0, pitch: 0, velocity: 0 }; EVENTS],
+            events: [Event { offset: 0, message: [0; 3] }; EVENTS],
             pending: 0,
             started: 0,
             low: [0.0; 2],
+            pedal: false,
+            bend: 1.0,
+            vibrato: 0.0,
+            wobble: 0.0,
+            expression,
         })
     }
 
@@ -112,19 +136,61 @@ impl Synth {
             level: 0.0,
             stage: Stage::Attack,
             age: self.started,
+            pedalled: false,
         };
     }
 
     fn stop(&mut self, pitch: u8) {
         for voice in self.voices.iter_mut().filter(|v| v.pitch == pitch && v.stage != Stage::Off) {
-            if voice.stage != Stage::Release {
+            if self.pedal {
+                voice.pedalled = true;
+            } else {
+                voice.stage = Stage::Release;
+            }
+        }
+    }
+
+    fn pedal(&mut self, down: bool) {
+        self.pedal = down;
+        if !down {
+            for voice in self.voices.iter_mut().filter(|v| v.pedalled && v.stage != Stage::Off) {
+                voice.pedalled = false;
                 voice.stage = Stage::Release;
             }
         }
     }
 
     fn apply(&mut self, event: Event) {
-        if event.velocity == 0 { self.stop(event.pitch) } else { self.start(event.pitch, event.velocity) }
+        let [status, first, second] = event.message;
+        match status & 0xF0 {
+            0x90 if second > 0 => self.start(first, second),
+            0x80 | 0x90 => self.stop(first),
+            0xB0 => match first {
+                1 => self.vibrato = f32::from(second.min(127)) / 127.0,
+                11 => {
+                    let level = f32::from(second.min(127)) / 127.0;
+                    self.expression.set(level * level);
+                }
+                64 => self.pedal(second >= 64),
+                _ => {}
+            },
+            0xE0 => {
+                let wheel = (f32::from(second & 0x7F) * 128.0 + f32::from(first & 0x7F) - 8192.0) / 8192.0;
+                self.bend = 2_f32.powf(wheel * BEND_SEMITONES / 12.0);
+            }
+            _ => {}
+        }
+    }
+
+    /// Keeps the events in order of time, for the block to play through.
+    fn queue(&mut self, offset: usize, message: [u8; 3]) {
+        if self.pending == EVENTS {
+            return;
+        }
+        let at = self.events[..self.pending].iter().rposition(|e| e.offset <= offset).map_or(0, |i| i + 1);
+        self.events.copy_within(at..self.pending, at + 1);
+        self.events[at] = Event { offset, message };
+        self.pending += 1;
     }
 }
 
@@ -167,20 +233,23 @@ impl Effect for Synth {
     }
 
     fn note(&mut self, offset: usize, pitch: u8, velocity: u8) {
-        if pitch > 127 || self.pending == EVENTS {
-            return;
+        if pitch <= 127 {
+            self.queue(offset, [0x90, pitch, velocity.min(127)]);
         }
-        // Kept in order of time, for the block to play through.
-        let event = Event { offset, pitch, velocity };
-        let at = self.events[..self.pending].iter().rposition(|e| e.offset <= offset).map_or(0, |i| i + 1);
-        self.events.copy_within(at..self.pending, at + 1);
-        self.events[at] = event;
-        self.pending += 1;
+    }
+
+    fn midi(&mut self, offset: usize, message: [u8; 3]) {
+        self.queue(offset, message);
     }
 
     fn notes_off(&mut self) {
         self.pending = 0;
+        self.pedal = false;
+        self.bend = 1.0;
+        self.vibrato = 0.0;
+        self.expression.set(1.0);
         for voice in &mut self.voices {
+            voice.pedalled = false;
             if voice.stage != Stage::Off {
                 voice.stage = Stage::Release;
             }
@@ -194,6 +263,12 @@ impl Effect for Synth {
             while next < self.pending && self.events[next].offset <= i {
                 self.apply(self.events[next]);
                 next += 1;
+            }
+            let mut tune = self.bend;
+            if self.vibrato > 0.0 {
+                self.wobble = (self.wobble + VIBRATO_HZ / self.sample_rate).fract();
+                let semitones = self.vibrato * VIBRATO_SEMITONES * (self.wobble * std::f32::consts::TAU).sin();
+                tune *= 2_f32.powf(semitones / 12.0);
             }
             let mut sum = 0.0;
             for voice in self.voices.iter_mut().filter(|v| v.stage != Stage::Off) {
@@ -222,8 +297,9 @@ impl Effect for Synth {
                     }
                     Stage::Off => {}
                 }
-                sum += oscillator(self.wave, voice.phase, voice.step) * voice.level * voice.gain;
-                voice.phase += voice.step;
+                let step = (voice.step * tune).min(0.49);
+                sum += oscillator(self.wave, voice.phase, step) * voice.level * voice.gain;
+                voice.phase += step;
                 if voice.phase >= 1.0 {
                     voice.phase -= 1.0;
                 }
@@ -231,7 +307,7 @@ impl Effect for Synth {
             let a = self.cutoff.tick();
             self.low[0] = flush(self.low[0] + a * (sum - self.low[0]));
             self.low[1] = flush(self.low[1] + a * (self.low[0] - self.low[1]));
-            let out = self.low[1] * self.volume.tick() * 0.3;
+            let out = self.low[1] * self.volume.tick() * self.expression.tick() * 0.3;
             left[i] += out;
             right[i] += out;
         }
@@ -298,6 +374,58 @@ mod tests {
         };
         assert!(level(127, &[60]) > level(40, &[60]) * 3.0);
         assert!(level(100, &[60, 64, 67]) > level(100, &[60]) * 1.3);
+    }
+
+    #[test]
+    fn the_sustain_pedal_holds_notes_until_it_is_lifted() {
+        let mut synth = make("synth", &[("release_ms", 10.0)]);
+        synth.midi(0, [0xB0, 64, 127]);
+        synth.note(0, 60, 100);
+        synth.note(64, 60, 0);
+        play(synth.as_mut(), SR as usize / 2);
+        assert!(rms(&play(synth.as_mut(), 4096)) > 0.01, "held by the pedal");
+        synth.midi(0, [0xB0, 64, 0]);
+        play(synth.as_mut(), 4096);
+        assert!(play(synth.as_mut(), 1024).iter().all(|&s| s.abs() < 1e-5), "let go with the pedal");
+
+        synth.midi(0, [0xB0, 64, 127]);
+        synth.note(0, 60, 100);
+        synth.note(1, 60, 0);
+        play(synth.as_mut(), 4096);
+        synth.notes_off();
+        synth.note(2048, 62, 100);
+        synth.note(2049, 62, 0);
+        play(synth.as_mut(), 8192);
+        assert!(play(synth.as_mut(), 1024).iter().all(|&s| s.abs() < 1e-5), "stopping lifts the pedal too");
+    }
+
+    #[test]
+    fn the_pitch_wheel_bends_and_expression_sets_the_level() {
+        let mut synth = make("synth", &[("wave", 3.0), ("cutoff", 20_000.0)]);
+        synth.note(0, 69, 100);
+        synth.midi(0, [0xE0, 127, 127]);
+        let up = play(synth.as_mut(), SR as usize);
+        assert!((pitch(&up) - 493.9).abs() < 3.0, "two semitones up: {} Hz", pitch(&up));
+        synth.midi(0, [0xE0, 0, 64]);
+        let level = rms(&play(synth.as_mut(), SR as usize));
+        let back = play(synth.as_mut(), SR as usize);
+        assert!((pitch(&back) - 440.0).abs() < 3.0, "{} Hz", pitch(&back));
+        synth.midi(0, [0xB0, 11, 0]);
+        play(synth.as_mut(), SR as usize / 4);
+        assert!(rms(&play(synth.as_mut(), 4096)) < level * 0.01);
+    }
+
+    #[test]
+    fn the_mod_wheel_adds_vibrato() {
+        let sound = |wheel: u8| {
+            let mut synth = make("synth", &[("wave", 3.0), ("cutoff", 20_000.0)]);
+            synth.midi(0, [0xB0, 1, wheel]);
+            synth.note(0, 69, 100);
+            play(synth.as_mut(), SR as usize / 2)
+        };
+        let (still, moving) = (sound(0), sound(127));
+        assert!(still.iter().zip(&moving).any(|(a, b)| (a - b).abs() > 0.01));
+        assert!((pitch(&moving) - 440.0).abs() < 8.0, "around the same note");
     }
 
     #[test]

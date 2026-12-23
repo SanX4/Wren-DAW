@@ -6,10 +6,12 @@
 //! however it ends, so a copy whose lock is free belongs to nobody.
 
 use ld_core::Project;
-use ld_core::persist::{self, PersistError, Recovery};
+use ld_core::persist::{self, PendingTake, PersistError, Recovery};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const COPY: &str = "recovery";
@@ -38,6 +40,9 @@ fn map_paths(copy: &mut Recovery, change: impl Fn(&Path) -> PathBuf) {
         media.path = change(&media.path);
     }
     copy.original = copy.original.take().map(|p| change(&p));
+    for take in &mut copy.takes {
+        take.path = change(&take.path);
+    }
 }
 
 /// This run's own recovery copy.
@@ -57,7 +62,7 @@ impl Slot {
     }
 
     /// Writes the copy, replacing the earlier one.
-    pub fn write(&mut self, project: &Project, original: Option<&Path>) -> Result<(), PersistError> {
+    pub fn write(&mut self, project: &Project, original: Option<&Path>, takes: &[PendingTake]) -> Result<(), PersistError> {
         if self.held.is_none() {
             if let Some(folder) = self.path.parent() {
                 fs::create_dir_all(folder)?;
@@ -66,7 +71,8 @@ impl Slot {
             self.held = Some(held.ok_or_else(|| io::Error::other("the recovery file is in use"))?);
         }
         let saved_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let mut copy = Recovery { saved_at, original: original.map(Path::to_path_buf), project: project.clone() };
+        let original = original.map(Path::to_path_buf);
+        let mut copy = Recovery { saved_at, original, project: project.clone(), takes: takes.to_vec() };
         if let Some(root) = &self.root {
             map_paths(&mut copy, |p| crate::settings::path_to_keep(root, p));
         }
@@ -77,6 +83,140 @@ impl Slot {
     pub fn discard(&mut self) {
         if let Some(held) = self.held.take() {
             remove(&self.path, held);
+        }
+    }
+}
+
+/// What a recovery copy is to hold.
+#[derive(Clone, PartialEq)]
+pub struct Work {
+    pub project: Project,
+    pub original: Option<PathBuf>,
+    pub takes: Vec<PendingTake>,
+}
+
+/// Why a copy could not be written, or nothing.
+type Outcome = Result<(), String>;
+
+enum Job {
+    /// With somewhere to answer, if someone is waiting.
+    Write(Box<Work>, Option<Sender<Outcome>>),
+    Discard(Option<Sender<Outcome>>),
+    #[cfg(test)]
+    Flush(Sender<Outcome>),
+}
+
+impl Job {
+    /// Whether this says what the copy is to be, replacing what came before.
+    fn replaces(&self) -> bool {
+        matches!(self, Job::Write(..) | Job::Discard(_))
+    }
+
+    fn awaited(&self) -> bool {
+        !matches!(self, Job::Write(_, None) | Job::Discard(None))
+    }
+}
+
+/// Looks after this run's [`Slot`] on a thread of its own, so that a slow disk
+/// never holds the window. What it was told last is what ends up on disk, also
+/// when it is dropped.
+pub struct Keeper {
+    jobs: Option<Sender<Job>>,
+    /// Failures of writes that nobody waited for.
+    failures: Receiver<String>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Keeper {
+    pub fn new(folder: &Path, root: Option<PathBuf>) -> Self {
+        let mut slot = Slot::new(folder, root);
+        let (jobs, waiting) = channel::<Job>();
+        let (failed, failures) = channel();
+        let work = move || {
+            while let Ok(first) = waiting.recv() {
+                let queued: Vec<Job> = std::iter::once(first).chain(waiting.try_iter()).collect();
+                // What a later job replaces need not be done at all, unless
+                // someone is waiting for it.
+                let newest = queued.iter().rposition(Job::replaces);
+                for (index, job) in queued.into_iter().enumerate() {
+                    if !job.awaited() && newest.is_some_and(|newest| index < newest) {
+                        continue;
+                    }
+                    match job {
+                        Job::Write(work, answer) => {
+                            let outcome = slot
+                                .write(&work.project, work.original.as_deref(), &work.takes)
+                                .map_err(|e| e.to_string());
+                            match answer {
+                                Some(answer) => drop(answer.send(outcome)),
+                                None => drop(outcome.map_err(|e| failed.send(e))),
+                            }
+                        }
+                        Job::Discard(answer) => {
+                            slot.discard();
+                            if let Some(answer) = answer {
+                                drop(answer.send(Ok(())));
+                            }
+                        }
+                        #[cfg(test)]
+                        Job::Flush(answer) => drop(answer.send(Ok(()))),
+                    }
+                }
+            }
+        };
+        // Without the thread every job is refused, and said to have failed.
+        let thread = std::thread::Builder::new().name("autosave".to_string()).spawn(work).ok();
+        Keeper { jobs: Some(jobs), failures, thread }
+    }
+
+    fn send(&self, job: Job) {
+        if let Some(jobs) = &self.jobs {
+            drop(jobs.send(job));
+        }
+    }
+
+    fn ask(&self, job: impl FnOnce(Sender<Outcome>) -> Job) -> Outcome {
+        let (answer, outcome) = channel();
+        self.send(job(answer));
+        outcome.recv().unwrap_or_else(|_| Err("the autosave thread has stopped".to_string()))
+    }
+
+    /// Writes the copy without waiting. A failure turns up in [`Keeper::failure`].
+    pub fn write_later(&mut self, work: Work) {
+        self.send(Job::Write(Box::new(work), None));
+    }
+
+    /// Writes the copy and waits until it is on disk.
+    pub fn write_now(&mut self, work: Work) -> Result<(), String> {
+        self.ask(|answer| Job::Write(Box::new(work), Some(answer)))
+    }
+
+    pub fn discard_later(&mut self) {
+        self.send(Job::Discard(None));
+    }
+
+    pub fn discard_now(&mut self) {
+        // With the thread gone there is nobody to hold the copy either.
+        let _ = self.ask(|answer| Job::Discard(Some(answer)));
+    }
+
+    /// The latest failure of a write nobody waited for, told once.
+    pub fn failure(&mut self) -> Option<String> {
+        self.failures.try_iter().last()
+    }
+
+    /// Waits until everything asked for so far is done.
+    #[cfg(test)]
+    pub fn flush(&mut self) {
+        let _ = self.ask(Job::Flush);
+    }
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -155,7 +295,7 @@ pub(crate) mod tests {
     fn a_copy_is_offered_only_after_its_owner_is_gone() {
         let dir = TempDir::new();
         let mut slot = Slot::new(&dir.0, None);
-        slot.write(&project(90.0), Some(Path::new("C:\\songs\\a.wren"))).unwrap();
+        slot.write(&project(90.0), Some(Path::new("C:\\songs\\a.wren")), &[]).unwrap();
         assert!(find_orphans(&dir.0, None).is_empty(), "its owner is still running");
 
         // A program that ends without warning leaves the file and drops the lock.
@@ -175,12 +315,12 @@ pub(crate) mod tests {
         let dir = TempDir::new();
         let mut slot = Slot::new(&dir.0, None);
         slot.discard();
-        slot.write(&project(90.0), None).unwrap();
-        slot.write(&project(95.0), None).unwrap();
+        slot.write(&project(90.0), None, &[]).unwrap();
+        slot.write(&project(95.0), None, &[]).unwrap();
         assert_eq!(files(&dir.0), 2, "the copy and its lock");
         slot.discard();
         assert_eq!(files(&dir.0), 0);
-        slot.write(&project(100.0), None).unwrap();
+        slot.write(&project(100.0), None, &[]).unwrap();
         drop(slot);
         assert_eq!(find_orphans(&dir.0, None)[0].copy.project.tempo_bpm, 100.0);
     }
@@ -200,7 +340,14 @@ pub(crate) mod tests {
         let mut work = project(90.0);
         work.add_media(before.0.join("Projects").join("take.wav"), 1.0, 1, 48_000);
         let mut slot = Slot::new(&before.0.join("Data"), Some(before.0.clone()));
-        slot.write(&work, Some(&before.0.join("Projects").join("a.wren"))).unwrap();
+        let take = PendingTake {
+            track: work.tracks[0].id,
+            path: before.0.join("Projects").join("Recordings").join("later.wav"),
+            start: 1.0,
+            looped: None,
+            punch: None,
+        };
+        slot.write(&work, Some(&before.0.join("Projects").join("a.wren")), &[take]).unwrap();
         drop(slot);
 
         fs::create_dir_all(after.0.join("Data")).unwrap();
@@ -211,5 +358,45 @@ pub(crate) mod tests {
         let found = find_orphans(&after.0.join("Data"), Some(&after.0));
         assert_eq!(found[0].copy.project.media[0].path, after.0.join("Projects").join("take.wav"));
         assert_eq!(found[0].copy.original, Some(after.0.join("Projects").join("a.wren")));
+        assert_eq!(found[0].copy.takes[0].path, after.0.join("Projects").join("Recordings").join("later.wav"));
+    }
+
+    fn work(tempo: f64) -> Work {
+        Work { project: project(tempo), original: None, takes: Vec::new() }
+    }
+
+    #[test]
+    fn the_keeper_writes_the_newest_work_before_it_goes() {
+        let dir = TempDir::new();
+        let mut keeper = Keeper::new(&dir.0, None);
+        for tempo in 60..90 {
+            keeper.write_later(work(f64::from(tempo)));
+        }
+        drop(keeper);
+        assert_eq!(find_orphans(&dir.0, None)[0].copy.project.tempo_bpm, 89.0);
+    }
+
+    #[test]
+    fn the_keeper_removes_the_copy_when_told() {
+        let dir = TempDir::new();
+        let mut keeper = Keeper::new(&dir.0, None);
+        keeper.write_later(work(90.0));
+        keeper.discard_now();
+        assert_eq!(files(&dir.0), 0);
+        keeper.write_now(work(95.0)).unwrap();
+        assert_eq!(files(&dir.0), 2);
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_written_is_told_of() {
+        let dir = TempDir::new();
+        let not_a_folder = dir.0.join("file");
+        fs::write(&not_a_folder, "x").unwrap();
+        let mut keeper = Keeper::new(&not_a_folder, None);
+        assert!(keeper.write_now(work(90.0)).is_err());
+        keeper.write_later(work(95.0));
+        keeper.flush();
+        assert!(keeper.failure().is_some());
+        assert!(keeper.failure().is_none(), "told once");
     }
 }

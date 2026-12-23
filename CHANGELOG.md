@@ -7,6 +7,26 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- **Sustain pedal, pitch bend and controllers.** A MIDI keyboard's are heard and
+  recorded, `.mid` files bring theirs in, and the built-in synth and plugins
+  follow them. **Remove pedal and bend** in the piano roll takes them off an
+  item. A project with any of them needs this version or a later one.
+
+### Changed
+
+- A plugin that crashes is started again once by itself, with the settings it
+  had, including a change made just before the crash.
+- A plugin's window in its own process comes back in front when you click in
+  Wren.
+- The latest changes are in the recovery copy about a second after you make
+  them, not half a minute later, and so is a take still being recorded and the
+  notes being played.
+- Starting an export shows which plugin set to **Run inside Wren** is loading.
+- Copies of one plugin are also restarted together after one is changed or
+  misses audio.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

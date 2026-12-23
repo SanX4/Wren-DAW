@@ -19,8 +19,8 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 
 /// Setting changes carried in one block. More wait for the next.
 pub const MAX_CHANGES: usize = 256;
-/// Notes carried in one block. More are dropped.
-pub const MAX_NOTES: usize = 512;
+/// Notes and controller moves carried in one block. More are dropped.
+pub const MAX_MIDI: usize = 512;
 
 /// The block uses the key (sidechain) input.
 pub const KEYED: u32 = 1;
@@ -33,11 +33,11 @@ pub const TRANSPORT: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct NoteEvent {
+pub struct MidiEvent {
     pub offset: u32,
-    pub pitch: u8,
-    /// 0 releases the note.
-    pub velocity: u8,
+    /// A MIDI message on channel 1: a note, the pedal, the pitch wheel or a
+    /// controller.
+    pub message: [u8; 3],
 }
 
 #[repr(C)]
@@ -101,10 +101,10 @@ pub struct Block {
     pub frames: u32,
     pub flags: u32,
     pub change_count: u32,
-    pub note_count: u32,
+    pub midi_count: u32,
     pub transport: TransportBlock,
     pub changes: [(u32, f32); MAX_CHANGES],
-    pub notes: [NoteEvent; MAX_NOTES],
+    pub midi: [MidiEvent; MAX_MIDI],
     /// Left and right in and out, then the key's left and right.
     pub audio: [[f32; MAX_BLOCK]; 4],
 }

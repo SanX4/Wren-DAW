@@ -308,19 +308,27 @@ A MIDI item is a clip whose source is `ClipSource::Midi`; its notes are in
 start inside the item are heard, cut at its end (`Clip::heard_notes`). The
 instrument is the first effect on the track, marked `FxSlot::instrument`;
 `move_fx` keeps it first and loading drops the mark anywhere else. `Effect` has
-`note` and `notes_off`, which the built-in synth (`ld-dsp/src/synth.rs`) and
-`ld-vst`'s plugin wrapper (to the host's note input) implement; other effects
-ignore them.
+`note`, `midi` (any other message) and `notes_off`, which the built-in synth
+(`ld-dsp/src/synth.rs`) and `ld-vst`'s plugin wrapper (to the host's MIDI
+input) implement; other effects ignore them.
 
-The graph compiles each track's heard notes to sample-exact `NoteEvent`s. The
-processor sends those in each block to the track's first effect, with their
-offsets in the block. It releases sounding notes on seek, loop wrap, stop, a
-graph swap while playing, and at the end of the song. A keyboard
-(`ld-engine/src/midi_in.rs`, through midir) feeds `MidiFeed`: its notes go to
-armed tracks with an instrument at the start of the next block, and while
-capturing each is written back with the song position it was heard at. The
-editor pairs those into notes when recording stops (`pair_notes`). Projects
-with MIDI items are format 4.
+The sustain pedal, pitch bend and controllers are `Clip::controls`, one value
+at a time each, number 128 being the pitch wheel. `Clip::heard_controls` sets
+at the item's start what was set before the part that plays, and lets go at its
+end of what is still held (`Control::rest`).
+
+The graph compiles each track's notes and controls to sample-exact `MidiEvent`s.
+The processor sends those in each block to the track's effects, with their
+offsets in the block. When it picks the song up anywhere but where the last
+block ended, it first sends each controller's value at that point (`chase`). It
+releases sounding notes on seek, loop wrap, stop, a graph swap while playing,
+and at the end of the song; the synth and the plugin wrapper then let the pedal
+and wheels go too. A keyboard (`ld-engine/src/midi_in.rs`, through midir) feeds
+`MidiFeed`: its messages go to armed tracks with an instrument at the start of
+the next block, and while capturing each is written back with the song position
+it was heard at, after the pedal and wheel already held when capturing began.
+The editor pairs the notes when recording stops (`pair_notes`). Projects with
+MIDI items are format 4, and format 6 with controls.
 
 The piano roll is `ld-app/src/ui/piano.rs`. While it has been clicked in, it
 takes Delete, select all, copy, cut, paste and Escape before the timeline does.
@@ -468,9 +476,16 @@ scanning, which picks the host crate by the file's extension.
   instances (`PluginHost::forget_all`).
 - **Export** makes new instances in offline mode. Those in helper processes
   start on other threads first (`PluginHost::start_offline`, for the slots of
-  `render::export_project`), while the window keeps going; the rest are made on
-  the main thread in `render::prepare`, which then hands the mix to a worker. It refuses to run if an active
-  plugin is missing or its settings cannot be restored.
+  `render::export_project`), while the window keeps going. The rest must be made
+  on the main thread: `OfflineStart` holds them back and the editor loads one a
+  frame, after it has drawn its name. `render::prepare` then hands the mix to a
+  worker. It refuses to run if an active plugin is missing or its settings
+  cannot be restored.
+- **Copies of one plugin** (`ld-app/src/ui/twins.rs`). Copies that share a kind
+  are restarted together, from the same sample (`Controller::restart_effects`),
+  after one is added or switched on, its window closes, its settings change
+  outside it or it misses audio (`PluginHost::copy_mark`), and only while
+  nothing plays or records.
 - **Delay compensation.** Along every way to the master, sound is delayed to
   match the slowest (see Routing), and the export trims the delay from the
   start. Tracks being monitored are not delayed.
@@ -519,16 +534,34 @@ not ask for a helper load everything here.
   that window looks after the plugin's window and sends its edits back.
 - **A crash or freeze** is noticed by `PluginHost::poll`, which reports it once
   through `take_stopped`, ends a frozen helper, and gives `PluginStatus::Stopped`
-  from then on. The slot keeps the settings last read. `PluginHost::restart`
-  drops the instance, and the engine's next update loads a new one with them.
+  from then on. `PluginHost::restart` drops the instance, and the engine's next
+  update loads a new one. The editor calls it by itself once for each slot in
+  five minutes (`ui/plugin_restarts.rs`).
+- **What a crash would lose.** The slot keeps the settings last read. The host
+  also keeps what was changed since (`Unsaved` in `host.rs`): each setting
+  changed in the window, and the settings the helper reads and sends on its own
+  (`SNAPSHOT`) about 100 ms after a change that does not say what changed, such
+  as a preset. The new instance is given both.
 - **Windows.** The helper makes the plugin's window, so it belongs to the helper
-  and has no owner in Wren. The parent allows the helper to bring it forward.
+  and has no owner in Wren: owning across processes would tie their input
+  together, and a frozen plugin would freeze Wren. The parent allows the helper
+  to bring it forward, and puts the helpers' windows above its own again when
+  Wren is brought forward (`front.rs`).
 - **A helper whose parent is gone** ends itself: its audio thread waits on the
   parent's process as well as on "go".
 
 A real plugin may need Windows messages handled before its settings show a
 change (the one tried did not without them, in a helper program). Keep that in
 mind when testing outside the editor.
+
+## Autosave
+
+`ld-app/src/ui/autosave.rs` looks every second, and when the project differs
+from the last copy hands it to a writer thread (`recovery::Keeper`), so the
+window never waits for the disk. A write that a later one replaces is skipped.
+The copy also names the audio takes being recorded (`Recovery::takes`), and
+holds the notes played so far as items; restoring puts them on their tracks.
+Every 30 seconds plugins are asked for settings they changed without saying so.
 
 ## The look
 

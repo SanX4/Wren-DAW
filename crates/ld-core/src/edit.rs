@@ -173,6 +173,7 @@ impl Project {
             pitch: 0.0,
             part: None,
             notes: Vec::new(),
+            controls: Vec::new(),
             source: ClipSource::Audio { media },
         };
         self.track_mut(track)?.clips.push(clip);

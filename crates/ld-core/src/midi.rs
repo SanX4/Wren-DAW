@@ -1,4 +1,5 @@
-//! MIDI items: notes that an instrument on the track plays.
+//! MIDI items: notes that an instrument on the track plays, with the sustain
+//! pedal, pitch bend and controllers played along with them.
 //!
 //! A MIDI item is a clip whose source is [`ClipSource::Midi`]. Its notes are
 //! kept in [`Clip::notes`], timed in the item's own time like the audio of an
@@ -41,6 +42,83 @@ impl Note {
         self.length = self.length.max(MIN_NOTE_LENGTH);
         Some(self)
     }
+}
+
+/// Pitch bend's number among the [`Control`]s. 0 to 127 are MIDI controllers.
+pub const PITCH_BEND: u8 = 128;
+/// The controller numbers the program itself knows.
+pub const MOD_WHEEL: u8 = 1;
+pub const EXPRESSION: u8 = 11;
+pub const SUSTAIN_PEDAL: u8 = 64;
+/// Pitch bend with the wheel let go. It goes from 0 to 16383.
+pub const BEND_CENTRE: u16 = 8192;
+
+/// The sustain pedal, the pitch wheel or another controller moved to a value.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Control {
+    /// In the item's own time, in seconds.
+    pub time: f64,
+    /// A MIDI controller, 0 to 127, or [`PITCH_BEND`].
+    pub number: u8,
+    /// 0 to 127, or 0 to 16383 for pitch bend.
+    pub value: u16,
+}
+
+impl Control {
+    /// The value of a controller nobody is touching, for those that change how
+    /// notes sound. Others keep whatever they were last set to.
+    pub fn rest(number: u8) -> Option<u16> {
+        match number {
+            MOD_WHEEL | SUSTAIN_PEDAL => Some(0),
+            EXPRESSION => Some(127),
+            PITCH_BEND => Some(BEND_CENTRE),
+            _ => None,
+        }
+    }
+
+    /// Kept in range. `None` for a time or number that means nothing.
+    pub fn sanitized(mut self) -> Option<Control> {
+        if !self.time.is_finite() || self.number > PITCH_BEND {
+            return None;
+        }
+        self.time = self.time.max(0.0);
+        self.value = self.value.min(if self.number == PITCH_BEND { 16383 } else { 127 });
+        Some(self)
+    }
+
+    /// The MIDI message on channel 1 that says this.
+    pub fn message(&self) -> [u8; 3] {
+        if self.number == PITCH_BEND {
+            [0xE0, (self.value & 0x7F) as u8, (self.value >> 7 & 0x7F) as u8]
+        } else {
+            [0xB0, self.number & 0x7F, (self.value & 0x7F) as u8]
+        }
+    }
+
+    /// What a controller or pitch bend message says, on any channel.
+    pub fn from_message([status, first, second]: [u8; 3], time: f64) -> Option<Control> {
+        let (first, second) = (first & 0x7F, second & 0x7F);
+        match status & 0xF0 {
+            0xB0 => Some(Control { time, number: first, value: u16::from(second) }),
+            0xE0 => Some(Control { time, number: PITCH_BEND, value: u16::from(second) << 7 | u16::from(first) }),
+            _ => None,
+        }
+    }
+}
+
+/// Controls in order of time, as they are kept. Those at one time keep their
+/// order: a pedal lifted and pressed again at once must stay that way round.
+pub fn sort_controls(controls: &mut [Control]) {
+    controls.sort_by(|a, b| a.time.total_cmp(&b.time));
+}
+
+/// A control as it is heard, at a time on the timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeardControl {
+    pub at: f64,
+    pub control: Control,
+    /// The item is over, and the control goes back to rest.
+    pub reset: bool,
 }
 
 /// Notes in order of start, then pitch, as they are kept.
@@ -101,6 +179,38 @@ impl Clip {
             (*n, on, off)
         })
     }
+
+    /// The controls that are heard. What was set before the part of the item
+    /// that plays is set at its start, and what is still held at its end (the
+    /// pedal, a bent wheel) is let go there.
+    pub fn heard_controls(&self) -> Vec<HeardControl> {
+        if self.controls.is_empty() {
+            return Vec::new();
+        }
+        let (from, to) = (self.offset, self.offset + self.length);
+        // The last value of each number, to set at the start and end with.
+        let mut held: [Option<Control>; PITCH_BEND as usize + 1] = [None; PITCH_BEND as usize + 1];
+        let first = self.controls.partition_point(|c| c.time <= from);
+        for control in &self.controls[..first] {
+            if let Some(slot) = held.get_mut(usize::from(control.number)) {
+                *slot = Some(*control);
+            }
+        }
+        let at = |control: Control, at: f64, reset: bool| HeardControl { at, control, reset };
+        let mut heard: Vec<HeardControl> = held.iter().flatten().map(|&c| at(c, self.start, false)).collect();
+        for control in self.controls[first..].iter().take_while(|c| c.time < to) {
+            if let Some(slot) = held.get_mut(usize::from(control.number)) {
+                *slot = Some(*control);
+            }
+            heard.push(at(*control, self.start + (control.time - self.offset), false));
+        }
+        for control in held.iter().flatten() {
+            if let Some(rest) = Control::rest(control.number).filter(|&rest| rest != control.value) {
+                heard.push(at(Control { value: rest, ..*control }, self.start + self.length, true));
+            }
+        }
+        heard
+    }
 }
 
 impl Track {
@@ -137,6 +247,7 @@ impl Project {
             pitch: 0.0,
             part: None,
             notes,
+            controls: Vec::new(),
             source: ClipSource::Midi,
         };
         self.track_mut(track)?.clips.push(clip);
@@ -150,6 +261,20 @@ impl Project {
         sort_notes(&mut notes);
         clip.notes = notes;
         true
+    }
+
+    /// Replaces a MIDI item's controls. They are sanitized and sorted.
+    pub fn set_controls(&mut self, clip: ClipId, controls: Vec<Control>) -> bool {
+        let Some(clip) = self.clip_mut(clip).filter(|c| c.is_midi()) else { return false };
+        let mut controls: Vec<Control> = controls.into_iter().filter_map(Control::sanitized).collect();
+        sort_controls(&mut controls);
+        clip.controls = controls;
+        true
+    }
+
+    /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.
+    pub fn has_controls(&self) -> bool {
+        self.tracks.iter().flat_map(|t| &t.clips).any(|c| !c.controls.is_empty())
     }
 
     pub fn has_midi(&self) -> bool {
@@ -272,6 +397,53 @@ mod tests {
             "a repeated key ends the note before it, and one let go after a loop's wrap ends at the end"
         );
         assert_eq!(pair_notes(&[(1.0, 50, 64)], 3.0)[0].end(), 3.0, "still held when recording stopped");
+    }
+
+    #[test]
+    fn controls_are_heard_from_the_items_start_and_let_go_at_its_end() {
+        let at = |time: f64, number: u8, value: u16| Control { time, number, value };
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let c = p.add_midi_clip_with(t, 10.0, 4.0, "m".into(), Vec::new()).unwrap();
+        assert!(p.set_controls(c, vec![
+            at(3.0, SUSTAIN_PEDAL, 127),
+            at(0.5, 7, 90),
+            at(1.0, SUSTAIN_PEDAL, 127),
+            at(2.0, PITCH_BEND, 12000),
+            at(9.0, SUSTAIN_PEDAL, 0),
+        ]));
+        p.clip_mut(c).unwrap().offset = 1.5;
+        let heard: Vec<(f64, u8, u16, bool)> =
+            p.clip(c).unwrap().heard_controls().into_iter().map(|h| (h.at, h.control.number, h.control.value, h.reset)).collect();
+        assert_eq!(
+            heard,
+            [
+                // Held or set before the part that plays: so from its start.
+                (10.0, 7, 90, false),
+                (10.0, SUSTAIN_PEDAL, 127, false),
+                (10.5, PITCH_BEND, 12000, false),
+                (11.5, SUSTAIN_PEDAL, 127, false),
+                // Nothing stays held after the item.
+                (14.0, SUSTAIN_PEDAL, 0, true),
+                (14.0, PITCH_BEND, BEND_CENTRE, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn controls_keep_in_range_and_go_to_midi_and_back() {
+        let bad = |number, value| Control { time: -1.0, number, value }.sanitized();
+        assert_eq!(bad(64, 500), Some(Control { time: 0.0, number: 64, value: 127 }));
+        assert_eq!(bad(PITCH_BEND, 60000), Some(Control { time: 0.0, number: PITCH_BEND, value: 16383 }));
+        assert_eq!(bad(200, 1), None, "no such controller");
+        assert_eq!(Control { time: f64::NAN, number: 1, value: 1 }.sanitized(), None);
+
+        for (number, value, message) in [(64, 127, [0xB0, 64, 127]), (PITCH_BEND, 8192, [0xE0, 0, 64]), (PITCH_BEND, 16383, [0xE0, 127, 127])] {
+            let control = Control { time: 1.0, number, value };
+            assert_eq!(control.message(), message);
+            assert_eq!(Control::from_message(message, 1.0), Some(control));
+        }
+        assert_eq!(Control::from_message([0x90, 60, 1], 0.0), None, "a note is not a control");
     }
 
     #[test]

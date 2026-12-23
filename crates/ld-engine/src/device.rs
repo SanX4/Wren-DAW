@@ -824,11 +824,34 @@ impl AudioIo {
         Ok(())
     }
 
+    /// Where on the timeline the first sample of the running recording belongs,
+    /// as far as can be told while it runs. Nothing before capturing starts.
+    pub fn recording_start(&self, manual_offset: f64) -> Option<f64> {
+        self.recorder.as_ref()?;
+        let capturing = self.shared.capturing.load(Acquire);
+        capturing.then(|| self.placed(manual_offset, self.plugin_delay()).0)
+    }
+
+    /// The performer also plays along to audio that plugins have delayed.
+    fn plugin_delay(&self) -> f64 {
+        self.shared.plugin_latency() as f64 / f64::from(self.config.sample_rate)
+    }
+
+    /// Where the recording's first sample belongs, and where playing was when
+    /// it was captured, both in seconds.
+    fn placed(&self, manual_offset: f64, plugin_delay: f64) -> (f64, f64) {
+        let (input_latency, device_latency) = self.shared.latency();
+        let output_latency = device_latency + plugin_delay;
+        let began = self.shared.capture_start_ns.load(Acquire);
+        let first = self.shared.first_input_ns.load(Acquire);
+        let delay = first.saturating_sub(began) as f64 * 1.0e-9;
+        let position = self.shared.capture_start.load(Acquire) as f64 / f64::from(self.config.sample_rate);
+        (compensated_start(position, delay, input_latency, output_latency, manual_offset), position)
+    }
+
     /// Stops the transport and finishes the files.
     pub fn stop_recording(&mut self, controller: &mut Controller, manual_offset: f64) -> Result<RecordingResult, DeviceError> {
-        // The performer also plays along to audio that plugins have delayed.
-        let plugins = self.shared.plugin_latency() as f64 / f64::from(self.config.sample_rate);
-        self.finish_recording(controller, manual_offset, plugins)
+        self.finish_recording(controller, manual_offset, self.plugin_delay())
     }
 
     /// Starts a calibration test: records one input from the start of the
@@ -865,12 +888,7 @@ impl AudioIo {
         self.shared.capturing.store(false, Release);
 
         let own_rate = self.config.sample_rate;
-        let (input_latency, device_latency) = self.shared.latency();
-        let output_latency = device_latency + plugin_delay;
-        let began = self.shared.capture_start_ns.load(Acquire);
-        let first = self.shared.first_input_ns.load(Acquire);
-        let delay = first.saturating_sub(began) as f64 * 1.0e-9;
-        let position = self.shared.capture_start.load(Acquire) as f64 / f64::from(own_rate);
+        let (start, position) = self.placed(manual_offset, plugin_delay);
 
         let sample_rate = match &mut self.input {
             Some(input) => {
@@ -881,7 +899,7 @@ impl AudioIo {
         };
         Ok(RecordingResult {
             takes: takes.map_err(DeviceError::Record)?,
-            start: compensated_start(position, delay, input_latency, output_latency, manual_offset),
+            start,
             played_from: position,
             sample_rate,
             dropped_frames: self.shared.dropped_frames.load(Relaxed),

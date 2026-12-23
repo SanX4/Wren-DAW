@@ -1,5 +1,6 @@
 //! A plugin instance in the shape the engine runs.
 
+use ld_core::Control;
 use ld_dsp::{Effect, Transport};
 use ld_engine::MAX_BLOCK;
 use rtrb::Consumer;
@@ -30,6 +31,9 @@ pub(crate) struct Change {
 const CHANGES_PER_BLOCK: usize = 64;
 /// The silent block that a bypassed plugin gets to take changes in with.
 const BYPASSED_FRAMES: usize = 32;
+/// The controls let go again when every note is: those that change how notes
+/// sound while they are held.
+const LET_GO: [u8; 4] = [ld_core::midi::SUSTAIN_PEDAL, ld_core::midi::PITCH_BEND, ld_core::midi::MOD_WHEEL, ld_core::midi::EXPRESSION];
 
 pub(crate) struct PluginEffect {
     /// Only empty while being dropped.
@@ -44,6 +48,8 @@ pub(crate) struct PluginEffect {
     sample_rate: u32,
     /// Shared with the host, as plugins can change their delay while running.
     latency: Arc<AtomicUsize>,
+    /// Which of [`LET_GO`] the plugin was last given off their rest.
+    moved: [bool; LET_GO.len()],
 }
 
 impl PluginEffect {
@@ -58,6 +64,7 @@ impl PluginEffect {
             key: vec![vec![0.0; MAX_BLOCK]; 2],
             sample_rate,
             latency,
+            moved: [false; LET_GO.len()],
         }
     }
 
@@ -137,9 +144,25 @@ impl Effect for PluginEffect {
         if velocity == 0 { plugin.note_off(offset, pitch) } else { plugin.note_on(offset, pitch, velocity) }
     }
 
+    fn midi(&mut self, offset: usize, message: [u8; 3]) {
+        let Some(plugin) = &mut self.plugin else { return };
+        if let Some(control) = Control::from_message(message, 0.0)
+            && let Some(i) = LET_GO.iter().position(|&n| n == control.number)
+        {
+            self.moved[i] = Control::rest(control.number) != Some(control.value);
+        }
+        plugin.midi(offset, message);
+    }
+
     fn notes_off(&mut self) {
-        if let Some(plugin) = &mut self.plugin {
-            plugin.all_notes_off();
+        let Some(plugin) = &mut self.plugin else { return };
+        plugin.all_notes_off();
+        for (moved, number) in self.moved.iter_mut().zip(LET_GO) {
+            if std::mem::take(moved)
+                && let Some(value) = Control::rest(number)
+            {
+                plugin.midi(0, Control { time: 0.0, number, value }.message());
+            }
         }
     }
 
@@ -194,5 +217,64 @@ impl Drop for PluginEffect {
             // on the wrong thread can crash it; leaving it cannot.
             std::mem::forget(unsent.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soundcraft_dsp::{Category, PluginInfo};
+    use std::sync::Mutex;
+
+    /// A plugin that only writes down the MIDI it is given.
+    struct Listens(Arc<Mutex<Vec<String>>>);
+
+    impl Plugin for Listens {
+        fn info(&self) -> &'static PluginInfo {
+            static INFO: PluginInfo = PluginInfo {
+                id: "listens",
+                name: "Listens",
+                short_name: "Listens",
+                category: Category::Instrument,
+                params: &[],
+                is_instrument: true,
+                audiosuite: false,
+            };
+            &INFO
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
+        fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
+        fn midi(&mut self, _: usize, message: [u8; 3]) {
+            self.0.lock().unwrap().push(format!("{message:?}"));
+        }
+        fn all_notes_off(&mut self) {
+            self.0.lock().unwrap().push("off".into());
+        }
+    }
+
+    #[test]
+    fn stopping_lifts_the_pedal_a_plugin_was_given() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (graveyard, _keep) = std::sync::mpsc::channel();
+        let mut effect = PluginEffect::new(Box::new(Listens(heard.clone())), 48_000, graveyard);
+        let taken = || std::mem::take(&mut *heard.lock().unwrap());
+
+        effect.notes_off();
+        assert_eq!(taken(), ["off"], "nothing to lift");
+
+        effect.midi(0, [0xB0, 64, 127]);
+        effect.midi(3, [0xE0, 0, 100]);
+        effect.midi(5, [0xB0, 7, 20]);
+        taken();
+        effect.notes_off();
+        // Volume stays where the song put it; what is held is let go.
+        assert_eq!(taken(), ["off", "[176, 64, 0]", "[224, 0, 64]"]);
     }
 }

@@ -193,8 +193,8 @@ A take you cannot play again matters more than any feature.
 
 - Recording over a part **keeps both versions**, as takes.
 - Each project has **its own folder**, with your imported audio, recordings and saves kept apart. Wren never removes a file from it, and imported files are copied, so your originals stay where they are.
-- **Autosave** keeps a recovery copy every 30 seconds, apart from your project file, and offers it back if Wren closed without warning.
-- A plugin that **crashes goes quiet** instead of closing Wren.
+- **Autosave** keeps a recovery copy of your latest changes, apart from your project file, and offers it back if Wren closed without warning.
+- A plugin that **crashes is started again** instead of closing Wren.
 - Opening a project **never switches your input on** by itself.
 - Wren goes online only to **check for updates** when it starts, which you can switch off, and to download one when you say so.
 
@@ -228,10 +228,9 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 ### Known gaps
 
 - Windows only, and no code signing.
-- MIDI is notes and velocity only: no sustain pedal, pitch bend or controllers. No sampler, no VST2.
+- MIDI's sustain pedal, pitch bend and controllers are played but cannot be drawn in the piano roll. No sampler, no VST2.
 - A project holds one practice song, and the song's speed has no Speed Trainer.
 - Automation is drawn with the mouse; moving a fader does not record it.
-- A plugin's window can go behind Wren's.
 
 The [full list](docs/LIMITATIONS.md) says exactly where the edges are.
 

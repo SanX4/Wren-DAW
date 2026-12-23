@@ -243,19 +243,25 @@ pub(crate) struct KeyTap {
     pub delay: Delay,
 }
 
-/// A note starting or, with velocity 0, ending, on the timeline.
+/// A note starting or ending, or the pedal, pitch wheel or a controller
+/// moving, on the timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct NoteEvent {
+pub(crate) struct MidiEvent {
     pub at: i64,
-    pub pitch: u8,
-    pub velocity: u8,
+    /// As a MIDI message on channel 1.
+    pub message: [u8; 3],
 }
 
 pub(crate) struct TrackNode {
     pub id: TrackId,
     pub clips: Vec<ClipNode>,
     /// What the track's MIDI items play, in order of time.
-    pub notes: Vec<NoteEvent>,
+    pub events: Vec<MidiEvent>,
+    /// Whether `events` move the pedal, the pitch wheel or a controller, which
+    /// playing from the middle of the song has to find as they are there.
+    pub chases: bool,
+    /// Where the next block of `events` starts if the song goes on unbroken.
+    pub next_event: i64,
     pub monitor: Option<InputRouting>,
     /// Armed to record audio: a punch-in silences its clips between its marks.
     pub records_audio: bool,
@@ -689,7 +695,9 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         tracks.push(TrackNode {
             id: track.id,
             clips,
-            notes: compile_notes(track, &to_samples),
+            events: compile_events(track, &to_samples),
+            chases: track.clips.iter().any(|c| c.is_midi() && !c.controls.is_empty()),
+            next_event: i64::MIN,
             monitor: (track.armed && track.monitor).then_some(track.input),
             records_audio: track.armed && !track.has_instrument(),
             midi_monitor: track.armed && track.has_instrument(),
@@ -817,17 +825,21 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     (graph, live)
 }
 
-/// The note events of a track's MIDI items. At one sample, endings come first,
-/// so a note played again starts again.
-fn compile_notes(track: &ld_core::Track, to_samples: impl Fn(f64) -> i64) -> Vec<NoteEvent> {
-    let mut events = Vec::new();
+/// What a track's MIDI items play. At one sample notes end first, so a note
+/// played again starts again; then what an item leaves behind is let go; then
+/// the controllers move; then notes start.
+fn compile_events(track: &ld_core::Track, to_samples: impl Fn(f64) -> i64) -> Vec<MidiEvent> {
+    let mut events: Vec<(i64, u8, [u8; 3])> = Vec::new();
     for clip in track.clips.iter().filter(|c| c.is_midi()) {
         for (note, on, off) in clip.heard_notes() {
             let (on, off) = (to_samples(on), to_samples(off));
-            events.push(NoteEvent { at: on, pitch: note.pitch, velocity: note.velocity });
-            events.push(NoteEvent { at: off.max(on + 1), pitch: note.pitch, velocity: 0 });
+            events.push((on, 3, [0x90, note.pitch, note.velocity]));
+            events.push((off.max(on + 1), 0, [0x80, note.pitch, 0]));
+        }
+        for heard in clip.heard_controls() {
+            events.push((to_samples(heard.at), if heard.reset { 1 } else { 2 }, heard.control.message()));
         }
     }
-    events.sort_by_key(|e| (e.at, e.velocity != 0));
-    events
+    events.sort_by_key(|&(at, order, _)| (at, order));
+    events.into_iter().map(|(at, _, message)| MidiEvent { at, message }).collect()
 }

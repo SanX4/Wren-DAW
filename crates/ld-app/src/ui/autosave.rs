@@ -3,46 +3,74 @@
 
 use super::controls::{self, Btn};
 use super::{App, dialogs, theme};
-use crate::recovery::{Orphan, Slot, find_orphans};
+use crate::recovery::{Keeper, Orphan, Work, find_orphans};
 use crate::session::Session;
 use eframe::egui::{self, Id, RichText};
-use ld_core::Project;
+use ld_core::persist::PendingTake;
+use ld_core::{Project, TrackId};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How much work a crash can lose.
-pub(super) const INTERVAL: Duration = Duration::from_secs(30);
+/// How soon a change is in the recovery copy: this much work a crash can lose.
+const PAUSE: Duration = Duration::from_secs(1);
+/// How often plugins are asked for settings they changed without saying so.
+const INTERVAL: Duration = Duration::from_secs(30);
 
 pub(super) struct Autosave {
-    slot: Slot,
+    /// Writes the copy, off the window's thread.
+    keeper: Keeper,
     folder: PathBuf,
     root: Option<PathBuf>,
-    checked: Instant,
-    /// What the copy on disk holds.
-    written: Option<(Option<PathBuf>, Project)>,
+    /// When the copy was last brought up to date, and plugins last asked.
+    looked: Instant,
+    asked: Instant,
+    /// What the keeper was last given to write.
+    written: Option<Work>,
     failure_told: bool,
 }
 
 impl Autosave {
     pub(super) fn new(folder: PathBuf, root: Option<PathBuf>) -> Self {
         Autosave {
-            slot: Slot::new(&folder, root.clone()),
+            keeper: Keeper::new(&folder, root.clone()),
             folder,
             root,
-            checked: Instant::now(),
+            looked: Instant::now(),
+            asked: Instant::now(),
             written: None,
             failure_told: false,
         }
     }
 
     pub(super) fn discard(&mut self) {
-        self.slot.discard();
+        self.keeper.discard_now();
         self.written = None;
     }
 
+    /// Lets the plugins' interval pass.
     #[cfg(test)]
     pub(super) fn make_due(&mut self) {
-        self.checked = Instant::now().checked_sub(INTERVAL).expect("the clock has run long enough");
+        self.make_soon_due();
+        self.asked = Instant::now().checked_sub(INTERVAL).expect("the clock has run long enough");
+    }
+
+    /// Lets the pause between two looks pass.
+    #[cfg(test)]
+    pub(super) fn make_soon_due(&mut self) {
+        self.looked = Instant::now().checked_sub(PAUSE).expect("the clock has run long enough");
+    }
+
+    #[cfg(test)]
+    pub(super) fn flush(&mut self) {
+        self.keeper.flush();
+    }
+
+    /// Says what went wrong, once until a write succeeds again.
+    fn failed(&mut self, error: &str) -> Option<String> {
+        // The copy is not what was asked for, so the next look tries again.
+        self.written = None;
+        let new = !std::mem::replace(&mut self.failure_told, true);
+        new.then(|| format!("Autosave failed: {error}. Save your project yourself."))
     }
 }
 
@@ -71,58 +99,127 @@ impl App {
         }
     }
 
-    /// Writes a recovery copy once the interval has passed.
+    /// Brings the recovery copy up to date a moment after a change. Writing it
+    /// is left to another thread, so this does not hold the window.
     pub(super) fn autosave_if_due(&mut self) {
-        if self.autosave.as_ref().is_some_and(|a| a.checked.elapsed() >= INTERVAL) {
-            self.autosave_now();
+        let Some(autosave) = &mut self.autosave else { return };
+        if let Some(message) = autosave.keeper.failure().and_then(|e| autosave.failed(&e)) {
+            self.report_error(message);
+            return;
         }
+        let ask = autosave.asked.elapsed() >= INTERVAL;
+        if !ask && autosave.looked.elapsed() < PAUSE {
+            return;
+        }
+        if ask {
+            autosave.asked = Instant::now();
+            if self.session.is_dirty() {
+                self.capture_plugins();
+            }
+        }
+        self.keep_work(false);
     }
 
-    /// Brings the recovery copy up to date. Also called before things that are
-    /// most likely to crash, such as loading a plugin. Returns false if there
-    /// was work to keep and it could not be written.
+    /// Brings the recovery copy up to date and waits until it is on disk. Called
+    /// before things that are most likely to crash, such as loading a plugin.
+    /// Returns false if there was work to keep and it could not be written.
     pub(super) fn autosave_now(&mut self) -> bool {
         if self.autosave.is_none() {
             return false;
         }
-        if !self.session.is_dirty() {
-            if let Some(autosave) = &mut self.autosave {
-                autosave.checked = Instant::now();
+        if self.session.is_dirty() {
+            self.capture_plugins();
+        }
+        self.keep_work(true)
+    }
+
+    fn keep_work(&mut self, wait: bool) -> bool {
+        let takes = self.takes_to_keep();
+        let notes = self.notes_being_recorded();
+        let dirty = self.session.is_dirty();
+        let Some(autosave) = &mut self.autosave else { return false };
+        autosave.looked = Instant::now();
+        if !dirty && takes.is_empty() && notes.is_none() {
+            if wait {
                 autosave.discard();
+            } else if autosave.written.take().is_some() {
+                autosave.keeper.discard_later();
             }
             return true;
         }
-        self.capture_plugins();
-        let Some(autosave) = &mut self.autosave else { return false };
-        autosave.checked = Instant::now();
-        let current = (self.session.path.clone(), self.session.project.clone());
-        if autosave.written.as_ref() == Some(&current) {
+        let mut project = self.session.project.clone();
+        if let Some(notes) = notes {
+            notes.add_to(&mut project);
+        }
+        let work = Work { project, original: self.session.path.clone(), takes };
+        if !wait {
+            if autosave.written.as_ref() != Some(&work) {
+                autosave.keeper.write_later(work.clone());
+                autosave.written = Some(work);
+                autosave.failure_told = false;
+            }
             return true;
         }
-        match autosave.slot.write(&current.1, current.0.as_deref()) {
+        match autosave.keeper.write_now(work.clone()) {
             Ok(()) => {
-                autosave.written = Some(current);
+                autosave.written = Some(work);
                 autosave.failure_told = false;
                 true
             }
             Err(e) => {
-                // Said once, not every thirty seconds.
-                if !std::mem::replace(&mut autosave.failure_told, true) {
-                    self.report_error(format!("Autosave failed: {e}. Save your project yourself."));
+                if let Some(message) = autosave.failed(&e) {
+                    self.report_error(message);
                 }
                 false
             }
         }
     }
 
+    /// The recordings the project does not hold yet, the one being made with its
+    /// place on the timeline as far as that can be told so far.
+    fn takes_to_keep(&mut self) -> Vec<PendingTake> {
+        let start = self.recording_start();
+        let recording = self.recording_takes.iter().cloned().map(|mut take| {
+            take.start = start.unwrap_or(take.start);
+            take
+        });
+        self.loading_takes.iter().cloned().chain(recording).collect()
+    }
+
     fn restore(&mut self, orphan: Orphan) {
         let copy = orphan.copy.clone();
         self.replace_session(Session::restored(copy.project, copy.original));
+        // Recordings that had not reached their track are read back.
+        for take in copy.takes {
+            if take.path.is_file() {
+                self.load_take(take);
+            }
+        }
         // The old copy goes only once this run holds the work in its own.
         if self.autosave_now() {
             orphan.delete();
         }
         self.info("Unsaved work restored. Save it to keep it.");
+    }
+}
+
+/// The notes of a recording that is still being made.
+pub(super) struct RecordingNotes {
+    pub(super) tracks: Vec<TrackId>,
+    pub(super) start: f64,
+    pub(super) length: f64,
+    pub(super) notes: Vec<ld_core::Note>,
+    /// The pedal, pitch bend and controllers played with them.
+    pub(super) controls: Vec<ld_core::Control>,
+}
+
+impl RecordingNotes {
+    fn add_to(self, project: &mut Project) {
+        for &track in &self.tracks {
+            if let Some(clip) = project.add_midi_clip_with(track, self.start, self.length, "Recorded".into(), self.notes.clone()) {
+                project.set_controls(clip, self.controls.clone());
+            }
+        }
     }
 }
 

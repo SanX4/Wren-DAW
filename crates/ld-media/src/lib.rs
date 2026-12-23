@@ -17,7 +17,7 @@ mod windows_encoder;
 
 pub use decode::{Decoded, Probe, decode_channels, decode_file, probe};
 pub use disk::{DiskAudio, DiskWriter};
-pub use midi_file::{FileNote, FilePart, MidiFile, parse_midi, read_midi_file};
+pub use midi_file::{FileControl, FileNote, FilePart, MidiFile, parse_midi, read_midi_file};
 pub use open::{Opened, Samples, open};
 pub use peaks::{Extent, Peaks};
 pub use resample::resample;

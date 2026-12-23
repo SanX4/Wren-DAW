@@ -14,6 +14,7 @@ use ld_core::ClipId;
 use ld_engine::device::asio_supported;
 use ld_engine::render::{RenderOptions, export_project, prepare};
 use ld_media::{ExportFormat, FileType, MP3_BIT_RATES, MP3_RATES, WavFormat, write_audio};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -108,6 +109,14 @@ pub(super) struct RenderJob {
 /// What an export needs once its plugins have started.
 struct Starting {
     plugins: ld_vst::OfflineStart,
+    /// The plugins that only this thread can load, one a frame, and how many
+    /// there were.
+    here: VecDeque<ld_core::FxSlot>,
+    of: usize,
+    /// Frames the window has been drawn with the next one's name in it. A new
+    /// window shows itself from its second.
+    drawn: u8,
+    sample_rate: u32,
     project: ld_core::Project,
     options: RenderOptions,
     path: PathBuf,
@@ -397,6 +406,12 @@ impl App {
             self.report_error("That file is part of this project. Choose another name.");
             return None;
         }
+        Some(self.render_to(path, form))
+    }
+
+    /// Starts rendering into `path`.
+    pub(super) fn render_to(&mut self, path: PathBuf, form: &RenderForm) -> RenderJob {
+        let format = form.format();
         let (start, end) = self.render_range(form.range);
         let sample_rate = format.sample_rate_for(form.sample_rate);
         let options = RenderOptions { start, end, include_tail: form.tail, sample_rate };
@@ -406,24 +421,38 @@ impl App {
         self.capture_plugins();
         let project = self.session.project.clone();
         let slots: Vec<ld_core::FxSlot> = export_project(&project).fx_slots().cloned().collect();
-        let plugins = self.plugins.start_offline(&slots, self.audio.rate());
+        let plugin_rate = self.audio.rate();
+        let plugins = self.plugins.start_offline(&slots, plugin_rate);
+        let here: VecDeque<ld_core::FxSlot> = self.plugins.loads_here(&slots).into_iter().cloned().collect();
         let (sender, done) = channel();
+        let of = here.len();
+        let starting = Starting { plugins, here, of, drawn: 0, sample_rate: plugin_rate, project, options, path, format, sender };
         let mut job = RenderJob {
             progress: Arc::new(AtomicU32::new(0)),
             cancel: Arc::new(AtomicBool::new(false)),
             done,
-            starting: Some(Starting { plugins, project, options, path, format, sender }),
+            starting: Some(starting),
         };
-        // Without plugins in helpers there is nothing to wait for.
+        // Without plugins to start there is nothing to wait for.
         self.continue_render(&mut job);
-        Some(job)
+        job
     }
 
-    /// Once the export's plugins have started, makes the rest of them here
-    /// (those that run inside Wren can only be made on this thread) and renders
-    /// on a worker thread.
+    /// Loads the plugins that run inside Wren, one a frame, as they can only be
+    /// made on this thread; once those in helpers have started too, renders on a
+    /// worker thread.
     fn continue_render(&mut self, job: &mut RenderJob) {
-        let Some(ready) = job.starting.as_ref().and_then(|s| s.plugins.ready()) else { return };
+        let Some(starting) = &mut job.starting else { return };
+        if let Some(slot) = starting.here.front() {
+            // Loading holds the window, so it shows the name first.
+            if starting.drawn >= 2 {
+                self.plugins.load_offline(&mut starting.plugins, slot, starting.sample_rate);
+                starting.here.pop_front();
+                starting.drawn = 1;
+            }
+            return;
+        }
+        let Some(ready) = starting.plugins.ready() else { return };
         let Some(Starting { project, options, path, format, sender, .. }) = job.starting.take() else { return };
         let mut offline = self.plugins.offline_with(ready);
         let prepared = prepare(&project, &self.audio.library, options, &mut offline);
@@ -883,10 +912,19 @@ fn rendering(app: &mut App, ctx: &egui::Context, mut job: RenderJob) -> Option<D
     let mut cancel = false;
     controls::modal(Id::unique("rendering")).show(ctx, |ui| {
         ui.set_width(360.0);
-        if job.starting.is_some() {
+        if let Some(starting) = &mut job.starting {
+            let heading = match starting.here.front() {
+                Some(slot) => {
+                    let name = slot.name.as_deref().unwrap_or(&slot.kind);
+                    let number = starting.of - starting.here.len() + 1;
+                    format!("Loading {name} ({number} of {})...", starting.of)
+                }
+                None => "Starting plugins...".to_string(),
+            };
+            starting.drawn = starting.drawn.saturating_add(1);
             ui.horizontal(|ui| {
                 controls::busy(ui);
-                ui.heading("Starting plugins...");
+                ui.heading(heading);
             });
         } else {
             let done = f32::from_bits(job.progress.load(Ordering::Relaxed));

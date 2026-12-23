@@ -384,6 +384,31 @@ fn only_what_the_user_changed_is_reported_as_theirs() {
     assert!(host.take_user_changes().is_empty());
 }
 
+/// Copies of one plugin are restarted together when one of them may have gone
+/// its own way, which this counts.
+#[test]
+fn a_change_of_settings_marks_the_copy() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(None);
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    wait_for_settings();
+    host.poll(&mut song.project);
+    assert_eq!(host.copy_mark(song.plugin).changes, 0, "loading changes nothing");
+    let before = song.project.fx_slot(song.plugin).unwrap().state.clone();
+
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+    gain_now(&mut processor, &mut controller);
+    wait_for_settings();
+    host.poll(&mut song.project);
+    host.capture(&mut song.project);
+    assert_eq!(host.copy_mark(song.plugin).changes, 1);
+
+    song.project.fx_slot_mut(song.plugin).unwrap().state = before;
+    host.restore(&song.project, song.plugin).unwrap();
+    assert_eq!(host.copy_mark(song.plugin).changes, 2, "undo changes it too");
+}
+
 /// What undo does: the project gets earlier settings and the running plugin is
 /// given them.
 #[test]
@@ -556,7 +581,7 @@ fn an_exports_plugins_start_without_holding_the_main_thread() {
     let song = song(Some(settings(0.25)));
     let slots: Vec<_> = ld_engine::render::export_project(&song.project).fx_slots().cloned().collect();
     let began = std::time::Instant::now();
-    let starting = host.start_offline(&slots, SR);
+    let mut starting = host.start_offline(&slots, SR);
     assert!(began.elapsed() < std::time::Duration::from_millis(100), "it returned at once");
     let ready = loop {
         if let Some(ready) = starting.ready() {
@@ -571,6 +596,24 @@ fn an_exports_plugins_start_without_holding_the_main_thread() {
     let left = std::thread::spawn(move || prepared.run(|_| true).unwrap().audio.left().to_vec()).join().unwrap();
     host.collect();
     assert_gain(&left, 0.5);
+}
+
+/// Without a helper, or with one the user keeps inside, an export's plugins are
+/// loaded one call at a time and then render the same.
+#[test]
+fn an_exports_plugins_inside_wren_load_one_at_a_time() {
+    let mut host = PluginHost::new(catalog());
+    let song = song(Some(settings(0.25)));
+    let slots: Vec<_> = ld_engine::render::export_project(&song.project).fx_slots().cloned().collect();
+    let here: Vec<_> = host.loads_here(&slots).into_iter().cloned().collect();
+    assert_eq!(here.iter().map(|s| s.id).collect::<Vec<_>>(), [song.plugin]);
+    let mut starting = host.start_offline(&slots, SR);
+    host.load_offline(&mut starting, &here[0], SR);
+    let ready = starting.ready().expect("nothing starts elsewhere");
+    let mut offline = host.offline_with(ready);
+    let prepared = prepare(&song.project, &song.library, options(), &mut offline).unwrap();
+    assert!(offline.problems().is_empty(), "{:?}", offline.problems());
+    assert_gain(prepared.run(|_| true).unwrap().audio.left(), 0.5);
 }
 
 /// The example program built with the tests, which runs plugins for them.

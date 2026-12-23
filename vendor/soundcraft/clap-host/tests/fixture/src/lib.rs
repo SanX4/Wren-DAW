@@ -17,7 +17,8 @@
 //!
 //! The gain plugin also implements `clap.state` (gain and mode as two little-endian f64s) and a
 //! floating-only `clap.gui` without a real window: showing it "edits" the gain to 0.25 in the GUI,
-//! reported as an output parameter event by the next `process`.
+//! reported as an output parameter event by the next `process`. With a gain of 1.75, showing it
+//! instead sets the gain to 1.5 and calls `mark_dirty`, as loading a preset does.
 #![allow(clippy::missing_safety_doc, non_upper_case_globals)]
 
 use clap_sys::audio_buffer::clap_audio_buffer;
@@ -275,6 +276,10 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let f = unsafe { fx(p) };
     let pr = unsafe { &*pr };
     assert!(f.processing, "process while not processing");
+    // A gain of 0.625 makes every block late (added by Wren).
+    if f.gain == 0.625 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     let n = pr.frames_count as usize;
     let ev = unsafe { &*pr.in_events };
     let count = unsafe { (ev.size.unwrap())(pr.in_events) };
@@ -558,7 +563,17 @@ unsafe extern "C" fn gui_show(p: *const clap_plugin) -> bool {
     let f = unsafe { fx(p) };
     assert!(f.gui_created, "show without create");
     f.gui_visible = true;
-    f.gui_edit_pending = true;
+    // A gain of 1.75 stands for loading a preset in the window: the gain
+    // changes with nothing to say which, only that the state is new (added by
+    // Wren). Otherwise showing the window edits the gain.
+    if f.gain == 1.75 {
+        f.gain = 1.5;
+        let host = unsafe { &*f.host };
+        let hs = unsafe { (host.get_extension.unwrap())(f.host, CLAP_EXT_STATE.as_ptr()) } as *const clap_host_state;
+        unsafe { (hs.as_ref().expect("host state extension").mark_dirty.unwrap())(f.host) };
+    } else {
+        f.gui_edit_pending = true;
+    }
     // Exercise the host GUI extension.
     let host = unsafe { &*f.host };
     let hg = unsafe { (host.get_extension.unwrap())(f.host, CLAP_EXT_GUI.as_ptr()) } as *const clap_host_gui;

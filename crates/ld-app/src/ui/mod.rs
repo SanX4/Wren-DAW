@@ -11,6 +11,7 @@ mod devices;
 mod dialogs;
 mod files;
 mod fx;
+mod plugin_restarts;
 #[cfg(test)]
 mod gesture_tests;
 mod mixer;
@@ -45,6 +46,7 @@ use ld_core::home::ProjectFolder;
 use ld_core::time::Grid;
 use ld_core::{ClipId, FxId, FxSlot, TrackId, persist};
 use ld_engine::{LiveOptions, StretchKey};
+use ld_core::persist::PendingTake;
 use ld_engine::record::TakeRequest;
 use ld_vst::{PluginHost, PluginStatus};
 use std::collections::{HashMap, HashSet};
@@ -108,6 +110,8 @@ pub struct App {
     window_wanted: Option<FxId>,
     /// Plugins already reported as failing to load.
     plugin_failures_told: HashSet<FxId>,
+    /// Plugins that have been started again by themselves after a crash.
+    plugin_restarts: plugin_restarts::PluginRestarts,
     settings: Settings,
     /// The shortcuts, as the settings have changed them.
     keys: Keymap,
@@ -183,6 +187,10 @@ pub struct App {
     recording_loop: Option<(f64, f64)>,
     /// Whether audio is being recorded, besides any notes.
     recording_audio: bool,
+    /// The takes of the recording being made, and finished ones still being
+    /// read back. The recovery copy names them until they are in the project.
+    recording_takes: Vec<PendingTake>,
+    loading_takes: Vec<PendingTake>,
     /// Notes recorded from the MIDI keyboard so far.
     midi_taken: Vec<ld_engine::RecordedMidi>,
     levels: HashMap<Option<TrackId>, Level>,
@@ -280,6 +288,7 @@ impl App {
             window_wanted: None,
             calibrating: false,
             plugin_failures_told: HashSet::new(),
+            plugin_restarts: Default::default(),
             settings,
             keys,
             loader: Loader::new(move || context.request_repaint()),
@@ -329,6 +338,8 @@ impl App {
             punching: None,
             recording_loop: None,
             recording_audio: false,
+            recording_takes: Vec::new(),
+            loading_takes: Vec::new(),
             midi_taken: Vec::new(),
             levels: HashMap::new(),
             status: None,
@@ -352,6 +363,7 @@ impl App {
 
     fn replace_session(&mut self, session: Session) {
         self.stop();
+        self.loading_takes.clear();
         // The outgoing project is saved, or the user chose to drop its changes.
         if let Some(autosave) = &mut self.autosave {
             autosave.discard();
@@ -360,6 +372,7 @@ impl App {
         self.plugins.forget_all();
         self.window_wanted = None;
         self.plugin_failures_told.clear();
+        self.plugin_restarts = Default::default();
         self.session = session;
         self.audio.forget_others(&self.session.project);
         self.generation += 1;
@@ -497,6 +510,7 @@ impl App {
             let media = match loaded.result {
                 Ok(media) => media,
                 Err(e) => {
+                    self.take_read(&request.purpose);
                     self.report_error(format!("{}: {e}", request.path.display()));
                     self.failed.insert(request.path, e);
                     continue;
@@ -523,6 +537,7 @@ impl App {
             let path = request.path;
             let file_channels = media.file_channels;
             self.audio.insert(path.clone(), media);
+            self.take_read(&request.purpose);
             match request.purpose {
                 Purpose::Project => {}
                 Purpose::Import { batch, track, position } => {
@@ -562,6 +577,27 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Reads a finished recording back, to be put on its track.
+    fn load_take(&mut self, take: PendingTake) {
+        let PendingTake { track, start, looped, punch, .. } = take;
+        self.loader.request(Request {
+            path: take.path.clone(),
+            sample_rate: self.audio.rate(),
+            mix_down: false,
+            generation: self.generation,
+            purpose: Purpose::Take { track, start, looped, punch },
+            copy_to: self.copy_folder(),
+        });
+        self.loading_takes.push(take);
+    }
+
+    /// A take that was being read is placed, or cannot be.
+    fn take_read(&mut self, purpose: &Purpose) {
+        if let Purpose::Take { track, start, .. } = *purpose {
+            self.loading_takes.retain(|t| t.track != track || t.start != start);
         }
     }
 
@@ -779,6 +815,7 @@ impl App {
                 .collect();
         }
         let with_audio = !takes.is_empty();
+        let wanted: Vec<(TrackId, PathBuf)> = takes.iter().map(|t| (t.track, t.path.clone())).collect();
         let was_playing = self.playing;
         let cursor = self.session.cursor;
         let lead = PUNCH_LEAD_BARS * self.session.project.bar_seconds();
@@ -822,6 +859,9 @@ impl App {
                 self.playing = true;
                 self.recording_from = Some(from);
                 self.recording_audio = with_audio;
+                let looped = self.recording_loop.filter(|&(_, end)| from < end);
+                let pending = |(track, path)| PendingTake { track, path, start: from, looped, punch };
+                self.recording_takes = wanted.into_iter().map(pending).collect();
                 self.midi_taken.clear();
                 self.view.resume_following();
                 if let Some(track) = recorded_on {
@@ -859,6 +899,7 @@ impl App {
         self.playing = false;
         let looped = self.recording_loop.take();
         let punch = self.punching.take().map(|p| (p.from, p.to));
+        self.recording_takes.clear();
         let stopped_at = self.audio.controller.as_ref().map(|c| c.position());
         if std::mem::take(&mut self.recording_audio) {
             self.stop_audio_recording(looped, punch);
@@ -873,25 +914,15 @@ impl App {
     fn stop_audio_recording(&mut self, looped: Option<(f64, f64)>, punch: Option<(f64, f64)>) {
         let (Some(io), Some(controller)) = (&mut self.audio.io, &mut self.audio.controller) else { return };
         let short_of_mark = punch.is_some_and(|(from, _)| controller.position() <= from);
-        let offset_ms = match io.input_info() {
-            Some(_) => self.settings.record_offset(&io.setup_name("")),
-            None => self.settings.record_offset_ms,
-        };
-        let offset = f64::from(offset_ms) / 1000.0;
+        let offset = record_offset(&self.settings, io);
         match io.stop_recording(controller, offset) {
             Ok(_) if short_of_mark => self.info("Stopped before the mark, so nothing was replaced."),
             Ok(result) => {
                 // Playing only jumps back at the end of a loop it starts before.
                 let looped = looped.filter(|&(_, end)| result.played_from < end);
                 for take in &result.takes {
-                    self.loader.request(Request {
-                        path: take.path.clone(),
-                        sample_rate: self.audio.rate(),
-                        mix_down: false,
-                        generation: self.generation,
-                        purpose: Purpose::Take { track: take.track, start: result.start, looped, punch },
-                        copy_to: self.copy_folder(),
-                    });
+                    let (track, path, start) = (take.track, take.path.clone(), result.start);
+                    self.load_take(PendingTake { track, path, start, looped, punch });
                 }
                 if result.dropped_frames > 0 {
                     let lost = result.dropped_frames as f64 / f64::from(result.sample_rate);
@@ -911,29 +942,70 @@ impl App {
     fn finish_midi_take(&mut self, from: f64, stopped_at: f64, looped: Option<(f64, f64)>) {
         self.audio.take_recorded_midi(&mut self.midi_taken);
         let taken = std::mem::take(&mut self.midi_taken);
-        let tracks: Vec<TrackId> =
-            self.session.project.tracks.iter().filter(|t| t.armed && t.has_instrument()).map(|t| t.id).collect();
-        if tracks.is_empty() || self.audio.midi_input().is_none() {
+        if self.audio.midi_input().is_none() {
             return;
         }
-        let rate = f64::from(self.audio.rate());
-        let events: Vec<(f64, u8, u8)> = taken
-            .iter()
-            .map(|r| (r.position as f64 / rate, r.message[1], if r.message[0] == 0x90 { r.message[2] } else { 0 }))
-            .collect();
-        let wrapped = stopped_at < from || events.windows(2).any(|w| w[1].0 < w[0].0);
-        let (start, end) = match looped {
-            Some((loop_start, loop_end)) if from < loop_end && wrapped => (from.min(loop_start), loop_end),
-            _ => (from, stopped_at.max(from)),
-        };
-        let notes = ld_core::midi::pair_notes(&events, end);
-        let count = self.session.add_recorded_notes(&tracks, start, end - start, &notes);
+        let Some(notes) = self.recorded_notes(&taken, from, stopped_at, looped) else { return };
+        let count = self.session.add_recorded_notes(&notes.tracks, notes.start, notes.length, &notes.notes, &notes.controls);
         if !self.status.as_ref().is_some_and(|s| s.2) {
             match count {
                 0 => self.info("No notes were played."),
                 n => self.info(format!("Recorded {n} note{}", if n == 1 { "" } else { "s" })),
             }
         }
+    }
+
+    /// What was played on the keyboard, as it goes on the armed tracks with an
+    /// instrument, if there are any. Times are on the timeline.
+    fn recorded_notes(
+        &self,
+        taken: &[ld_engine::RecordedMidi],
+        from: f64,
+        stopped_at: f64,
+        looped: Option<(f64, f64)>,
+    ) -> Option<autosave::RecordingNotes> {
+        let tracks: Vec<TrackId> =
+            self.session.project.tracks.iter().filter(|t| t.armed && t.has_instrument()).map(|t| t.id).collect();
+        if tracks.is_empty() {
+            return None;
+        }
+        let rate = f64::from(self.audio.rate());
+        let events: Vec<(f64, u8, u8)> = taken
+            .iter()
+            .filter(|r| matches!(r.message[0], 0x80 | 0x90))
+            .map(|r| (r.position as f64 / rate, r.message[1], if r.message[0] == 0x90 { r.message[2] } else { 0 }))
+            .collect();
+        let mut controls: Vec<ld_core::Control> =
+            taken.iter().filter_map(|r| ld_core::Control::from_message(r.message, r.position as f64 / rate)).collect();
+        let wrapped = stopped_at < from || taken.windows(2).any(|w| w[1].position < w[0].position);
+        let (start, end) = match looped {
+            Some((loop_start, loop_end)) if from < loop_end && wrapped => (from.min(loop_start), loop_end),
+            _ => (from, stopped_at.max(from)),
+        };
+        let notes = ld_core::midi::pair_notes(&events, end);
+        ld_core::midi::sort_controls(&mut controls);
+        Some(autosave::RecordingNotes { tracks, start, length: end - start, notes, controls })
+    }
+
+    /// The notes of the recording that is running, for the recovery copy.
+    fn notes_being_recorded(&self) -> Option<autosave::RecordingNotes> {
+        let from = self.recording_from?;
+        if self.midi_taken.is_empty() {
+            return None;
+        }
+        let rate = f64::from(self.audio.rate());
+        let now = self.audio.controller.as_ref().map_or(from, |c| c.position());
+        let latest = self.midi_taken.iter().map(|r| r.position as f64 / rate).fold(now, f64::max);
+        let mut notes = self.recorded_notes(&self.midi_taken, from, latest, self.recording_loop)?;
+        notes.notes = crate::session::notes_of_item(&notes.notes, notes.start, notes.length);
+        notes.controls = crate::session::controls_of_item(&notes.controls, notes.start, notes.length);
+        (!notes.notes.is_empty()).then_some(notes)
+    }
+
+    /// Where the running recording belongs, as far as can be told so far.
+    fn recording_start(&self) -> Option<f64> {
+        let io = self.audio.io.as_ref().filter(|_| self.recording_audio)?;
+        io.recording_start(record_offset(&self.settings, io))
     }
 
     // ---- plugins --------------------------------------------------------
@@ -971,7 +1043,15 @@ impl App {
         for (id, reason) in self.plugins.take_stopped() {
             let name = self.session.project.fx_slot(id).map(|s| s.name.clone().unwrap_or_else(|| s.kind.clone()));
             let name = name.unwrap_or_else(|| "A plugin".to_string());
-            self.report_error(format!("{name}: {reason} Its sound is off. Press Restart in its effect window."));
+            if self.plugin_restarts.allow(id, Instant::now()) {
+                self.plugin_failures_told.remove(&id);
+                self.plugins.restart(id);
+                self.report_error(format!("{name}: {reason} Wren is starting it again."));
+            } else {
+                self.report_error(format!(
+                    "{name}: {reason} It did so before, so its sound stays off. Press Restart in its effect window."
+                ));
+            }
         }
         // While scanning, a plugin may simply not have been found yet.
         if self.plugins.scan_progress().is_some() {
@@ -1400,6 +1480,10 @@ impl App {
         self.receive_loaded();
         self.load_missing_media();
         self.stretch_clips();
+        // A plugin's window in its own process goes back over Wren's.
+        if brought_forward(&ctx) {
+            self.plugins.raise_windows();
+        }
         self.handle_dropped_files(&ctx);
         self.handle_close_request(&ctx);
         self.handle_shortcuts(&ctx);
@@ -1509,6 +1593,23 @@ impl App {
     }
 }
 
+/// How far recordings are moved on top of what the driver reports, in seconds.
+fn record_offset(settings: &Settings, io: &ld_engine::device::AudioIo) -> f64 {
+    let offset_ms = match io.input_info() {
+        Some(_) => settings.record_offset(&io.setup_name("")),
+        None => settings.record_offset_ms,
+    };
+    f64::from(offset_ms) / 1000.0
+}
+
+/// Whether the user has just come to Wren's window, or clicked in it.
+fn brought_forward(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        let came = i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)));
+        came || (i.focused && i.pointer.any_pressed())
+    })
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
@@ -1526,10 +1627,12 @@ impl eframe::App for App {
         self.stop();
         // A window that closed without asking about unsaved work leaves the
         // recovery copy behind.
-        if self.allow_close || !self.session.is_dirty() {
+        if self.allow_close || (!self.session.is_dirty() && self.loading_takes.is_empty()) {
             if let Some(autosave) = &mut self.autosave {
                 autosave.discard();
             }
+        } else {
+            self.autosave_now();
         }
         // The engine lets go of the plugins first, so that they are destroyed
         // here on the main thread and their libraries closed down properly.

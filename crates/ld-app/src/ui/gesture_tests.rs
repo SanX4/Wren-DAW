@@ -11,6 +11,7 @@ use eframe::egui::{
     self, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, TouchPhase,
     Vec2, ViewportCommand, ViewportEvent, ViewportId,
 };
+use ld_core::persist::PendingTake;
 use ld_core::{AutoTarget, ClipId, Project, TrackId};
 use ld_engine::{LoadedMedia, Processor, engine};
 use ld_media::AudioData;
@@ -1038,6 +1039,7 @@ fn unsaved_work_comes_back_after_a_crash_and_only_then() {
     let wait = |h: &mut Harness| {
         h.app.autosave.as_mut().unwrap().make_due();
         h.frame(Vec::new());
+        h.app.autosave.as_mut().unwrap().flush();
     };
 
     let (mut h, _, _, clip) = Harness::new();
@@ -1046,7 +1048,6 @@ fn unsaved_work_comes_back_after_a_crash_and_only_then() {
     assert_eq!(copies(), 0, "nothing is unsaved yet");
 
     h.drag(h.at(3.0, 0, BODY), h.at(5.07, 0, BODY));
-    assert_eq!(copies(), 0, "not before the interval has passed");
     wait(&mut h);
     assert_eq!(copies(), 1);
 
@@ -1078,13 +1079,110 @@ fn unsaved_work_comes_back_after_a_crash_and_only_then() {
     assert_eq!(copies(), 0);
 }
 
+/// The copy a run left in `folder`, once that run is over.
+fn left_behind(folder: &std::path::Path) -> ld_core::persist::Recovery {
+    crate::recovery::find_orphans(folder, None).remove(0).copy
+}
+
+fn with_autosave_in(folder: &std::path::Path) -> (Harness, TrackId, TrackId, ClipId) {
+    let mut made = Harness::new();
+    made.0.app.autosave = Some(autosave::Autosave::new(folder.to_path_buf(), None));
+    made
+}
+
+#[test]
+fn a_change_is_in_the_recovery_copy_a_moment_later() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, _, clip) = with_autosave_in(&folder.0);
+    h.drag(h.at(3.0, 0, BODY), h.at(5.07, 0, BODY));
+    // A second or so, far short of the half minute that plugins are asked at.
+    h.app.autosave.as_mut().unwrap().make_soon_due();
+    h.frame(Vec::new());
+    // Wren disappears without leaving the usual way.
+    drop(h);
+    close(left_behind(&folder.0).project.clip(clip).unwrap().start, 4.0, 1.0e-9);
+}
+
+#[test]
+fn notes_being_recorded_are_in_the_recovery_copy() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, second, _) = with_autosave_in(&folder.0);
+    h.app.session.set_instrument(second, "synth", None);
+    h.app.session.project.track_mut(second).unwrap().armed = true;
+    h.app.recording_from = Some(0.0);
+    let played = |seconds: f64, message| ld_engine::RecordedMidi { position: (seconds * f64::from(RATE)) as i64, message };
+    h.app.midi_taken = vec![played(0.5, [0xB0, 64, 127]), played(1.0, [0x90, 40, 100]), played(1.5, [0x80, 40, 0])];
+    h.app.autosave.as_mut().unwrap().make_soon_due();
+    h.frame(Vec::new());
+    assert!(h.app.session.project.track(second).unwrap().clips.is_empty(), "the project is left alone");
+    drop(h);
+    let copy = left_behind(&folder.0);
+    let clips = &copy.project.track(second).unwrap().clips;
+    assert_eq!(clips.len(), 1);
+    let note = &clips[0].notes[0];
+    assert_eq!((note.pitch, note.velocity), (40, 100));
+    close(clips[0].start + note.start, 1.0, 1.0e-6);
+    close(note.length, 0.5, 1.0e-6);
+    let pedal = clips[0].controls[0];
+    assert_eq!((pedal.number, pedal.value), (64, 127));
+    close(clips[0].start + pedal.time, 0.5, 1.0e-6);
+}
+
+#[test]
+fn a_take_being_recorded_is_named_in_the_recovery_copy() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, first, _, _) = with_autosave_in(&folder.0);
+    let take = PendingTake { track: first, path: folder.0.join("A-1.wav"), start: 2.0, looped: None, punch: None };
+    h.app.recording_takes = vec![take.clone()];
+    h.app.recording_from = Some(2.0);
+    h.app.recording_audio = true;
+    h.app.autosave.as_mut().unwrap().make_soon_due();
+    h.frame(Vec::new());
+    drop(h);
+    assert_eq!(left_behind(&folder.0).takes, [take], "even with nothing else unsaved");
+}
+
+#[test]
+fn a_take_that_was_being_recorded_comes_back() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let file = folder.0.join("Guitar-1.wav");
+    let audio = AudioData::new(vec![vec![0.5; RATE as usize]], RATE);
+    ld_media::write_wav(&file, &audio, ld_media::WavFormat::Pcm16).unwrap();
+    let mut work = Project::default();
+    let track = work.add_track("Guitar");
+    let take = PendingTake { track, path: file.clone(), start: 2.0, looped: None, punch: None };
+    let mut slot = crate::recovery::Slot::new(&folder.0, None);
+    slot.write(&work, None, &[take]).unwrap();
+    drop(slot);
+
+    let (mut h, ..) = with_autosave_in(&folder.0);
+    h.app.offer_recovery(false);
+    h.settle();
+    h.key(Key::Enter);
+    let began = Instant::now();
+    while h.app.session.project.tracks[0].clips.is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(10), "the take did not load");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+    let clips = h.clips_on(0);
+    close(clips[0].start, 2.0, 1.0e-9);
+    close(clips[0].length, 1.0, 1.0e-6);
+    h.app.autosave.as_mut().unwrap().make_soon_due();
+    h.frame(Vec::new());
+    drop(h);
+    let copy = left_behind(&folder.0);
+    assert_eq!(copy.takes, [], "it is part of the project now");
+    assert_eq!(copy.project.media[0].path, file);
+}
+
 #[test]
 fn escape_keeps_a_recovery_copy_for_later() {
     let folder = crate::recovery::tests::TempDir::new();
     let mut slot = crate::recovery::Slot::new(&folder.0, None);
     let mut work = Project::default();
     work.add_track("Left behind");
-    slot.write(&work, None).unwrap();
+    slot.write(&work, None, &[]).unwrap();
     drop(slot);
 
     let (mut h, ..) = Harness::new();
@@ -1427,6 +1525,24 @@ fn piano(h: &Harness) -> &super::piano::PianoRoll {
 
 fn notes_of(h: &Harness, clip: ClipId) -> Vec<(u8, u8, f64, f64)> {
     h.clip(clip).notes.iter().map(|n| (n.pitch, n.velocity, n.start, n.length)).collect()
+}
+
+#[test]
+fn an_items_pedal_and_bend_can_be_removed_in_the_piano_roll() {
+    let (mut h, _, second, _) = Harness::new();
+    h.app.session.selected_track = Some(second);
+    h.app.insert_midi_item();
+    let clip = h.app.session.project.tracks[1].clips[0].id;
+    let pedal = ld_core::Control { time: 0.0, number: 64, value: 127 };
+    h.app.session.project.set_controls(clip, vec![pedal]);
+    h.app.session.checkpoint();
+    h.settle();
+
+    super::piano::remove_controls(&mut h.app);
+    h.settle();
+    assert!(h.clip(clip).controls.is_empty());
+    h.app.undo();
+    assert_eq!(h.clip(clip).controls, [pedal]);
 }
 
 #[test]
@@ -2302,4 +2418,35 @@ fn the_newest_version_is_not_noted() {
     assert!(h.widgets("Open the download page").is_empty());
     h.key(Key::Escape);
     assert!(h.app.dialog.is_none());
+}
+
+#[test]
+fn an_export_says_which_plugin_it_loads_before_the_window_stands_still() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, first, second, _) = Harness::new();
+    h.ctx.enable_accesskit();
+    // No plugin helper in tests, so these two have to load on this thread.
+    h.app.session.add_plugin(Some(first), "vst3:nothing", "Amp");
+    h.app.session.add_plugin(Some(second), "vst3:nothing", "Cab");
+    h.app.open_render_dialog();
+    let Some(dialogs::Dialog::Render(form)) = h.app.dialog.take() else { panic!("no export window") };
+    let file = folder.0.join("mix.wav");
+    let job = h.app.render_to(file.clone(), &form);
+    h.app.dialog = Some(dialogs::Dialog::Rendering(job));
+    // A new window shows itself from its second frame on.
+    h.frame(Vec::new());
+    h.frame(Vec::new());
+    assert_eq!(h.widgets("Loading Amp (1 of 2)...").len(), 1);
+    h.frame(Vec::new());
+    assert_eq!(h.widgets("Loading Cab (2 of 2)...").len(), 1);
+    let began = Instant::now();
+    while h.app.dialog.is_some() {
+        assert!(began.elapsed() < Duration::from_secs(10), "the export did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(Vec::new());
+    }
+    // Neither exists, so nothing is written and both are named.
+    let told = &h.app.status.as_ref().unwrap().0;
+    assert!(told.contains("Amp:") && told.contains("Cab:"), "{told}");
+    assert!(!file.is_file());
 }

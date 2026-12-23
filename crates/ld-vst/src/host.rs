@@ -23,7 +23,7 @@ const CHANGE_QUEUE: usize = 4096;
 /// Whether a mouse button that can turn a knob is down, anywhere. The plugin's
 /// window gets the mouse itself, so the editor cannot be asked.
 #[cfg(windows)]
-fn mouse_held() -> bool {
+pub(crate) fn mouse_held() -> bool {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetAsyncKeyState(key: i32) -> i16;
@@ -34,7 +34,7 @@ fn mouse_held() -> bool {
 }
 
 #[cfg(not(windows))]
-fn mouse_held() -> bool {
+pub(crate) fn mouse_held() -> bool {
     false
 }
 
@@ -54,6 +54,9 @@ impl Watch {
     fn end(&self) {}
     fn process_id(&self) -> u32 {
         0
+    }
+    fn take_snapshot(&self) -> Option<Vec<u8>> {
+        None
     }
 }
 
@@ -108,6 +111,24 @@ pub(crate) fn instantiate(
     }
 }
 
+/// What a running plugin has been given that the project does not have yet, so
+/// that one made again after a crash can be given it too.
+#[derive(Default)]
+struct Unsaved {
+    /// Settings its helper read soon after a change that did not say what had
+    /// changed, such as a preset.
+    state: Option<Blob>,
+    /// Settings changed since, by their place in the plugin's list: the last
+    /// value of each, and which change of all it was.
+    edits: Vec<(u32, f32, u64)>,
+}
+
+impl Unsaved {
+    fn is_empty(&self) -> bool {
+        self.state.is_none() && self.edits.is_empty()
+    }
+}
+
 /// What the host keeps of an instance whose sound is processed by the engine.
 struct Live {
     instance: u64,
@@ -144,6 +165,16 @@ struct Live {
     watch: Option<Watch>,
     /// Whether its stopping has been reported.
     told: bool,
+    unsaved: Unsaved,
+    /// Settings changes handed to it so far.
+    edits_made: u64,
+    /// How many had been made when it last announced a change without saying
+    /// what: those before are part of the settings its helper then reads.
+    announced: u64,
+    /// Times its settings have been changed, by the user or by undo.
+    times_changed: u64,
+    /// Set until what it was given back after a crash is in the project.
+    recovering: bool,
 }
 
 impl Live {
@@ -156,10 +187,24 @@ impl Live {
     /// sound. `false` if the plugin has no such setting or no room for more.
     fn forward(&mut self, setting: &str, value: f32) -> bool {
         let Some(index) = self.info.params.iter().position(|p| p.id == setting) else { return false };
+        let index = index as u32;
         self.edited_at = Some(Instant::now());
         self.by_user = true;
         self.settling = None;
-        self.changes.push(Change { index: index as u32, value }).is_ok()
+        self.edits_made += 1;
+        match self.unsaved.edits.iter_mut().find(|e| e.0 == index) {
+            Some(edit) => (edit.1, edit.2) = (value, self.edits_made),
+            None => self.unsaved.edits.push((index, value, self.edits_made)),
+        }
+        self.changes.push(Change { index, value }).is_ok()
+    }
+
+    /// Takes in the settings its helper has read after an announced change.
+    fn take_snapshot(&mut self) {
+        if let Some(state) = self.watch.as_ref().and_then(Watch::take_snapshot) {
+            self.unsaved.state = Some(Blob::new(state));
+            self.unsaved.edits.retain(|e| e.2 > self.announced);
+        }
     }
 
     /// Runs the window's housekeeping and passes on what was changed in it.
@@ -171,6 +216,8 @@ impl Live {
         if editor.state_changed() && self.settling.is_none() {
             self.by_user = true;
             self.edited_at = Some(Instant::now());
+            // Before the edits of this turn, which may be the same change.
+            self.announced = self.edits_made;
         }
         for (setting, value) in edits {
             self.forward(&setting, value);
@@ -185,7 +232,15 @@ impl Live {
         if self.edited_at.is_some_and(|t| t.elapsed() >= SETTLE) {
             self.edited_at = None;
         }
+        // Before reading, so that what the helper read earlier cannot come
+        // to count as newer.
+        self.take_snapshot();
         let settings = Blob::new(self.reader.as_mut()?.save_state()?);
+        if self.edited_at.is_none() {
+            // Everything it was given is in these.
+            self.unsaved = Unsaved::default();
+            self.recovering = false;
+        }
         // What a plugin does while taking settings in is not a change: the
         // project keeps what it has.
         if let Some(given) = self.settling {
@@ -203,6 +258,7 @@ impl Live {
         }
         slot.state = Some(settings.clone());
         let before = self.seen.replace(settings);
+        self.times_changed += u64::from(by_user);
         // Settings that could not be restored are still in the project; it is
         // they, not what the plugin started with, that undo should bring back.
         by_user.then(|| UserChange { slot: slot.id, before: before.filter(|_| self.warning.is_none()) })
@@ -213,6 +269,29 @@ impl Live {
             editor.close();
         }
         self.window_open = false;
+    }
+
+    /// Gives a new instance what the one before it had beyond the project,
+    /// whose settings are `saved`. The next reading stores them, as a change
+    /// of the user's.
+    fn give_back(&mut self, unsaved: Unsaved, saved: Option<Blob>) {
+        if let (Some(state), Some(reader)) = (&unsaved.state, &mut self.reader) {
+            if reader.restore_state(state.bytes()) {
+                self.unsaved.state = Some(state.clone());
+            }
+        }
+        self.seen = saved;
+        self.by_user = true;
+        self.edited_at = Some(Instant::now());
+        self.settling = None;
+        self.recovering = true;
+        for (index, value, _) in unsaved.edits {
+            let Some(setting) = self.info.params.get(index as usize) else { continue };
+            self.forward(setting.id, value);
+            if let Some(editor) = &mut self.editor {
+                editor.set_param(setting.id, value);
+            }
+        }
     }
 }
 
@@ -281,6 +360,9 @@ pub struct PluginHost {
     inside: HashSet<String>,
     /// Plugins that crashed or froze since the editor last asked, and why.
     stopped: Vec<(FxId, &'static str)>,
+    /// What an instance let go of had been given that the project does not
+    /// have, by slot and kind, for the next one.
+    recovery: HashMap<FxId, (String, Unsaved)>,
     /// Plugins started ahead, side by side, for the slot that will ask for
     /// them: the kind they were started as, and what came of it.
     ready: HashMap<FxId, (String, Result<Loaded, String>)>,
@@ -318,6 +400,7 @@ impl PluginHost {
             helper: None,
             inside: HashSet::new(),
             stopped: Vec::new(),
+            recovery: HashMap::new(),
             ready: HashMap::new(),
             background: false,
             loading: HashMap::new(),
@@ -367,9 +450,7 @@ impl PluginHost {
         self.inside = kinds;
         let ids: Vec<FxId> = self.live.iter().filter(|(_, l)| moved.contains(&l.kind)).map(|(id, _)| *id).collect();
         for id in ids {
-            if let Some(mut live) = self.live.remove(&id) {
-                live.close_window();
-            }
+            self.retire(id);
         }
         self.failed.retain(|_, (kind, _)| !moved.contains(kind));
         self.loading.retain(|_, (_, kind)| !moved.contains(kind));
@@ -377,14 +458,27 @@ impl PluginHost {
         self.revision += 1;
     }
 
-    /// Makes a plugin that stopped again, with the settings last read from it.
-    pub fn restart(&mut self, id: FxId) {
-        if let Some(mut live) = self.live.remove(&id) {
-            live.close_window();
-            if let Some(watch) = &live.watch {
-                watch.end();
-            }
+    /// Lets go of a running instance, keeping what the project does not have
+    /// yet for the next one.
+    fn retire(&mut self, id: FxId) {
+        let Some(mut live) = self.live.remove(&id) else { return };
+        live.take_snapshot();
+        let crashed = live.stopped().is_some();
+        live.close_window();
+        if let Some(watch) = &live.watch {
+            watch.end();
         }
+        // One that crashed again before being given them back was done with may
+        // have crashed because of them.
+        if !(crashed && live.recovering) && !live.unsaved.is_empty() {
+            self.recovery.insert(id, (live.kind, live.unsaved));
+        }
+    }
+
+    /// Makes a plugin that stopped again, with the settings it had: those in
+    /// the project and whatever was changed since they were read.
+    pub fn restart(&mut self, id: FxId) {
+        self.retire(id);
         self.failed.remove(&id);
         self.loading.remove(&id);
         self.ready.remove(&id);
@@ -593,16 +687,41 @@ impl PluginHost {
                 });
                 let _ = sender.send(started);
             });
-            return OfflineStart { results };
+            return OfflineStart { results, here: Vec::new() };
         }
         let _ = sender.send(Vec::new());
-        OfflineStart { results }
+        OfflineStart { results, here: Vec::new() }
+    }
+
+    /// Of `slots`, those that run inside Wren, which an export loads on the
+    /// main thread.
+    pub fn loads_here<'a>(&self, slots: &'a [FxSlot]) -> Vec<&'a FxSlot> {
+        let elsewhere = |kind: &str| cfg!(windows) && self.helper.is_some() && !self.inside.contains(kind);
+        slots.iter().filter(|slot| crate::is_plugin(&slot.kind) && !elsewhere(&slot.kind)).collect()
+    }
+
+    /// Loads one of them for the export that `started`. One at a time, so that
+    /// the window can show itself in between.
+    pub fn load_offline(&mut self, started: &mut OfflineStart, slot: &FxSlot, sample_rate: u32) {
+        let loaded = self.load(slot, sample_rate, true);
+        started.here.push((slot.id, loaded));
     }
 
     /// As [`PluginHost::offline`], with the instances [`PluginHost::start_offline`]
-    /// has made.
+    /// and [`PluginHost::load_offline`] have made.
     pub fn offline_with(&mut self, started: OfflineReady) -> Offline<'_> {
         Offline { host: self, problems: Vec::new(), started: started.0.into_iter().collect() }
+    }
+
+    /// What has happened to a running plugin that can have left it out of step
+    /// with other copies of itself.
+    pub fn copy_mark(&self, id: FxId) -> CopyMark {
+        let Some(live) = self.live.get(&id) else { return CopyMark::default() };
+        #[cfg(windows)]
+        let missed = live.watch.as_ref().map_or(0, Watch::missed);
+        #[cfg(not(windows))]
+        let missed = 0;
+        CopyMark { missed, changes: live.times_changed }
     }
 
     /// Destroys instances the engine has let go of.
@@ -633,7 +752,13 @@ impl PluginHost {
     /// plugin that is not running takes them in when it is loaded.
     pub fn restore(&mut self, project: &Project, id: FxId) -> Result<(), String> {
         let Some(slot) = project.fx_slot(id) else { return Ok(()) };
+        // What the user now asks for replaces what it had when it stopped.
+        self.recovery.remove(&id);
         let Some(live) = self.live.get_mut(&id).filter(|l| l.kind == slot.kind) else { return Ok(()) };
+        if live.stopped().is_some() {
+            live.unsaved = Unsaved::default();
+            return Ok(());
+        }
         let (Some(settings), Some(reader)) = (&slot.state, &mut live.reader) else { return Ok(()) };
         if live.seen.as_ref() == Some(settings) {
             return Ok(());
@@ -645,9 +770,11 @@ impl PluginHost {
         // As the plugin now gives them, which need not be byte for byte what it
         // was given. The project keeps the latter.
         live.seen = reader.save_state().map(Blob::new);
+        live.unsaved = Unsaved::default();
         live.edited_at = None;
         live.by_user = false;
         live.settling = Some(Instant::now());
+        live.times_changed += 1;
         Ok(())
     }
 
@@ -672,12 +799,18 @@ impl PluginHost {
         self.failed.retain(|id, (kind, _)| present(id, kind));
         self.ready.retain(|id, (kind, _)| present(id, kind));
         self.loading.retain(|id, (_, kind)| present(id, kind));
+        self.recovery.retain(|id, (kind, _)| present(id, kind));
 
         for slot in project.fx_slots_mut() {
             let Some(live) = self.live.get_mut(&slot.id) else { continue };
             if let Some(reason) = live.stopped() {
                 if !live.told {
                     live.told = true;
+                    // What it sent before it went still counts.
+                    if live.window_open {
+                        live.pump_window();
+                    }
+                    live.take_snapshot();
                     live.window_open = false;
                     self.stopped.push((slot.id, reason));
                     // A frozen helper is ended, so that it lets go of the
@@ -701,6 +834,7 @@ impl PluginHost {
                     self.user_changes.extend(live.capture(slot));
                 }
             }
+            live.take_snapshot();
             // A knob still held is not finished with: one turn, one undo step.
             let settled = |at: Option<Instant>| at.is_some_and(|t| t.elapsed() >= SETTLE);
             let turned = settled(live.edited_at) && !(live.window_open && mouse_held());
@@ -832,6 +966,17 @@ impl PluginHost {
         }
     }
 
+    /// Puts the open windows of plugins in helper processes back in front,
+    /// for when the program's own window has just been brought forward.
+    pub fn raise_windows(&self) {
+        #[cfg(windows)]
+        {
+            let open = self.live.values().filter(|l| l.window_open);
+            let processes: Vec<u32> = open.filter_map(|l| l.watch.as_ref()).map(Watch::process_id).collect();
+            crate::front::raise_windows_of(&processes);
+        }
+    }
+
     // ---- leaving --------------------------------------------------------
 
     /// Forgets every instance, for when another project replaces this one (the
@@ -846,6 +991,7 @@ impl PluginHost {
         // What is still loading belongs to the project that has gone.
         self.loading.clear();
         self.ready.clear();
+        self.recovery.clear();
         // The next project numbers its slots alike.
         self.user_changes.clear();
     }
@@ -1028,26 +1174,49 @@ impl EffectProvider for PluginHost {
                 sidechain_input,
                 watch,
                 told: false,
+                unsaved: Unsaved::default(),
+                edits_made: 0,
+                announced: 0,
+                times_changed: 0,
+                recovering: false,
             },
         );
+        if let Some((_, unsaved)) = self.recovery.remove(&slot.id).filter(|(kind, _)| *kind == slot.kind) {
+            if let Some(live) = self.live.get_mut(&slot.id) {
+                live.give_back(unsaved, slot.state.clone());
+            }
+        }
         Some(Supplied { instance, effect: Some(Box::new(effect)), latency: reported })
     }
+}
+
+/// See [`PluginHost::copy_mark`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CopyMark {
+    /// Blocks its helper never gave it.
+    pub missed: u64,
+    /// Times its settings were changed.
+    pub changes: u64,
 }
 
 /// An export's plugins being started; see [`PluginHost::start_offline`].
 /// Dropping it before they are ready ends their helpers once they are.
 pub struct OfflineStart {
     results: Receiver<Vec<(FxId, Result<Loaded, String>)>>,
+    /// Loaded on the main thread, to go with the rest.
+    here: Vec<(FxId, Result<Loaded, String>)>,
 }
 
 impl OfflineStart {
     /// The started plugins, once every one has loaded or failed.
-    pub fn ready(&self) -> Option<OfflineReady> {
-        match self.results.try_recv() {
-            Ok(started) => Some(OfflineReady(started)),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(OfflineReady(Vec::new())),
-        }
+    pub fn ready(&mut self) -> Option<OfflineReady> {
+        let mut started = match self.results.try_recv() {
+            Ok(started) => started,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        started.append(&mut self.here);
+        Some(OfflineReady(started))
     }
 }
 
@@ -1086,7 +1255,18 @@ impl EffectProvider for Offline<'_> {
             None => self.host.load(slot, sample_rate, true),
         };
         match loaded {
-            Ok(Loaded { plugin, warning: None, .. }) => {
+            Ok(Loaded { mut plugin, warning: None, .. }) => {
+                // One that has stopped is rendered with what it last had.
+                if let Some(live) = self.host.live.get(&slot.id).filter(|l| l.kind == slot.kind && l.stopped().is_some()) {
+                    if let Some(state) = &live.unsaved.state {
+                        plugin.load_state(state.bytes());
+                    }
+                    for &(index, value, _) in &live.unsaved.edits {
+                        if let Some(setting) = plugin.info().params.get(index as usize) {
+                            plugin.set_param(setting.id, value);
+                        }
+                    }
+                }
                 let effect = PluginEffect::new(plugin, sample_rate, self.host.graveyard.clone());
                 let latency = effect.latency().load(Relaxed);
                 Some(Supplied { instance: self.host.new_instance(), effect: Some(Box::new(effect)), latency })

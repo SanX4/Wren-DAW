@@ -2,7 +2,7 @@
 //! undo state. No UI code, so editing behaviour is testable.
 
 use crate::settings::IdeaSetup;
-use ld_core::{Blob, Clip, ClipId, ClipSource, FxId, History, InputRouting, Media, Note, Project, Region, Track, TrackId};
+use ld_core::{Blob, Clip, ClipId, ClipSource, Control, FxId, History, InputRouting, Media, Note, Project, Region, Track, TrackId};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -64,6 +64,34 @@ pub struct Session {
     /// The edit cursor, in seconds. Playback starts here.
     pub cursor: f64,
     clipboard: Vec<ClipboardItem>,
+}
+
+/// Of notes timed on the timeline, those of an item from `start` on, timed
+/// within it.
+pub fn notes_of_item(notes: &[Note], start: f64, length: f64) -> Vec<Note> {
+    notes
+        .iter()
+        .filter(|n| n.start >= start - 0.05 && n.start < start + length)
+        .map(|n| Note { start: (n.start - start).max(0.0), ..*n })
+        .collect()
+}
+
+/// Of controls timed on the timeline, those of an item from `start` on, timed
+/// within it. What was already held when the item begins is set at its start.
+pub fn controls_of_item(controls: &[Control], start: f64, length: f64) -> Vec<Control> {
+    let mut before: Vec<Control> = Vec::new();
+    let mut inside = Vec::new();
+    for control in controls {
+        if control.time <= start {
+            before.retain(|c| c.number != control.number);
+            before.push(Control { time: 0.0, ..*control });
+        } else if control.time < start + length {
+            inside.push(Control { time: control.time - start, ..*control });
+        }
+    }
+    before.retain(|c| Control::rest(c.number) != Some(c.value));
+    before.extend(inside);
+    before
 }
 
 /// The project without what does not make an undo step by itself. Arming and
@@ -598,7 +626,11 @@ impl Session {
                 .map(|n| Note { pitch: n.pitch, velocity: n.velocity, start: n.start, length: n.length })
                 .collect();
             let length = part.notes.iter().map(|n| n.start + n.length).fold(file.length, f64::max);
-            made.extend(self.project.add_midi_clip_with(track, at, length, title, notes));
+            let controls = part.controls.iter().map(|c| Control { time: c.time, number: c.number, value: c.value }).collect();
+            if let Some(clip) = self.project.add_midi_clip_with(track, at, length, title, notes) {
+                self.project.set_controls(clip, controls);
+                made.insert(clip);
+            }
             self.selected_track = Some(track);
         }
         self.selection = made;
@@ -607,20 +639,22 @@ impl Session {
     }
 
     /// Notes recorded from a MIDI keyboard, timed on the timeline, as a MIDI
-    /// item from `start` on each of `tracks`. Gives how many notes there were.
-    pub fn add_recorded_notes(&mut self, tracks: &[TrackId], start: f64, length: f64, notes: &[Note]) -> usize {
-        let notes: Vec<Note> = notes
-            .iter()
-            .filter(|n| n.start >= start - 0.05 && n.start < start + length)
-            .map(|n| Note { start: (n.start - start).max(0.0), ..*n })
-            .collect();
+    /// item from `start` on each of `tracks`, with the pedal, pitch bend and
+    /// controllers played with them. Gives how many notes there were; without
+    /// any, no item is made.
+    pub fn add_recorded_notes(&mut self, tracks: &[TrackId], start: f64, length: f64, notes: &[Note], controls: &[Control]) -> usize {
+        let notes = notes_of_item(notes, start, length);
+        let controls = controls_of_item(controls, start, length);
         if notes.is_empty() {
             return 0;
         }
         self.begin("Record notes");
         let mut made = BTreeSet::new();
         for &track in tracks {
-            made.extend(self.project.add_midi_clip_with(track, start, length, "Recorded".into(), notes.clone()));
+            if let Some(clip) = self.project.add_midi_clip_with(track, start, length, "Recorded".into(), notes.clone()) {
+                self.project.set_controls(clip, controls.clone());
+                made.insert(clip);
+            }
         }
         self.selection = made;
         self.checkpoint();
@@ -1056,16 +1090,35 @@ mod tests {
             Note { pitch: 64, velocity: 80, start: 13.0, length: 2.0 },
             Note { pitch: 30, velocity: 80, start: 9.0, length: 0.1 },
         ];
-        assert_eq!(s.add_recorded_notes(&[a, b], 10.0, 4.0, &played), 2, "the note before the item is left out");
+        // The pedal was down before the take began, and stays so after it.
+        let pedal = |time, value| Control { time, number: 64, value };
+        let feet = [pedal(9.99, 127), pedal(12.0, 0), pedal(12.5, 127), pedal(30.0, 0)];
+        assert_eq!(s.add_recorded_notes(&[a, b], 10.0, 4.0, &played, &feet), 2, "the note before the item is left out");
         for track in [a, b] {
             let clip = &s.project.track(track).unwrap().clips[0];
             assert!(clip.is_midi());
             assert_eq!((clip.start, clip.length), (10.0, 4.0));
             assert_eq!(clip.notes.iter().map(|n| n.start).collect::<Vec<_>>(), [0.5, 3.0]);
+            assert_eq!(clip.controls, [pedal(0.0, 127), pedal(2.0, 0), pedal(2.5, 127)]);
         }
         assert_eq!(s.undo_label(), Some("Record notes"));
-        assert_eq!(s.add_recorded_notes(&[a], 20.0, 1.0, &[]), 0);
+        assert_eq!(s.add_recorded_notes(&[a], 20.0, 1.0, &[], &feet), 0);
         assert_eq!(s.project.track(a).unwrap().clips.len(), 1, "no empty item is made");
+    }
+
+    #[test]
+    fn a_midi_files_pedal_comes_in_with_its_notes() {
+        let mut s = Session::new();
+        let part = ld_media::FilePart {
+            name: "Piano".into(),
+            channel: 0,
+            notes: vec![ld_media::FileNote { pitch: 60, velocity: 90, start: 0.5, length: 0.5 }],
+            controls: vec![ld_media::FileControl { time: 0.25, number: 64, value: 127 }],
+        };
+        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 120.0, length: 1.0 };
+        assert_eq!(s.import_midi("song", &file, 0.0), 1);
+        let clip = &s.project.tracks.last().unwrap().clips[0];
+        assert_eq!(clip.controls, [Control { time: 0.25, number: 64, value: 127 }]);
     }
 
     #[test]

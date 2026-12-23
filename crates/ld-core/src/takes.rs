@@ -139,6 +139,7 @@ impl Project {
             pitch: 0.0,
             part: None,
             notes: Vec::new(),
+            controls: Vec::new(),
             source,
         };
 

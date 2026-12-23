@@ -254,10 +254,11 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
         PluginStatus::Failed(reason) => {
             ui.label(RichText::new(format!("Could not be loaded. {reason}")).color(theme::c().warn));
             ui.label("Audio passes through it, and its settings stay in the project.");
+            restart = ui.add(Btn::soft("Try again")).clicked();
         }
         PluginStatus::Stopped(reason) => {
             ui.label(RichText::new(format!("{reason} Its sound is off.")).color(theme::c().warn));
-            ui.label("Restart loads it again with the settings it had when they were last saved.");
+            ui.label("Restart loads it again with the settings it had.");
             restart = ui.add(Btn::main("Restart")).clicked();
         }
     }

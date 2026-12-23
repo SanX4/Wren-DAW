@@ -463,6 +463,112 @@ fn a_crashed_helper_goes_quiet_and_restarts_with_its_settings() {
     assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
 }
 
+/// Takes a crashed plugin through what the editor does: hears of the crash,
+/// starts it again and gives the engine the project.
+#[cfg(windows)]
+fn crash_and_restart(host: &mut PluginHost, controller: &mut ld_engine::Controller, song: &mut Song) {
+    host.end_helper(song.plugin);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    host.poll(&mut song.project);
+    assert_eq!(host.take_stopped(), vec![(song.plugin, "It crashed.")]);
+    host.restart(song.plugin);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), host));
+}
+
+/// A block that comes back too late leaves the helper behind: what follows
+/// while it is busy never reaches the plugin.
+#[cfg(windows)]
+#[test]
+fn audio_a_busy_helper_did_not_hear_is_counted() {
+    let mut host = outside();
+    // The test plugin takes a fifth of a second over each block at this gain.
+    let song = song(Some(settings(0.625)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert_eq!(host.copy_mark(song.plugin).missed, 0);
+    controller.play();
+    for _ in 0..3 {
+        processor.process(&mut [0.0; 256], &mut [0.0; 256]);
+    }
+    assert!(host.copy_mark(song.plugin).missed >= 1);
+}
+
+/// Settings are read half a second after a change; the plugin crashes sooner.
+#[cfg(windows)]
+#[test]
+fn a_change_made_just_before_a_crash_comes_back_after_the_restart() {
+    let mut host = outside();
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    wait_for_settings();
+    host.poll(&mut song.project);
+
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+    assert!((steady_gain(&mut processor, &mut controller) - 1.5).abs() < 1.0e-6);
+    crash_and_restart(&mut host, &mut controller, &mut song);
+    assert!((steady_gain(&mut processor, &mut controller) - 1.5).abs() < 1.0e-6, "the change is back");
+
+    wait_for_settings();
+    host.poll(&mut song.project);
+    assert_eq!(stored_gain(&song.project.fx_slot(song.plugin).unwrap().state), 1.5);
+    assert_eq!(host.take_user_changes().len(), 1, "and it can be undone");
+}
+
+/// A preset changes settings without saying which, so they are read from the
+/// plugin soon after, before it can crash.
+#[cfg(windows)]
+#[test]
+fn a_preset_loaded_just_before_a_crash_comes_back_after_the_restart() {
+    let mut host = outside();
+    // With this gain the test plugin's window loads a "preset" when shown.
+    let mut song = song(Some(settings(1.75)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!((steady_gain(&mut processor, &mut controller) - 1.75).abs() < 1.0e-6);
+    wait_for_settings();
+    host.poll(&mut song.project);
+
+    host.open_window(song.plugin).unwrap();
+    // Long enough to be heard of and read, too short to reach the project.
+    for _ in 0..10 {
+        host.poll(&mut song.project);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert_eq!(stored_gain(&song.project.fx_slot(song.plugin).unwrap().state), 1.75);
+    crash_and_restart(&mut host, &mut controller, &mut song);
+    assert!((steady_gain(&mut processor, &mut controller) - 1.5).abs() < 1.0e-6, "the preset is back");
+
+    wait_for_settings();
+    host.poll(&mut song.project);
+    assert_eq!(stored_gain(&song.project.fx_slot(song.plugin).unwrap().state), 1.5);
+}
+
+/// What undo chose while the plugin was stopped is not overwritten by what it
+/// had when it crashed.
+#[cfg(windows)]
+#[test]
+fn undo_while_a_plugin_is_stopped_wins_over_its_last_change() {
+    let mut host = outside();
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!((steady_gain(&mut processor, &mut controller) - 0.5).abs() < 1.0e-6);
+    wait_for_settings();
+    host.poll(&mut song.project);
+    assert!(host.change_setting(song.plugin, GAIN, 1.5));
+    host.end_helper(song.plugin);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    host.poll(&mut song.project);
+
+    song.project.fx_slot_mut(song.plugin).unwrap().state = Some(settings(1.25));
+    host.restore(&song.project, song.plugin).expect("nothing to refuse it");
+    host.restart(song.plugin);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    assert!((steady_gain(&mut processor, &mut controller) - 1.25).abs() < 1.0e-6);
+}
+
 #[cfg(windows)]
 #[test]
 fn a_plugin_can_be_set_to_run_inside_and_back() {
@@ -540,6 +646,25 @@ fn edits_in_a_plugin_window_in_a_helper_reach_the_project() {
     host.close_window(song.plugin, &mut song.project);
     let slot = song.project.fx_slot(song.plugin).unwrap();
     assert!(matches!(host.status(slot), PluginStatus::Running { window_open: false, .. }), "{:?}", host.status(slot));
+}
+
+/// "Fixture Synth" takes controller 7 as the level of what it plays.
+#[cfg(windows)]
+#[test]
+fn an_instrument_in_a_helper_hears_its_controllers() {
+    let mut host = outside();
+    let mut project = Project::default();
+    let library = MediaLibrary::new(SR);
+    let track = project.add_track("Keys");
+    project.set_instrument(track, &kind_of("Fixture Synth"), None).unwrap();
+    let note = ld_core::Note { pitch: 60, velocity: 100, start: 0.025, length: 0.05 };
+    let clip = project.add_midi_clip_with(track, 0.0, 0.1, "m".into(), vec![note]).unwrap();
+    project.set_controls(clip, vec![ld_core::Control { time: 0.05, number: 7, value: 32 }]);
+    let prepared = prepare(&project, &library, options(), &mut host.offline()).unwrap();
+    let left = prepared.run(|_| true).unwrap().audio.left().to_vec();
+    host.collect();
+    assert!((left[2_000] - 100.0 / 127.0).abs() < 0.01, "{}", left[2_000]);
+    assert!((left[2_500] - 32.0 / 127.0).abs() < 0.01, "{}", left[2_500]);
 }
 
 /// "Fixture Synth" plays the velocity of the held note as a constant.

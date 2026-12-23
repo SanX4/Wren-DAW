@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
@@ -35,6 +36,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// How often the plugin's window is looked after, in milliseconds.
 const WINDOW_TICK_MS: u32 = 15;
 const REQUEST: u32 = WM_APP + 1;
+/// Settings are read this long after a change announced without saying what,
+/// and no more often than the second figure, for Wren to give back after a
+/// crash.
+const SNAPSHOT_AFTER: Duration = Duration::from_millis(100);
+const SNAPSHOT_EVERY: Duration = Duration::from_millis(500);
 
 /// Runs as a plugin's helper if the arguments ask for that, and gives the exit
 /// code. `None` when they do not.
@@ -90,6 +96,9 @@ struct Main {
     editor: Option<Box<dyn PluginEditor>>,
     reader: Option<Box<dyn PluginStateReader>>,
     window_open: bool,
+    /// When to read the settings for Wren, and when they were last read so.
+    snapshot_due: Option<Instant>,
+    snapshot_read: Option<Instant>,
 }
 
 thread_local! {
@@ -172,7 +181,8 @@ fn run(mut replies: File) -> Result<(), String> {
             }
         }
     });
-    MAIN.with(|m| *m.borrow_mut() = Some(Main { replies, requests, editor, reader, window_open: false }));
+    let main = Main { replies, requests, editor, reader, window_open: false, snapshot_due: None, snapshot_read: None };
+    MAIN.with(|m| *m.borrow_mut() = Some(main));
 
     // SAFETY: a plain message loop on the thread that owns the windows.
     unsafe {
@@ -245,6 +255,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         }
         WM_TIMER => {
             look_after_window();
+            read_settings_if_due();
             0
         }
         // SAFETY: the default handling for everything else.
@@ -357,10 +368,28 @@ fn look_after_window() {
         }
         if changed {
             let _ = wire::send(&mut main.replies, &Writer::new(wire::STATE_CHANGED));
+            let soonest = main.snapshot_read.map(|read| read + SNAPSHOT_EVERY);
+            let due = Instant::now() + SNAPSHOT_AFTER;
+            main.snapshot_due.get_or_insert(soonest.map_or(due, |s| s.max(due)));
         }
         if !open {
             main.window_open = false;
             let _ = wire::send(&mut main.replies, &Writer::new(wire::WINDOW_CLOSED));
+        }
+    });
+}
+
+/// Sends Wren the settings once they are due, unless a knob is being turned:
+/// reading them can take long enough to be felt in the plugin's window.
+fn read_settings_if_due() {
+    with_main(|main| {
+        if main.snapshot_due.is_none_or(|due| Instant::now() < due) || crate::host::mouse_held() {
+            return;
+        }
+        main.snapshot_due = None;
+        main.snapshot_read = Some(Instant::now());
+        if let Some(state) = main.reader.as_mut().and_then(|r| r.save_state()) {
+            let _ = wire::send(&mut main.replies, &Writer::new(wire::SNAPSHOT).bytes(&state));
         }
     });
 }
@@ -414,11 +443,13 @@ fn audio_thread(
                     plugin.set_param(param.id, value);
                 }
             }
-            for note in &b.notes[..(b.note_count as usize).min(b.notes.len())] {
-                if note.velocity == 0 {
-                    plugin.note_off(note.offset as usize, note.pitch);
-                } else {
-                    plugin.note_on(note.offset as usize, note.pitch, note.velocity);
+            for event in &b.midi[..(b.midi_count as usize).min(b.midi.len())] {
+                let offset = event.offset as usize;
+                let [status, first, second] = event.message;
+                match status & 0xF0 {
+                    0x90 => plugin.note_on(offset, first, second),
+                    0x80 => plugin.note_off(offset, first),
+                    _ => plugin.midi(offset, event.message),
                 }
             }
             for channel in 0..2 {

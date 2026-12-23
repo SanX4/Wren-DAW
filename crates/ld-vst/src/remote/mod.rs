@@ -6,7 +6,7 @@
 //! [`soundcraft_dsp::Plugin`] of its own, [`RemotePlugin`], so that the engine
 //! and [`crate::PluginHost`] treat it like any other:
 //!
-//! * Audio, setting changes, notes and the transport cross in shared memory
+//! * Audio, setting changes, MIDI and the transport cross in shared memory
 //!   ([`shared::Block`]), in the same audio block: Wren signals "go" and waits
 //!   for "done" or for the helper to end.
 //! * Settings and the plugin's window are requests on the helper's standard
@@ -22,7 +22,7 @@ mod wire;
 
 pub use child::run_child_if_asked;
 
-use shared::{Block, Event, Handle, KEYED, MAX_CHANGES, MAX_NOTES, Mapping, NOTES_OFF, NoteEvent, RESET, TRANSPORT, TransportBlock, Woken};
+use shared::{Block, Event, Handle, KEYED, MAX_CHANGES, MAX_MIDI, Mapping, NOTES_OFF, MidiEvent, RESET, TRANSPORT, TransportBlock, Woken};
 use soundcraft_dsp::{Plugin, PluginEditor, PluginInfo, PluginStateReader};
 use std::fs::File;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -75,6 +75,8 @@ const RETIRED: u8 = 3;
 pub struct Watch {
     health: Arc<AtomicU8>,
     process: Arc<Process>,
+    control: Arc<Control>,
+    missed: Arc<AtomicU64>,
 }
 
 impl Watch {
@@ -99,6 +101,18 @@ impl Watch {
 
     pub fn process_id(&self) -> u32 {
         self.process.id
+    }
+
+    /// Blocks the plugin never got, its helper being busy with a late one.
+    pub fn missed(&self) -> u64 {
+        self.missed.load(Relaxed)
+    }
+
+    /// The settings the helper has read after a change the plugin announced
+    /// without saying what, such as a preset, since this was last asked.
+    pub fn take_snapshot(&self) -> Option<Vec<u8>> {
+        self.control.drain();
+        self.control.inner.lock().ok()?.snapshot.take()
     }
 }
 
@@ -141,6 +155,7 @@ struct ControlInner {
     edits: Vec<(String, f32)>,
     state_changed: bool,
     window_open: bool,
+    snapshot: Option<Vec<u8>>,
 }
 
 /// An answer to a request.
@@ -233,6 +248,10 @@ impl ControlInner {
                 self.window_open = false;
                 None
             }
+            wire::SNAPSHOT => {
+                self.snapshot = Some(r.bytes()?.to_vec());
+                None
+            }
             wire::STATE => Some((r.u32()?, Answer::State(r.opt_bytes()?.map(<[u8]>::to_vec)))),
             wire::DONE => Some((r.u32()?, Answer::Done(r.bool()?))),
             wire::OPENED => Some((r.u32()?, Answer::Opened(r.opt_str()?))),
@@ -259,10 +278,12 @@ pub struct RemotePlugin {
     sent: u64,
     /// When the block still being worked on was handed over, if it is late.
     late_since: Option<Instant>,
+    /// See [`Watch::missed`].
+    missed: Arc<AtomicU64>,
     changes: [(u32, f32); MAX_CHANGES],
     change_count: usize,
-    notes: [NoteEvent; MAX_NOTES],
-    note_count: usize,
+    midi: [MidiEvent; MAX_MIDI],
+    midi_count: usize,
     flags: u32,
     transport: TransportBlock,
 }
@@ -356,6 +377,7 @@ pub fn start(request: &Request) -> Result<Started, String> {
             edits: Vec::new(),
             state_changed: false,
             window_open: false,
+            snapshot: None,
         }),
         health: health.clone(),
         process: process.clone(),
@@ -404,7 +426,8 @@ pub fn start(request: &Request) -> Result<Started, String> {
     let Some((info, warning, sidechain_input, has_editor, has_reader)) = parsed.filter(|_| tag == wire::READY) else {
         return fail("Its helper gave a damaged answer.".into());
     };
-    let watch = Watch { health: health.clone(), process: process.clone() };
+    let missed = Arc::new(AtomicU64::new(0));
+    let watch = Watch { health: health.clone(), process: process.clone(), control: control.clone(), missed: missed.clone() };
     let plugin = RemotePlugin {
         info,
         mapping,
@@ -419,10 +442,11 @@ pub fn start(request: &Request) -> Result<Started, String> {
         offline: request.offline,
         sent: 0,
         late_since: None,
+        missed,
         changes: [(0, 0.0); MAX_CHANGES],
         change_count: 0,
-        notes: [NoteEvent::default(); MAX_NOTES],
-        note_count: 0,
+        midi: [MidiEvent::default(); MAX_MIDI],
+        midi_count: 0,
         flags: 0,
         transport: TransportBlock::default(),
     };
@@ -472,6 +496,7 @@ impl RemotePlugin {
                 if since.elapsed() >= HUNG_AFTER && self.health.load(Relaxed) == RUNNING {
                     self.health.store(HUNG, Relaxed);
                 }
+                self.missed.fetch_add(1, Relaxed);
                 return false;
             }
             self.late_since = None;
@@ -485,8 +510,8 @@ impl RemotePlugin {
             b.flags = self.flags | if key.is_some() { KEYED } else { 0 };
             b.change_count = self.change_count as u32;
             b.changes[..self.change_count].copy_from_slice(&self.changes[..self.change_count]);
-            b.note_count = self.note_count as u32;
-            b.notes[..self.note_count].copy_from_slice(&self.notes[..self.note_count]);
+            b.midi_count = self.midi_count as u32;
+            b.midi[..self.midi_count].copy_from_slice(&self.midi[..self.midi_count]);
             b.transport = self.transport;
             for (channel, data) in io.iter().take(2).enumerate() {
                 b.audio[channel][..frames].copy_from_slice(&data[..frames]);
@@ -501,7 +526,7 @@ impl RemotePlugin {
         }
         let restarting = self.flags & RESET != 0;
         self.change_count = 0;
-        self.note_count = 0;
+        self.midi_count = 0;
         self.flags = 0;
         self.sent += 1;
         // SAFETY: an atomic in the mapping.
@@ -542,10 +567,10 @@ impl RemotePlugin {
         }
     }
 
-    fn note(&mut self, offset: usize, pitch: u8, velocity: u8) {
-        if self.note_count < MAX_NOTES {
-            self.notes[self.note_count] = NoteEvent { offset: offset as u32, pitch, velocity };
-            self.note_count += 1;
+    fn queue(&mut self, offset: usize, message: [u8; 3]) {
+        if self.midi_count < MAX_MIDI {
+            self.midi[self.midi_count] = MidiEvent { offset: offset as u32, message };
+            self.midi_count += 1;
         }
     }
 }
@@ -603,15 +628,19 @@ impl Plugin for RemotePlugin {
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
-        self.note(offset, note, velocity.max(1));
+        self.queue(offset, [0x90, note, velocity.max(1)]);
     }
 
     fn note_off(&mut self, offset: usize, note: u8) {
-        self.note(offset, note, 0);
+        self.queue(offset, [0x80, note, 0]);
+    }
+
+    fn midi(&mut self, offset: usize, msg: [u8; 3]) {
+        self.queue(offset, msg);
     }
 
     fn all_notes_off(&mut self) {
-        self.note_count = 0;
+        self.midi_count = 0;
         self.flags |= NOTES_OFF;
     }
 

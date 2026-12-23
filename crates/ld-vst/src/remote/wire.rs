@@ -30,6 +30,7 @@ pub const TEXT: u8 = 5;
 pub const EDITS: u8 = 6;
 pub const STATE_CHANGED: u8 = 7;
 pub const WINDOW_CLOSED: u8 = 8;
+pub const SNAPSHOT: u8 = 9;
 
 #[derive(Default)]
 pub struct Writer(pub Vec<u8>);

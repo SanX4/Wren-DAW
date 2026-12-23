@@ -29,7 +29,8 @@ Replaced by 8. Projects from before 0.7 still work this way: imports and takes a
 
 ## 7. FLAC is written by Wren, MP3 by Windows
 Wren's own FLAC writer encodes frames on all threads at once. MP3 uses the encoder that comes with
-Windows, so no MP3 code is shipped.
+Windows, so no MP3 code is shipped. Bundling LAME, for the Windows N editions that lack the
+encoder, was turned down: WAV and FLAC work there, and Microsoft's Media Feature Pack adds MP3.
 
 ## 8. Each project has a folder with three folders in it
 A project is named when it is made, not when it is first saved, so its files have a home from the

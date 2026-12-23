@@ -1,5 +1,5 @@
-//! Reads standard MIDI files (`.mid`): their notes, timed in seconds through
-//! the file's tempo changes.
+//! Reads standard MIDI files (`.mid`): their notes, sustain pedal, pitch bend
+//! and controllers, timed in seconds through the file's tempo changes.
 
 use crate::MediaError;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -20,6 +20,20 @@ pub struct FileNote {
     pub length: f64,
 }
 
+/// Pitch bend's number among the [`FileControl`]s. 0 to 127 are controllers.
+pub const PITCH_BEND: u8 = 128;
+
+/// The pedal, pitch wheel or a controller moving.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FileControl {
+    /// Seconds from the start of the file.
+    pub time: f64,
+    /// A MIDI controller, or [`PITCH_BEND`].
+    pub number: u8,
+    /// 0 to 127, or 0 to 16383 for pitch bend.
+    pub value: u16,
+}
+
 /// The notes of one track of the file, on one MIDI channel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilePart {
@@ -27,6 +41,8 @@ pub struct FilePart {
     /// 0 to 15. Channel 9 (shown as 10) is drums by convention.
     pub channel: u8,
     pub notes: Vec<FileNote>,
+    /// In order of time.
+    pub controls: Vec<FileControl>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +125,8 @@ struct TrackRead {
     name: String,
     /// By channel.
     notes: BTreeMap<u8, Vec<TickNote>>,
+    /// By channel, as `(tick, number, value)`.
+    controls: BTreeMap<u8, Vec<(u64, u8, u16)>>,
     tempos: Vec<(u64, u32)>,
 }
 
@@ -118,6 +136,7 @@ fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
     let mut status = 0_u8;
     let mut name = String::new();
     let mut notes: BTreeMap<u8, Vec<TickNote>> = BTreeMap::new();
+    let mut controls: BTreeMap<u8, Vec<(u64, u8, u16)>> = BTreeMap::new();
     // Notes sounding, by channel and pitch: their start and velocity, oldest first.
     let mut open: HashMap<(u8, u8), VecDeque<(u64, u8)>> = HashMap::new();
     let mut tempos = Vec::new();
@@ -168,6 +187,9 @@ fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
                             notes.entry(channel).or_default().push(TickNote { pitch: key, velocity, start, end: tick });
                         }
                     }
+                    // Controllers from 120 up change how a device listens.
+                    0xB0 if key < 120 => controls.entry(channel).or_default().push((tick, key, u16::from(value))),
+                    0xE0 => controls.entry(channel).or_default().push((tick, PITCH_BEND, u16::from(value) << 7 | u16::from(key))),
                     _ => {}
                 }
             }
@@ -179,7 +201,7 @@ fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
             notes.entry(channel).or_default().push(TickNote { pitch, velocity, start, end: tick.max(start) });
         }
     }
-    Ok(TrackRead { name, notes, tempos })
+    Ok(TrackRead { name, notes, controls, tempos })
 }
 
 /// Converts ticks to seconds through the tempo changes.
@@ -255,9 +277,19 @@ pub fn parse_midi(data: &[u8]) -> Result<MidiFile, MediaError> {
     }
     let tempo = TempoMap::new(tracks.iter().flat_map(|t| t.tempos.iter().copied()).collect(), division);
 
+    // Controllers kept in a track of their own go with the notes of their channel.
+    let mut alone: BTreeMap<u8, Vec<(u64, u8, u16)>> = BTreeMap::new();
+    for track in &mut tracks {
+        for (&channel, controls) in &mut track.controls {
+            if !track.notes.contains_key(&channel) {
+                alone.entry(channel).or_default().append(controls);
+            }
+        }
+    }
+
     let mut parts = Vec::new();
     let mut length = 0.0_f64;
-    for (index, track) in tracks.into_iter().enumerate() {
+    for (index, mut track) in tracks.into_iter().enumerate() {
         let several = track.notes.len() > 1;
         for (channel, tick_notes) in track.notes {
             let mut notes: Vec<FileNote> = tick_notes
@@ -271,7 +303,11 @@ pub fn parse_midi(data: &[u8]) -> Result<MidiFile, MediaError> {
             length = notes.iter().fold(length, |l, n| l.max(n.start + n.length));
             let base = if track.name.is_empty() { format!("Track {}", index + 1) } else { track.name.clone() };
             let name = if several { format!("{base} (channel {})", channel + 1) } else { base };
-            parts.push(FilePart { name, channel, notes });
+            let mut moves = track.controls.remove(&channel).unwrap_or_default();
+            moves.extend(alone.get(&channel).into_iter().flatten());
+            moves.sort_by_key(|&(tick, ..)| tick);
+            let controls = moves.into_iter().map(|(tick, number, value)| FileControl { time: tempo.seconds(tick), number, value }).collect();
+            parts.push(FilePart { name, channel, notes, controls });
         }
     }
     Ok(MidiFile { parts, tempo_bpm: tempo.start_bpm(), length })
@@ -362,6 +398,27 @@ mod tests {
         );
         assert_eq!(midi.parts[2].notes, vec![FileNote { pitch: 36, velocity: 110, start: 0.0, length: 0.25 }]);
         assert_eq!(midi.parts[1].notes[0].start, 1.0);
+    }
+
+    #[test]
+    fn the_pedal_pitch_bend_and_controllers_are_read() {
+        let notes = track(&[
+            (0, &[0x90, 60, 90]),
+            (0, &[0xB0, 64, 127]),
+            (240, &[0xE0, 0, 96]),
+            (240, &[0x80, 60, 0]),
+            (0, &[0xB0, 123, 0]), // all notes off is not playing
+            (480, &[0xB0, 64, 0]),
+        ]);
+        // A pedal kept in a track of its own goes with the notes of its channel.
+        let feet = track(&[(480, &[0xB0, 1, 30])]);
+        let midi = parse_midi(&file(1, 480, &[notes, feet])).unwrap();
+        assert_eq!(midi.parts.len(), 1);
+        let control = |time, number, value| FileControl { time, number, value };
+        assert_eq!(
+            midi.parts[0].controls,
+            vec![control(0.0, 64, 127), control(0.25, PITCH_BEND, 12288), control(0.5, 1, 30), control(1.0, 64, 0)]
+        );
     }
 
     #[test]

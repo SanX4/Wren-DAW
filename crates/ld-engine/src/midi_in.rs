@@ -1,5 +1,6 @@
-//! MIDI keyboards: notes played on one go to the armed instrument tracks, and
-//! are recorded while recording.
+//! MIDI keyboards: what is played on one (notes, the sustain pedal, pitch bend
+//! and controllers) goes to the armed instrument tracks, and is recorded while
+//! recording.
 
 use crate::processor::{MidiFeed, RecordedMidi};
 use midir::{Ignore, MidiInput, MidiInputConnection};
@@ -50,9 +51,9 @@ pub fn open_midi_input(name: &str) -> Result<(MidiInputPort, MidiFeed), String> 
             &port,
             "wren-input",
             move |_, message, _| {
-                if let Some(note) = note_message(message) {
-                    // A full queue drops the note rather than waiting.
-                    let _ = to_engine.push(note);
+                if let Some(message) = keyboard_message(message) {
+                    // A full queue drops the message rather than waiting.
+                    let _ = to_engine.push(message);
                 }
             },
             (),
@@ -62,30 +63,38 @@ pub fn open_midi_input(name: &str) -> Result<(MidiInputPort, MidiFeed), String> 
     Ok((port, MidiFeed::new(from_input, to_editor)))
 }
 
-/// A note on or off from any channel, as `[status, pitch, velocity]` on
-/// channel 1, with a note off always velocity 0. Anything else is `None`.
-pub fn note_message(message: &[u8]) -> Option<[u8; 3]> {
+/// A note on or off, a controller or a pitch bend from any channel, as a
+/// message on channel 1, with a note off always velocity 0. Anything else is
+/// `None`.
+pub fn keyboard_message(message: &[u8]) -> Option<[u8; 3]> {
     let (&status, rest) = message.split_first()?;
-    let (&pitch, rest) = rest.split_first()?;
-    let velocity = rest.first().copied().unwrap_or(0);
+    let (&first, rest) = rest.split_first()?;
+    let second = rest.first().copied();
     match status & 0xF0 {
-        0x90 if velocity > 0 => Some([0x90, pitch & 0x7F, velocity & 0x7F]),
-        0x80 | 0x90 => Some([0x80, pitch & 0x7F, 0]),
+        0x90 if second.unwrap_or(0) > 0 => Some([0x90, first & 0x7F, second? & 0x7F]),
+        0x80 | 0x90 => Some([0x80, first & 0x7F, 0]),
+        // Controllers from 120 up change how a device listens, not the music.
+        0xB0 if first < 120 => Some([0xB0, first, second? & 0x7F]),
+        0xE0 => Some([0xE0, first & 0x7F, second? & 0x7F]),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::note_message;
+    use super::keyboard_message;
 
     #[test]
-    fn only_notes_get_through() {
-        assert_eq!(note_message(&[0x93, 60, 100]), Some([0x90, 60, 100]), "any channel");
-        assert_eq!(note_message(&[0x90, 60, 0]), Some([0x80, 60, 0]), "velocity 0 is a release");
-        assert_eq!(note_message(&[0x85, 61, 64]), Some([0x80, 61, 0]));
-        assert_eq!(note_message(&[0xB0, 64, 127]), None, "the sustain pedal is not passed on yet");
-        assert_eq!(note_message(&[0xF8]), None);
-        assert_eq!(note_message(&[]), None);
+    fn notes_the_pedal_pitch_bend_and_controllers_get_through() {
+        assert_eq!(keyboard_message(&[0x93, 60, 100]), Some([0x90, 60, 100]), "any channel");
+        assert_eq!(keyboard_message(&[0x90, 60, 0]), Some([0x80, 60, 0]), "velocity 0 is a release");
+        assert_eq!(keyboard_message(&[0x85, 61, 64]), Some([0x80, 61, 0]));
+        assert_eq!(keyboard_message(&[0xB2, 64, 127]), Some([0xB0, 64, 127]));
+        assert_eq!(keyboard_message(&[0xE1, 0, 64]), Some([0xE0, 0, 64]));
+        assert_eq!(keyboard_message(&[0xB0, 123, 0]), None, "channel mode messages are not playing");
+        assert_eq!(keyboard_message(&[0xB0, 64]), None, "cut short");
+        assert_eq!(keyboard_message(&[0xC0, 5]), None);
+        assert_eq!(keyboard_message(&[0xF8]), None);
+        assert_eq!(keyboard_message(&[]), None);
     }
 }

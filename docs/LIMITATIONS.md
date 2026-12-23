@@ -1,23 +1,24 @@
 # What Wren cannot do yet
 
-- A plugin that crashes or stops responding stays quiet until **Restart**.
-  Restart gives it the settings last read from it, which are read half a second
-  after a change, so a change made just before the crash is lost. One that stops
-  responding drops out for two seconds before Wren cuts it off.
+- A plugin that crashes or stops responding drops out until it is started
+  again. Wren does that once by itself, and if it stops again within five
+  minutes it stays quiet until **Restart**. One that stops responding drops out
+  for two seconds before Wren cuts it off. A change the plugin had no time to
+  report before it crashed, such as a preset loaded in the last tenth of a
+  second, is lost.
 - Two copies of one plugin that has a pitch shifter, such as an amp sim with
   **Transpose** on, drift apart when one of them changes or misses audio, and
   panned left and right they then sound as if the guitar were moving. Wren
-  restarts such copies together when one is added, switched back on, or its
-  window is closed, but not at other times.
-- Starting an export holds the window while each plugin set to **Run inside
-  Wren** loads a second time. Plugins in their own processes load in the
-  background.
-- Each plugin in its own process uses a little more CPU than inside Wren, and
-  its window is a window of its own that can go behind Wren's. A plugin set to
-  **Run inside Wren** closes Wren if it crashes. `wren-cli` runs plugins inside
-  itself.
-- Autosave runs every 30 seconds, so a crash can lose the latest changes. A take
-  still being recorded is not part of the recovery copy.
+  restarts such copies together, but not while something plays or records, and
+  not for a change made in a plugin window that is still open.
+- For an export, each plugin set to **Run inside Wren** loads a second time and
+  holds the window while it does, one plugin after another. Plugins in their own
+  processes load in the background.
+- Each plugin in its own process uses a little more CPU than inside Wren. A
+  plugin set to **Run inside Wren** closes Wren if it crashes. `wren-cli` runs
+  plugins inside itself.
+- A crash of Wren can lose the last second or two of changes, and up to 30
+  seconds of settings that a plugin changes without reporting it.
 - Wren never removes a file from a song's folder, so copies and takes the song no
   longer plays stay there. Wren does not rename a project: rename its folder in
   Windows. A project from before 0.7 keeps its one `audio` folder, and songs
@@ -32,13 +33,22 @@
   apply to notes recorded from a MIDI keyboard. A setting changed on the
   interface or in its driver that is not part of the setup's name keeps the old
   figure.
-- MIDI is notes and how hard they are played. There is no sustain pedal, pitch
-  bend, controllers or program changes, from a keyboard or in files. One MIDI
-  input works at a time, and it plays only armed tracks with an instrument.
-  Recording round a loop puts every time round in one item. A `.mid` file's
-  tempo changes set when its notes play; an empty project takes its first
-  tempo. MIDI items are not stretched or faded, and a note that starts before
-  an item's start is not heard.
+- Of MIDI, Wren takes notes and how hard they are played, the sustain pedal,
+  pitch bend and controllers, but no program changes or aftertouch. The pedal,
+  bend and controllers are not shown in the piano roll and cannot be drawn
+  there; **Remove pedal and bend** takes them all off an item. A project with
+  any of them is saved in a newer file format, which earlier versions of Wren
+  refuse to open.
+- The built-in synth follows the sustain pedal, pitch bend (two semitones each
+  way), the mod wheel and expression, and no other controller. A VST 3 plugin
+  gets a controller only if it assigns one of its settings to it, and a CLAP
+  plugin only if it takes MIDI.
+- One MIDI input works at a time, and it plays only armed tracks with an
+  instrument. Recording round a loop puts every time round in one item, and a
+  recording without any note makes no item. A `.mid` file's tempo changes set
+  when its notes play; an empty project takes its first tempo. MIDI items are
+  not stretched or faded, and a note that starts before an item's start is not
+  heard.
 - The built-in synth is one simple sound: four wave shapes, an envelope and a
   brightness control. There is no sampler. No VST2.
 - Speed and pitch are set for a whole item, from 0.25x to 4x and up to 24

@@ -202,9 +202,9 @@ fn run_track(track: &mut TrackNode, lane: &mut Lane, shared: &Shared<'_>) -> boo
             let found = add_clip(clip, position, shared.clip_limit, left, right, &shared.envelope[..frames], from_disk, true);
             missed |= !found;
         }
-        if !track.notes.is_empty() {
+        if !track.events.is_empty() {
             let start = position - track.own_delay.len() as i64;
-            play_notes(&mut track.strip, &track.notes, start, frames, shared.clip_limit);
+            play_events(track, start, frames, shared.clip_limit);
         }
         track.own_delay.process(left, right);
         if let Some(bus) = track.input {

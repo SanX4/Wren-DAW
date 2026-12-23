@@ -68,6 +68,10 @@ pub trait Effect: Send {
     /// them.
     fn note(&mut self, _offset: usize, _pitch: u8, _velocity: u8) {}
 
+    /// The sustain pedal, pitch bend or another controller, as a MIDI message
+    /// on channel 1, `offset` frames into the next `process` block.
+    fn midi(&mut self, _offset: usize, _message: [u8; 3]) {}
+
     /// Ends every note that is sounding, as after a jump in the song.
     fn notes_off(&mut self) {}
 

@@ -22,6 +22,6 @@ pub mod time;
 pub use automation::{AutoPoint, AutoTarget, Envelope, db_to_fader, fader_to_db, lane_to_pan, pan_to_lane};
 pub use blob::Blob;
 pub use history::History;
-pub use midi::{Note, note_name};
+pub use midi::{Control, Note, note_name};
 pub use model::*;
 pub use takes::{COMP_CROSSFADE, Pass, loop_passes, punch_pass};

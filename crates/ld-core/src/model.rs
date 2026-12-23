@@ -11,7 +11,7 @@ use std::path::PathBuf;
 /// version 5 a song to practise ([`Project::song`]).
 /// A project is written in the oldest version that holds what it uses, so
 /// older builds can open it when nothing would be lost.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 /// Faders at or below this level are treated as silent.
 pub const MIN_VOLUME_DB: f32 = -90.0;
@@ -261,6 +261,10 @@ pub struct Clip {
     /// A MIDI item's notes, in order of start. Empty for audio.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<crate::midi::Note>,
+    /// A MIDI item's sustain pedal, pitch bend and controllers, in order of
+    /// time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<crate::midi::Control>,
     pub source: ClipSource,
 }
 

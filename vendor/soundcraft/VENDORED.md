@@ -68,6 +68,10 @@ Copy these again if the code is ever updated.
 15. `vst3-host`: `Plugin::reset` also switches the plugin off and on again
     (`Instance::restart`). Before, it only let go of held notes, so pitch
     shifters and delay lines carried on where they were.
+16. `clap-host/tests`: showing the test plugin's window while its gain is 1.75
+    changes the gain and calls `mark_dirty`, as loading a preset does.
+17. `clap-host/tests`: at a gain of 0.625 the test plugin sleeps 200 ms in each
+    block, to stand for one that misses its deadline.
 
 ## Running its tests
 

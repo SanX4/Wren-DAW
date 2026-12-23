@@ -58,7 +58,9 @@ impl From<serde_json::Error> for PersistError {
 pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
     let mut stored = project.clone();
     // The oldest format that holds everything, so older builds open what they can.
-    stored.format_version = if project.song.is_some() {
+    stored.format_version = if project.has_controls() {
+        6
+    } else if project.song.is_some() {
         5
     } else if project.has_takes() || project.has_automation() || project.has_stretched_clips() || project.has_midi() {
         4
@@ -149,6 +151,22 @@ pub struct Recovery {
     /// The file the project was opened from or last saved to.
     pub original: Option<PathBuf>,
     pub project: Project,
+    /// Recordings that the project does not hold yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<PendingTake>,
+}
+
+/// A recording that had not yet become part of the project: one still being
+/// made, or one still being read back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingTake {
+    pub track: TrackId,
+    pub path: PathBuf,
+    /// Where on the timeline the file's first sample belongs, in seconds.
+    pub start: f64,
+    /// The loop it went round, and the part it was to replace, if any.
+    pub looped: Option<(f64, f64)>,
+    pub punch: Option<(f64, f64)>,
 }
 
 /// Writes a recovery copy, atomically like [`save`].
@@ -244,8 +262,12 @@ pub(crate) fn sanitize(project: &mut Project) {
                     let mut notes: Vec<crate::Note> = clip.notes.drain(..).filter_map(crate::Note::sanitized).collect();
                     crate::midi::sort_notes(&mut notes);
                     clip.notes = notes;
+                    let mut controls: Vec<crate::Control> = clip.controls.drain(..).filter_map(crate::Control::sanitized).collect();
+                    crate::midi::sort_controls(&mut controls);
+                    clip.controls = controls;
                 } else {
                     clip.notes.clear();
+                    clip.controls.clear();
                 }
                 clip.length = time(clip.length).max(MIN_CLIP_LENGTH);
                 clip.fit_part();
@@ -597,8 +619,8 @@ pub(crate) mod tests {
         let value: serde_json::Value = serde_json::from_str(r#"{"format_version": 5}"#).unwrap();
         let found = value.get("format_version").and_then(|v| v.as_u64()).unwrap();
         assert!(found > 4 && found <= u64::from(FORMAT_VERSION));
-        let newer: serde_json::Value = serde_json::from_str(r#"{"format_version": 6}"#).unwrap();
-        assert!(matches!(check_version(&newer), Err(PersistError::NewerFormat { found: 6 })));
+        let newer: serde_json::Value = serde_json::from_str(r#"{"format_version": 7}"#).unwrap();
+        assert!(matches!(check_version(&newer), Err(PersistError::NewerFormat { found: 7 })));
     }
 
     #[test]
@@ -687,6 +709,25 @@ pub(crate) mod tests {
         let loaded = load(&file).unwrap();
         let note = loaded.tracks[0].clips.iter().find(|c| c.is_midi()).unwrap().notes[0];
         assert_eq!((note.pitch, note.velocity), (127, 1));
+    }
+
+    #[test]
+    fn a_pedal_or_pitch_bend_is_saved_and_needs_format_6() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        let c = project.add_midi_clip_with(t, 0.0, 2.0, "Keys".into(), Vec::new()).unwrap();
+        let pedal = crate::Control { time: 0.5, number: crate::midi::SUSTAIN_PEDAL, value: 127 };
+        assert!(project.set_controls(c, vec![pedal]));
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 6, "an older build would drop the pedal when saving");
+        assert_eq!(load(&file).unwrap(), project);
+
+        let text = fs::read_to_string(&file).unwrap().replace("\"value\": 127", "\"value\": 9000");
+        fs::write(&file, text).unwrap();
+        let loaded = load(&file).unwrap();
+        assert_eq!(loaded.tracks[0].clips.iter().find(|c| c.is_midi()).unwrap().controls, [pedal], "kept in range");
     }
 
     #[test]

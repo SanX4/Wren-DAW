@@ -209,6 +209,7 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
     let mut velocity = chosen.first().map_or(piano.velocity, |&i| clip.notes[i].velocity);
     let mut changed_velocity = false;
     let mut started = false;
+    let mut remove = false;
     ui.horizontal(|ui| {
         controls::name(ui, "Grid");
         let name = GRIDS.iter().find(|g| g.0 == piano.grid).map_or("", |g| g.1);
@@ -230,7 +231,18 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         let step = piano.grid * 60.0 / tempo;
         let length = if piano.length > 0.0 { piano.length } else { step };
         ui.label(egui::RichText::new(format!("New note length {:.0} ms", length * 1000.0)).color(theme::c().dim));
+        if !clip.controls.is_empty() {
+            ui.add_space(12.0);
+            remove = ui
+                .button("Remove pedal and bend")
+                .on_hover_text("This item's sustain pedal, pitch bend and controllers, which are played but not shown here")
+                .clicked();
+        }
     });
+    if remove {
+        remove_controls(app);
+        return;
+    }
     if changed_velocity {
         if chosen.is_empty() {
             piano.velocity = velocity;
@@ -246,6 +258,14 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
             }
         }
     }
+}
+
+/// Takes the sustain pedal, pitch bend and controllers off the item in the
+/// piano roll.
+pub(super) fn remove_controls(app: &mut App) {
+    let Some(id) = app.piano.as_ref().map(|p| p.clip) else { return };
+    app.session.begin("Remove pedal and bend");
+    app.session.project.set_controls(id, Vec::new());
 }
 
 fn wheel(piano: &mut PianoRoll, ui: &Ui, area: Rect, grid: Rect) {

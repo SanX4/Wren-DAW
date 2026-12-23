@@ -2,7 +2,7 @@
 
 use crate::calibrate;
 use crate::follow::Follower;
-use crate::graph::{ClipNode, Delay, Graph, NoteEvent, SendNode, Stereo, Strip};
+use crate::graph::{ClipNode, Delay, Graph, MidiEvent, SendNode, Stereo, Strip, TrackNode};
 use crate::practice::{PracticeClick, PracticeSettings};
 use crate::shared::Shared;
 mod parallel;
@@ -30,8 +30,11 @@ pub const MAX_INPUT_CHANNELS: usize = 64;
 const START_SECONDS: f64 = 0.2;
 /// The transport starts after this long even if the disk has not caught up.
 const LONGEST_WAIT_SECONDS: usize = 2;
-/// Notes from a MIDI keyboard taken in one block. More wait for the next.
+/// Messages from a MIDI keyboard taken in one block. More wait for the next.
 const LIVE_NOTES: usize = 256;
+/// The keyboard's pedal and pitch wheel when nobody is touching them.
+const PEDAL_UP: [u8; 3] = [0xB0, ld_core::midi::SUSTAIN_PEDAL, 0];
+const WHEEL_CENTRE: [u8; 3] = [0xE0, 0, 0x40];
 /// Most effects restarted together.
 pub(crate) const MAX_RESTART: usize = 32;
 
@@ -80,11 +83,13 @@ pub(crate) enum Garbage {
     Midi(#[allow(dead_code)] Option<MidiFeed>),
 }
 
-/// A note from a MIDI keyboard, recorded at the song position it was heard at.
+/// Something played on a MIDI keyboard, recorded at the song position it was
+/// heard at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecordedMidi {
     pub position: i64,
-    /// `[0x90, pitch, velocity]` for a note on, `[0x80, pitch, 0]` for a note off.
+    /// `[0x90, pitch, velocity]` for a note on, `[0x80, pitch, 0]` for a note
+    /// off, else a controller or pitch bend message.
     pub message: [u8; 3],
 }
 
@@ -134,6 +139,12 @@ pub struct Processor {
     /// Notes from the keyboard in the current block.
     live_notes: [[u8; 3]; LIVE_NOTES],
     live_count: usize,
+    /// The keyboard's pedal and pitch wheel, as last moved.
+    live_pedal: [u8; 3],
+    live_wheel: [u8; 3],
+    /// Every note was let go: the instruments are to be told again where the
+    /// keyboard's pedal and wheel are.
+    resend_live: bool,
     /// Interleaved input for the current block.
     input: Vec<f32>,
     input_frames: usize,
@@ -189,6 +200,9 @@ impl Processor {
             midi: None,
             live_notes: [[0; 3]; LIVE_NOTES],
             live_count: 0,
+            live_pedal: PEDAL_UP,
+            live_wheel: WHEEL_CENTRE,
+            resend_live: false,
             input: vec![0.0; MAX_BLOCK * MAX_INPUT_CHANNELS],
             input_frames: 0,
             playing: false,
@@ -309,6 +323,19 @@ impl Processor {
         self.shared.first_input_ns.store(0, Relaxed);
         self.shared.capture_start_ns.store(self.shared.now_ns(), Relaxed);
         self.shared.capturing.store(true, Release);
+        // A pedal already down, or a wheel already bent, belongs to the take.
+        let held = self.held_by_keyboard();
+        if let Some(feed) = &mut self.midi {
+            let position = (self.position - self.graph.latency as i64).max(0);
+            for message in held.into_iter().flatten() {
+                let _ = feed.record.push(RecordedMidi { position, message });
+            }
+        }
+    }
+
+    /// The keyboard's pedal and wheel, where they are not at rest.
+    fn held_by_keyboard(&self) -> [Option<[u8; 3]>; 2] {
+        [(self.live_pedal, PEDAL_UP), (self.live_wheel, WHEEL_CENTRE)].map(|(now, rest)| (now != rest).then_some(now))
     }
 
     /// Recording goes on through the jump back, so a take is one continuous
@@ -362,6 +389,7 @@ impl Processor {
                     }
                 }
                 Command::Midi(feed) => {
+                    (self.live_pedal, self.live_wheel) = (PEDAL_UP, WHEEL_CENTRE);
                     let old = std::mem::replace(&mut self.midi, feed);
                     self.retire(Garbage::Midi(old));
                 }
@@ -441,7 +469,11 @@ impl Processor {
 
     /// Ends every note the instruments are playing.
     fn release_notes(&mut self) {
+        self.resend_live = true;
         let graph = &mut *self.graph;
+        for track in &mut graph.tracks {
+            track.next_event = i64::MIN;
+        }
         for strip in graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master)) {
             for effect in strip.fx.iter_mut().filter_map(|n| n.effect.as_mut()) {
                 effect.notes_off();
@@ -461,6 +493,11 @@ impl Processor {
             let Ok(message) = feed.input.pop() else { break };
             self.live_notes[self.live_count] = message;
             self.live_count += 1;
+            match message {
+                [0xB0, ld_core::midi::SUSTAIN_PEDAL, _] => self.live_pedal = message,
+                [0xE0, ..] => self.live_wheel = message,
+                _ => {}
+            }
             if capturing {
                 let _ = feed.record.push(RecordedMidi { position: heard.max(0), message });
             }
@@ -575,6 +612,8 @@ impl Processor {
         let coefficient = self.gain_coefficient;
         let transport = self.transport();
         let (mut missed, offline) = (false, self.offline);
+        let held = self.held_by_keyboard();
+        let resend = std::mem::take(&mut self.resend_live);
         let graph = &mut *self.graph;
         // Tracks run in order, so whatever plays into a track is in its bus
         // before the track runs.
@@ -599,15 +638,19 @@ impl Processor {
             if let Some(routing) = track.monitor {
                 add_input(routing, &self.input, channels, self.input_frames, left, right);
             }
-            if rolling && !track.notes.is_empty() {
+            if rolling && !track.events.is_empty() {
                 // Notes are held back as much as the track's own clips.
                 let start = self.position - track.own_delay.len() as i64;
-                play_notes(&mut track.strip, &track.notes, start, frames, self.clip_limit);
+                play_events(track, start, frames, self.clip_limit);
             }
             if track.midi_monitor {
-                for &[status, pitch, velocity] in &self.live_notes[..self.live_count] {
-                    let velocity = if status & 0xF0 == 0x90 { velocity } else { 0 };
-                    send_note(&mut track.strip, 0, pitch, velocity);
+                if resend {
+                    for &message in held.iter().flatten() {
+                        send_midi(&mut track.strip, 0, message);
+                    }
+                }
+                for &message in &self.live_notes[..self.live_count] {
+                    send_midi(&mut track.strip, 0, message);
                 }
             }
             track.own_delay.process(left, right);
@@ -879,29 +922,60 @@ fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
     }
 }
 
-/// Hands a note to the effects of a strip that are switched on. Only
-/// instruments do anything with it.
-fn send_note(strip: &mut Strip, offset: usize, pitch: u8, velocity: u8) {
+/// Hands a MIDI message to the effects of a strip that are switched on. Only
+/// instruments and plugins do anything with it.
+fn send_midi(strip: &mut Strip, offset: usize, message: [u8; 3]) {
+    let [status, first, second] = message;
     for node in strip.fx.iter_mut().filter(|n| !n.bypass) {
         if let Some(effect) = &mut node.effect {
-            effect.note(offset, pitch, velocity);
+            match status & 0xF0 {
+                0x90 => effect.note(offset, first, second),
+                0x80 => effect.note(offset, first, 0),
+                _ => effect.midi(offset, message),
+            }
         }
     }
 }
 
-/// Hands the notes that fall in the block starting at `start` to the strip.
+/// Moves the controllers to where they are at `start`, for a song picked up
+/// part way through: each to what was last set before it, or to rest.
+fn chase(strip: &mut Strip, events: &[MidiEvent], start: i64) {
+    const NUMBERS: usize = ld_core::midi::PITCH_BEND as usize + 1;
+    let mut last: [Option<[u8; 3]>; NUMBERS] = [None; NUMBERS];
+    let mut used = [false; NUMBERS];
+    for event in events {
+        let Some(control) = ld_core::Control::from_message(event.message, 0.0) else { continue };
+        let number = usize::from(control.number);
+        used[number] = true;
+        if event.at < start {
+            last[number] = Some(event.message);
+        }
+    }
+    for (number, (last, used)) in (0..).zip(last.into_iter().zip(used)) {
+        let rest = || ld_core::Control::rest(number).map(|value| ld_core::Control { time: 0.0, number, value }.message());
+        if let Some(message) = last.or_else(|| used.then(rest).flatten()) {
+            send_midi(strip, 0, message);
+        }
+    }
+}
+
+/// Hands what falls in the block starting at `start` to the track's strip.
 /// From `limit` on, no new note starts, and those sounding are let go.
-fn play_notes(strip: &mut Strip, notes: &[NoteEvent], start: i64, frames: usize, limit: i64) {
+fn play_events(track: &mut TrackNode, start: i64, frames: usize, limit: i64) {
     let end = start + frames as i64;
-    let first = notes.partition_point(|e| e.at < start);
-    for event in notes[first..].iter().take_while(|e| e.at < end) {
-        if event.velocity > 0 && event.at >= limit {
+    if track.chases && track.next_event != start {
+        chase(&mut track.strip, &track.events, start);
+    }
+    track.next_event = end;
+    let first = track.events.partition_point(|e| e.at < start);
+    for event in track.events[first..].iter().take_while(|e| e.at < end) {
+        if event.at >= limit && event.message[0] & 0xF0 != 0x80 {
             continue;
         }
-        send_note(strip, (event.at - start) as usize, event.pitch, event.velocity);
+        send_midi(&mut track.strip, (event.at - start) as usize, event.message);
     }
     if start < limit && limit <= end {
-        for effect in strip.fx.iter_mut().filter_map(|n| n.effect.as_mut()) {
+        for effect in track.strip.fx.iter_mut().filter_map(|n| n.effect.as_mut()) {
             effect.notes_off();
         }
     }

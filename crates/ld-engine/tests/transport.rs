@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use ld_core::Region;
-use ld_engine::{Controller, LiveOptions, MonitorFeed, Processor, engine};
+use ld_engine::{Controller, LiveOptions, MidiFeed, MonitorFeed, Processor, engine};
 use std::collections::BTreeMap;
 
 /// Long enough for the transport's start ramp to finish.
@@ -266,4 +266,34 @@ fn a_stalled_device_does_not_lose_state_or_block_the_ui() {
     let out = pull(&mut processor, 1_000);
     assert!((out[500] - 0.25).abs() < 1.0e-4, "got {}", out[500]);
     assert!(controller.update(&f.project, &f.library, LiveOptions::default()));
+}
+
+#[test]
+fn a_keyboards_pedal_holds_notes_and_is_recorded_with_them() {
+    let mut f = Fixture::new();
+    let track = f.project.add_track("keys");
+    f.project.set_instrument(track, "synth", None).unwrap();
+    f.project.track_mut(track).unwrap().armed = true;
+    let (mut controller, mut processor) = start(&f);
+    let (mut keys, input) = rtrb::RingBuffer::new(64);
+    let (record, mut recorded) = rtrb::RingBuffer::new(64);
+    assert!(controller.set_midi(Some(MidiFeed::new(input, record))));
+
+    keys.push([0xB0, 64, 127]).unwrap();
+    pull(&mut processor, 256);
+    // The pedal is already down when recording starts.
+    controller.record_notes();
+    keys.push([0x90, 69, 100]).unwrap();
+    pull(&mut processor, 4_800);
+    keys.push([0x80, 69, 0]).unwrap();
+    pull(&mut processor, 48_000);
+    let held = pull(&mut processor, 4_800);
+    assert!(held.iter().any(|s| s.abs() > 0.01), "the pedal holds the note");
+
+    let messages: Vec<[u8; 3]> = std::iter::from_fn(|| recorded.pop().ok()).map(|r| r.message).collect();
+    assert_eq!(messages, [[0xB0, 64, 127], [0x90, 69, 100], [0x80, 69, 0]]);
+
+    keys.push([0xB0, 64, 0]).unwrap();
+    pull(&mut processor, 24_000);
+    assert!(pull(&mut processor, 1_000).iter().all(|s| s.abs() < 1e-4), "lifted");
 }
