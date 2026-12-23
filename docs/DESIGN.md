@@ -20,12 +20,14 @@ Each colour has a job, the same in both looks.
 | Panels (`island`) | `#1E1E22` | `#FBFBFE` |
 | Buttons on a panel (`raised`) | `#2A2A30` | `#EEECF5` |
 | Text (`text`) | `#EDEDF1` | `#211F2E` |
-| Labels and hints (`dim`) | `#A2A2AE` | `#636075` |
+| Labels and hints (`dim`) | `#B4B4C0` | `#555268` |
+| Chosen text (`violet_text`) | `#E4DFFF` | `#4230B0` |
 | On, chosen, main button (`violet`) | `#9B8CFF` | `#6A57E0` |
 
 - **Violet** is for what is switched on and for the main button.
 - **Red** is for recording, and for nothing else that is not an error.
 - **A track's colour** marks its dot, fader, meter and items.
+- Violet text on dark is nearly white with a little violet in it: a pale lavender reads as faded.
 - Text has a contrast of at least 4.5 to 1 with what is behind it. A test in `theme.rs` checks
   the main pairs in both looks.
 

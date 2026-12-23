@@ -6,6 +6,8 @@ use crate::util::{Smoothed, db_to_gain, flush};
 use crate::{Effect, ParamSpec, Scale};
 
 const WAVES: &[&str] = &["Saw", "Square", "Triangle", "Sine"];
+/// The second wave: off, or one of [`WAVES`] one place further on.
+const SECOND_WAVES: &[&str] = &["Off", "Saw", "Square", "Triangle", "Sine"];
 
 pub(crate) const SYNTH_PARAMS: &[ParamSpec] = &[
     ParamSpec { id: "wave", name: "Wave", min: 0.0, max: 3.0, default: 0.0, unit: "", scale: Scale::Choice(WAVES) },
@@ -15,7 +17,148 @@ pub(crate) const SYNTH_PARAMS: &[ParamSpec] = &[
     ParamSpec::log("release_ms", "Release", 1.0, 5000.0, 250.0, "ms"),
     ParamSpec::log("cutoff", "Brightness", 100.0, 20000.0, 5000.0, "Hz"),
     ParamSpec::linear("volume_db", "Volume", -40.0, 6.0, -8.0, "dB"),
+    // Added in 0.9. At their defaults the synth sounds as it did before.
+    ParamSpec::choice("wave2", "Second wave", SECOND_WAVES),
+    ParamSpec::linear("detune", "Detune", 0.0, 50.0, 0.0, "cents"),
+    ParamSpec::linear("sub", "Sub", 0.0, 1.0, 0.0, ""),
+    ParamSpec::linear("resonance", "Resonance", 0.0, 1.0, 0.0, ""),
+    ParamSpec::linear("tone_env", "Tone envelope", 0.0, 1.0, 0.0, ""),
+    ParamSpec::linear("vibrato", "Vibrato", 0.0, 1.0, 0.0, ""),
+    ParamSpec::linear("width", "Width", 0.0, 1.0, 0.0, ""),
 ];
+
+/// A ready-made sound: the settings that differ from the defaults.
+pub struct Sound {
+    pub name: &'static str,
+    pub settings: &'static [(&'static str, f32)],
+}
+
+/// The synth's ready-made sounds, in the order they are offered.
+pub const SYNTH_SOUNDS: &[Sound] = &[
+    Sound {
+        name: "Keys",
+        settings: &[
+            ("wave", 2.0),
+            ("attack_ms", 2.0),
+            ("decay_ms", 1200.0),
+            ("sustain", 0.25),
+            ("release_ms", 300.0),
+            ("cutoff", 3500.0),
+            ("wave2", 4.0),
+            ("detune", 6.0),
+            ("tone_env", 0.3),
+            ("width", 0.3),
+        ],
+    },
+    Sound {
+        name: "Pluck",
+        settings: &[
+            ("attack_ms", 1.0),
+            ("decay_ms", 350.0),
+            ("sustain", 0.0),
+            ("release_ms", 200.0),
+            ("cutoff", 1200.0),
+            ("resonance", 0.2),
+            ("tone_env", 0.7),
+            ("width", 0.4),
+        ],
+    },
+    Sound {
+        name: "Lead",
+        settings: &[
+            ("wave", 1.0),
+            ("sustain", 0.8),
+            ("release_ms", 150.0),
+            ("cutoff", 4000.0),
+            ("wave2", 1.0),
+            ("detune", 10.0),
+            ("resonance", 0.3),
+            ("vibrato", 0.3),
+        ],
+    },
+    Sound {
+        name: "Pad",
+        settings: &[
+            ("attack_ms", 600.0),
+            ("decay_ms", 1500.0),
+            ("sustain", 0.8),
+            ("release_ms", 1500.0),
+            ("cutoff", 2000.0),
+            ("volume_db", -12.0),
+            ("wave2", 1.0),
+            ("detune", 14.0),
+            ("width", 0.8),
+        ],
+    },
+    Sound {
+        name: "Bass",
+        settings: &[
+            ("attack_ms", 2.0),
+            ("decay_ms", 400.0),
+            ("sustain", 0.5),
+            ("release_ms", 80.0),
+            ("cutoff", 800.0),
+            ("sub", 0.7),
+            ("resonance", 0.25),
+            ("tone_env", 0.4),
+        ],
+    },
+    Sound {
+        name: "Organ",
+        settings: &[
+            ("wave", 3.0),
+            ("attack_ms", 3.0),
+            ("decay_ms", 100.0),
+            ("sustain", 1.0),
+            ("release_ms", 60.0),
+            ("cutoff", 8000.0),
+            ("wave2", 3.0),
+            ("detune", 3.0),
+            ("sub", 0.6),
+            ("vibrato", 0.15),
+        ],
+    },
+    Sound {
+        name: "Strings",
+        settings: &[
+            ("attack_ms", 250.0),
+            ("decay_ms", 800.0),
+            ("sustain", 0.85),
+            ("release_ms", 700.0),
+            ("cutoff", 3000.0),
+            ("wave2", 1.0),
+            ("detune", 9.0),
+            ("vibrato", 0.2),
+            ("width", 0.6),
+        ],
+    },
+    Sound {
+        name: "Bell",
+        settings: &[
+            ("wave", 3.0),
+            ("attack_ms", 1.0),
+            ("decay_ms", 2500.0),
+            ("sustain", 0.0),
+            ("release_ms", 1800.0),
+            ("cutoff", 9000.0),
+            ("wave2", 4.0),
+            ("detune", 40.0),
+            ("tone_env", 0.5),
+            ("width", 0.5),
+        ],
+    },
+];
+
+/// How fast vibrato wobbles, in Hz, and how far at most, in semitones.
+const VIBRATO_HZ: f32 = 5.5;
+const VIBRATO_DEPTH: f32 = 0.4;
+/// How many octaves above the cutoff a note starts at full tone envelope.
+const TONE_OCTAVES: f32 = 5.0;
+/// How sharp the resonant peak is, and how much of it full resonance adds.
+const PEAK_Q: f32 = 4.0;
+const PEAK_LEVEL: f32 = 0.4;
+/// How far left or right a note goes at full width.
+const MOST_PAN: f32 = 0.7;
 
 /// Notes that can sound at once. A new note beyond this takes the oldest one's place.
 const VOICES: usize = 16;
@@ -23,9 +166,8 @@ const VOICES: usize = 16;
 const EVENTS: usize = 256;
 /// How far the pitch wheel goes, in semitones.
 const BEND_SEMITONES: f32 = 2.0;
-/// Vibrato with the mod wheel all the way: its speed and depth in semitones.
-const VIBRATO_HZ: f32 = 5.5;
-const VIBRATO_SEMITONES: f32 = 0.5;
+/// How far the mod wheel's vibrato goes with the wheel all the way, in semitones.
+const WHEEL_SEMITONES: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -48,10 +190,36 @@ struct Voice {
     age: u64,
     /// The key is up and only the pedal keeps it sounding.
     pedalled: bool,
+    /// The second wave's and the sub's phases.
+    phase2: f32,
+    phase_sub: f32,
+    /// The note's own low-pass, two poles.
+    low: [f32; 2],
+    /// The resonant peak's filter.
+    peak: [f32; 2],
+    /// The tone envelope: 1 when the note starts, falling to 0.
+    bright: f32,
+    /// Where it sits, from -1 (left) to 1 (right), before width.
+    side: f32,
 }
 
 impl Voice {
-    const SILENT: Voice = Voice { pitch: 0, gain: 0.0, phase: 0.0, step: 0.0, level: 0.0, stage: Stage::Off, age: 0, pedalled: false };
+    const SILENT: Voice = Voice {
+        pitch: 0,
+        gain: 0.0,
+        phase: 0.0,
+        step: 0.0,
+        level: 0.0,
+        stage: Stage::Off,
+        age: 0,
+        pedalled: false,
+        phase2: 0.0,
+        phase_sub: 0.0,
+        low: [0.0; 2],
+        peak: [0.0; 2],
+        bright: 0.0,
+        side: 0.0,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -71,19 +239,29 @@ pub(crate) struct Synth {
     release_seconds: f32,
     /// One-pole low-pass coefficient, used twice.
     cutoff: Smoothed,
+    cutoff_hz: f32,
     volume: Smoothed,
+    /// Index into [`WAVES`], or none.
+    wave2: Option<usize>,
+    /// The second wave's pitch over the first's.
+    detune_ratio: f32,
+    sub: f32,
+    resonance: f32,
+    tone_env: f32,
+    /// What the tone envelope keeps of itself each sample.
+    bright_fall: f32,
+    vibrato: f32,
+    vibrato_phase: f32,
+    width: f32,
     voices: [Voice; VOICES],
     events: [Event; EVENTS],
     pending: usize,
     started: u64,
-    low: [f32; 2],
     pedal: bool,
     /// What the pitch wheel multiplies every frequency by.
     bend: f32,
     /// The mod wheel, 0 to 1.
-    vibrato: f32,
-    /// Where the vibrato's wave is, 0 to 1.
-    wobble: f32,
+    wheel: f32,
     expression: Smoothed,
 }
 
@@ -100,16 +278,24 @@ impl Synth {
             release: 0.0,
             release_seconds: 0.25,
             cutoff: Smoothed::new(0.01, sample_rate),
+            cutoff_hz: 5000.0,
             volume: Smoothed::new(0.01, sample_rate),
+            wave2: None,
+            detune_ratio: 1.0,
+            sub: 0.0,
+            resonance: 0.0,
+            tone_env: 0.0,
+            bright_fall: 0.0,
+            vibrato: 0.0,
+            vibrato_phase: 0.0,
+            width: 0.0,
             voices: [Voice::SILENT; VOICES],
             events: [Event { offset: 0, message: [0; 3] }; EVENTS],
             pending: 0,
             started: 0,
-            low: [0.0; 2],
             pedal: false,
             bend: 1.0,
-            vibrato: 0.0,
-            wobble: 0.0,
+            wheel: 0.0,
             expression,
         })
     }
@@ -128,6 +314,8 @@ impl Synth {
             .position(|v| v.stage == Stage::Off)
             .unwrap_or_else(|| (0..VOICES).min_by_key(|&i| self.voices[i].age).unwrap_or(0));
         let velocity = f32::from(velocity.min(127)) / 127.0;
+        // Notes take turns to the left and the right, for width.
+        let side = if self.started % 2 == 0 { 1.0 } else { -1.0 };
         self.voices[slot] = Voice {
             pitch,
             gain: velocity * velocity,
@@ -137,6 +325,12 @@ impl Synth {
             stage: Stage::Attack,
             age: self.started,
             pedalled: false,
+            phase2: 0.0,
+            phase_sub: 0.0,
+            low: [0.0; 2],
+            peak: [0.0; 2],
+            bright: 1.0,
+            side,
         };
     }
 
@@ -166,7 +360,7 @@ impl Synth {
             0x90 if second > 0 => self.start(first, second),
             0x80 | 0x90 => self.stop(first),
             0xB0 => match first {
-                1 => self.vibrato = f32::from(second.min(127)) / 127.0,
+                1 => self.wheel = f32::from(second.min(127)) / 127.0,
                 11 => {
                     let level = f32::from(second.min(127)) / 127.0;
                     self.expression.set(level * level);
@@ -228,8 +422,23 @@ impl Effect for Synth {
         self.release = self.rate(v[4]);
         self.release_seconds = v[4] * 0.001;
         let cutoff = v[5].min(self.sample_rate * 0.45);
+        self.cutoff_hz = cutoff;
         self.cutoff.set(1.0 - (-std::f32::consts::TAU * cutoff / self.sample_rate).exp());
         self.volume.set(db_to_gain(v[6]));
+        // Older projects have none of these: they take their defaults.
+        let extra = |i: usize| v.get(i).copied().unwrap_or(0.0);
+        self.wave2 = match extra(7).round() as usize {
+            0 => None,
+            n => Some((n - 1).min(WAVES.len() - 1)),
+        };
+        self.detune_ratio = 2_f32.powf(extra(8) / 1200.0);
+        self.sub = extra(9);
+        self.resonance = extra(10);
+        self.tone_env = extra(11);
+        // Brightness falls over about the decay time.
+        self.bright_fall = (-1.0 / (v[2] * 0.001 * self.sample_rate).max(1.0)).exp();
+        self.vibrato = extra(12);
+        self.width = extra(13) * MOST_PAN;
     }
 
     fn note(&mut self, offset: usize, pitch: u8, velocity: u8) {
@@ -246,7 +455,7 @@ impl Effect for Synth {
         self.pending = 0;
         self.pedal = false;
         self.bend = 1.0;
-        self.vibrato = 0.0;
+        self.wheel = 0.0;
         self.expression.set(1.0);
         for voice in &mut self.voices {
             voice.pedalled = false;
@@ -259,18 +468,22 @@ impl Effect for Synth {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         let mut next = 0;
+        let tau = std::f32::consts::TAU;
         for i in 0..frames {
             while next < self.pending && self.events[next].offset <= i {
                 self.apply(self.events[next]);
                 next += 1;
             }
-            let mut tune = self.bend;
-            if self.vibrato > 0.0 {
-                self.wobble = (self.wobble + VIBRATO_HZ / self.sample_rate).fract();
-                let semitones = self.vibrato * VIBRATO_SEMITONES * (self.wobble * std::f32::consts::TAU).sin();
-                tune *= 2_f32.powf(semitones / 12.0);
+            // Vibrato, the sound's own and the mod wheel's, and the pitch wheel
+            // bend every note alike.
+            let mut bend = self.bend;
+            let depth = self.vibrato * VIBRATO_DEPTH + self.wheel * WHEEL_SEMITONES;
+            if depth > 0.0 {
+                self.vibrato_phase = (self.vibrato_phase + VIBRATO_HZ / self.sample_rate).fract();
+                bend *= 2_f32.powf(depth * (self.vibrato_phase * tau).sin() / 12.0);
             }
-            let mut sum = 0.0;
+            let a = self.cutoff.tick();
+            let (mut sum_left, mut sum_right) = (0.0, 0.0);
             for voice in self.voices.iter_mut().filter(|v| v.stage != Stage::Off) {
                 match voice.stage {
                     Stage::Attack => {
@@ -297,19 +510,55 @@ impl Effect for Synth {
                     }
                     Stage::Off => {}
                 }
-                let step = (voice.step * tune).min(0.49);
-                sum += oscillator(self.wave, voice.phase, step) * voice.level * voice.gain;
+                let step = (voice.step * bend).min(0.49);
+                let mut wave = oscillator(self.wave, voice.phase, step);
+                if let Some(second) = self.wave2 {
+                    let step2 = (step * self.detune_ratio).min(0.49);
+                    wave = (wave + oscillator(second, voice.phase2, step2)) * 0.6;
+                    voice.phase2 = (voice.phase2 + step2).fract();
+                }
+                if self.sub > 0.0 {
+                    wave += self.sub * (voice.phase_sub * tau).sin();
+                    voice.phase_sub = (voice.phase_sub + step * 0.5).fract();
+                }
+                let input = wave * voice.level * voice.gain;
                 voice.phase += step;
                 if voice.phase >= 1.0 {
                     voice.phase -= 1.0;
                 }
+                // Each note through its own low-pass: the same as one for all
+                // of them, unless the tone envelope opens it per note.
+                let (a, hz) = if self.tone_env > 0.0 {
+                    let hz = (self.cutoff_hz * 2_f32.powf(self.tone_env * TONE_OCTAVES * voice.bright))
+                        .min(self.sample_rate * 0.45);
+                    voice.bright *= self.bright_fall;
+                    (1.0 - (-tau * hz / self.sample_rate).exp(), hz)
+                } else {
+                    (a, self.cutoff_hz)
+                };
+                voice.low[0] = flush(voice.low[0] + a * (input - voice.low[0]));
+                voice.low[1] = flush(voice.low[1] + a * (voice.low[0] - voice.low[1]));
+                let mut out = voice.low[1];
+                // Resonance: a peak at the cutoff beside the low-pass, from a
+                // filter that stays stable at any cutoff.
+                if self.resonance > 0.0 {
+                    let g = (std::f32::consts::PI * hz / self.sample_rate).tan();
+                    let k = 1.0 / PEAK_Q;
+                    let a1 = 1.0 / (1.0 + g * (g + k));
+                    let (a2, a3) = (g * a1, g * g * a1);
+                    let v3 = input - voice.peak[1];
+                    let v1 = a1 * voice.peak[0] + a2 * v3;
+                    let v2 = voice.peak[1] + a2 * voice.peak[0] + a3 * v3;
+                    voice.peak = [flush(2.0 * v1 - voice.peak[0]), flush(2.0 * v2 - voice.peak[1])];
+                    out += self.resonance * PEAK_LEVEL * v1;
+                }
+                let pan = voice.side * self.width;
+                sum_left += out * (1.0 - pan);
+                sum_right += out * (1.0 + pan);
             }
-            let a = self.cutoff.tick();
-            self.low[0] = flush(self.low[0] + a * (sum - self.low[0]));
-            self.low[1] = flush(self.low[1] + a * (self.low[0] - self.low[1]));
-            let out = self.low[1] * self.volume.tick() * self.expression.tick() * 0.3;
-            left[i] += out;
-            right[i] += out;
+            let gain = self.volume.tick() * self.expression.tick() * 0.3;
+            left[i] += sum_left * gain;
+            right[i] += sum_right * gain;
         }
         // Events past the end of a short block play at the start of the next.
         while next < self.pending {
@@ -338,12 +587,118 @@ mod tests {
     }
 
     fn play(synth: &mut dyn crate::Effect, frames: usize) -> Vec<f32> {
+        let (left, right) = play_stereo(synth, frames);
+        assert_eq!(left, right, "the synth is mono");
+        left
+    }
+
+    fn play_stereo(synth: &mut dyn crate::Effect, frames: usize) -> (Vec<f32>, Vec<f32>) {
         let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
         for (l, r) in left.chunks_mut(256).zip(right.chunks_mut(256)) {
             synth.process(l, r);
         }
-        assert_eq!(left, right, "the synth is mono");
-        left
+        (left, right)
+    }
+
+    /// The settings of a ready-made sound, as pairs for `make`.
+    fn sound(name: &str) -> Vec<(&'static str, f32)> {
+        super::SYNTH_SOUNDS.iter().find(|s| s.name == name).unwrap().settings.to_vec()
+    }
+
+    #[test]
+    fn every_sound_plays_cleanly_and_each_is_different() {
+        let mut heard = Vec::new();
+        for sound in super::SYNTH_SOUNDS {
+            for (id, value) in sound.settings {
+                let spec = super::SYNTH_PARAMS.iter().find(|p| p.id == *id).expect("a setting the synth has");
+                assert_eq!(spec.clamp(*value), *value, "{} sets {id} out of range", sound.name);
+            }
+            let mut synth = make("synth", &sound.settings);
+            for pitch in [36, 60, 64, 67, 96] {
+                synth.note(0, pitch, 110);
+            }
+            let (left, right) = play_stereo(synth.as_mut(), SR as usize);
+            let loudest = left.iter().chain(&right).fold(0.0_f32, |m, s| m.max(s.abs()));
+            assert!(loudest.is_finite() && loudest > 0.01 && loudest < 1.5, "{}: {loudest}", sound.name);
+            heard.push(left);
+        }
+        for (i, a) in heard.iter().enumerate() {
+            for b in &heard[i + 1..] {
+                assert_ne!(a, b, "two sounds sound the same");
+            }
+        }
+    }
+
+    #[test]
+    fn each_sound_is_known_by_its_settings_and_the_defaults_are_none() {
+        let spec = crate::find("synth").unwrap();
+        let named = |values: &[f32]| super::SYNTH_SOUNDS.iter().filter(|s| s.is(spec, values)).map(|s| s.name).collect::<Vec<_>>();
+        for sound in super::SYNTH_SOUNDS {
+            assert_eq!(named(&spec.resolve_params(&sound.params(spec))), [sound.name]);
+        }
+        assert!(named(&spec.resolve_params(&spec.default_params())).is_empty(), "the defaults are Custom");
+    }
+
+    #[test]
+    fn every_setting_at_its_limits_stays_stable() {
+        let ends = |pick: fn(&crate::ParamSpec) -> f32| -> Vec<(&'static str, f32)> {
+            super::SYNTH_PARAMS.iter().filter(|p| p.id != "volume_db").map(|p| (p.id, pick(p))).collect()
+        };
+        for settings in [ends(|p| p.max), ends(|p| p.min)] {
+            let mut synth = make("synth", &settings);
+            for pitch in [0, 24, 60, 100, 127] {
+                synth.note(0, pitch, 127);
+            }
+            let (left, right) = play_stereo(synth.as_mut(), SR as usize / 2);
+            let loudest = left.iter().chain(&right).fold(0.0_f32, |m, s| m.max(s.abs()));
+            assert!(loudest.is_finite() && loudest < 4.0, "{loudest}");
+        }
+    }
+
+    #[test]
+    fn width_spreads_notes_and_the_sub_adds_an_octave_below() {
+        let mut synth = make("synth", &[("width", 1.0)]);
+        synth.note(0, 60, 100);
+        synth.note(0, 64, 100);
+        let (left, right) = play_stereo(synth.as_mut(), 4096);
+        assert_ne!(left, right);
+
+        let low = |sub: f32| {
+            let mut synth = make("synth", &[("wave", 3.0), ("cutoff", 20_000.0), ("sub", sub), ("sustain", 1.0)]);
+            synth.note(0, 69, 100);
+            play(synth.as_mut(), SR as usize)
+        };
+        // How much of a tone at `hz` there is.
+        let at = |s: &[f32], hz: f32| {
+            let w = std::f32::consts::TAU * hz / SR as f32;
+            let (c, d) = s.iter().enumerate().fold((0.0, 0.0), |(c, d), (i, x)| (c + x * (w * i as f32).cos(), d + x * (w * i as f32).sin()));
+            (c * c + d * d).sqrt() / s.len() as f32
+        };
+        let (without, with) = (low(0.0), low(1.0));
+        assert!(at(&without, 220.0) < 0.001);
+        assert!(at(&with, 220.0) > at(&with, 440.0) * 0.5, "the sub is an octave below");
+    }
+
+    #[test]
+    fn the_tone_envelope_starts_bright_and_falls() {
+        let pluck = |tone: f32| {
+            let mut settings = sound("Pluck");
+            settings.push(("tone_env", tone));
+            settings.push(("width", 0.0));
+            let mut synth = make("synth", &settings);
+            synth.note(0, 48, 120);
+            play(synth.as_mut(), SR as usize)
+        };
+        // The share of high harmonics: the energy of the curve's bends.
+        let edge = |s: &[f32]| {
+            let bends: f32 = s.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).powi(2)).sum();
+            bends / s.iter().map(|x| x * x).sum::<f32>().max(1e-12)
+        };
+        let (plain, toned) = (pluck(0.0), pluck(1.0));
+        let (start, late) = (480..2880, 36_000..38_400);
+        let (first, plain_first, after) = (edge(&toned[start.clone()]), edge(&plain[start]), edge(&toned[late]));
+        assert!(first > plain_first * 3.0, "brighter at first: {first} against {plain_first}");
+        assert!(after < first * 0.5, "and duller after: {after} against {first}");
     }
 
     #[test]

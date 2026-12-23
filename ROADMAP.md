@@ -41,7 +41,7 @@ MIDI items, a piano roll, MIDI keyboard recording, `.mid` import, a built-in
 synth and VST3 and CLAP instruments work today. Next:
 
 - Sustain pedal, pitch bend and controllers, from a keyboard and in files.
-- A sampler, and more sounds in the synth.
+- Saving your own synth sounds, and key zones for the sampler.
 - Quantize, and drawing several notes in one drag.
 - Export MIDI items as `.mid` files.
 

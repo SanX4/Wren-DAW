@@ -1753,6 +1753,108 @@ fn paths(h: &Harness) -> Vec<PathBuf> {
 }
 
 #[test]
+fn a_new_song_gets_a_project_of_its_own_and_is_listed_under_songs() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, source) = song_with_outside_audio(&folder.0);
+    let projects = folder.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    h.app.settings.projects_dir = Some(projects.clone());
+    let ctx = h.ctx.clone();
+    h.app.perform(dialogs::Pending::NewSong(source.clone()), &ctx);
+    let root = projects.join("hit");
+    let file = root.join("Saves").join("hit.wren");
+    assert_eq!(h.app.session.path.as_deref(), Some(file.as_path()));
+    wait_until(&mut h, "reading the song", |h| h.app.session.project.song.is_some());
+    assert_eq!(paths(&h), [root.join("Imported audio").join("hit.wav")], "the song is copied in");
+    assert!(!h.app.session.is_dirty(), "saved with the song in it");
+    let saved = ld_core::persist::load(&file).unwrap();
+    assert!(saved.song.is_some());
+    let first = &h.app.settings.practice_songs[0];
+    assert_eq!((first.project.as_path(), first.song.as_str()), (file.as_path(), "hit"));
+
+    // The same file again makes another project beside it.
+    h.app.perform(dialogs::Pending::NewSong(source), &ctx);
+    assert_eq!(h.app.session.path.as_deref(), Some(projects.join("hit 2").join("Saves").join("hit 2.wren").as_path()));
+    wait_until(&mut h, "reading the song", |h| h.app.session.project.song.is_some());
+    assert_eq!(h.app.settings.practice_songs.len(), 2);
+}
+
+#[test]
+fn renaming_a_project_moves_its_folder_and_everything_follows() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, source) = song_with_outside_audio(&folder.0);
+    let projects = folder.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    h.app.settings.projects_dir = Some(projects.clone());
+    let ctx = h.ctx.clone();
+    h.app.perform(dialogs::Pending::NewSong(source), &ctx);
+    wait_until(&mut h, "reading the song", |h| h.app.session.project.song.is_some());
+    let old = projects.join("hit").join("Saves").join("hit.wren");
+    assert_eq!(h.app.session.path.as_deref(), Some(old.as_path()));
+    // An unsaved change, and an undo step that names the audio.
+    h.app.change_song("Change loop", |p| p.set_song_range(0.0, 0.5));
+    h.settle();
+
+    h.app.name_anew();
+    let Some(dialogs::Dialog::NewProject(mut form)) = h.app.dialog.take() else { panic!("no name is asked for") };
+    assert_eq!(form.name, "hit");
+    form.name = "Hit me".into();
+    h.app.dialog = h.app.make_project(form, &ctx);
+    assert!(h.app.dialog.is_none());
+    h.settle();
+
+    let root = projects.join("Hit me");
+    let file = root.join("Saves").join("Hit me.wren");
+    assert_eq!(h.app.session.path.as_deref(), Some(file.as_path()));
+    assert!(file.is_file() && !projects.join("hit").exists());
+    assert_eq!(paths(&h), [root.join("Imported audio").join("hit.wav")]);
+    assert!(h.app.session.is_dirty(), "the change is still to be saved");
+    assert_eq!(h.app.settings.practice_songs[0].project, file);
+    assert!(h.app.audio.library.get(&root.join("Imported audio").join("hit.wav")).is_some(), "not read again");
+    h.ctrl(Key::Z);
+    assert_eq!(paths(&h), [root.join("Imported audio").join("hit.wav")], "undo knows the new place too");
+
+    // The name in use is refused, and nothing moves.
+    std::fs::create_dir(projects.join("Taken")).unwrap();
+    h.app.name_anew();
+    let Some(dialogs::Dialog::NewProject(mut form)) = h.app.dialog.take() else { panic!() };
+    form.name = "Taken".into();
+    h.app.dialog = h.app.make_project(form, &ctx);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::NewProject(_))), "it says why and can be changed");
+    assert_eq!(h.app.session.path.as_deref(), Some(file.as_path()));
+}
+
+#[test]
+fn clean_up_lists_only_audio_that_nothing_needs() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, source) = song_with_outside_audio(&folder.0);
+    let projects = folder.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    h.app.settings.projects_dir = Some(projects.clone());
+    let ctx = h.ctx.clone();
+    h.app.perform(dialogs::Pending::NewSong(source.clone()), &ctx);
+    wait_until(&mut h, "reading the song", |h| h.app.session.project.song.is_some());
+    let root = projects.join("hit");
+    let spare = root.join("Recordings").join("old take.wav");
+    std::fs::copy(&source, &spare).unwrap();
+    std::fs::write(root.join("Recordings").join("notes.txt"), "not audio").unwrap();
+
+    h.app.show_clean_up();
+    let Some(dialogs::Dialog::CleanUp(form)) = h.app.dialog.take() else { panic!("no clean-up window") };
+    assert_eq!(form.listed(), [spare.clone()], "the song stays, and only audio is offered");
+
+    // The spare file brought in and then removed is still an undo step away.
+    let track = h.app.session.project.tracks[0].id;
+    h.app.import_files(vec![spare.clone()], Some(track), 0.0);
+    wait_until(&mut h, "the import", |h| h.app.session.project.media.len() == 2);
+    h.ctrl(Key::Z);
+    h.app.show_clean_up();
+    let Some(dialogs::Dialog::CleanUp(form)) = h.app.dialog.take() else { panic!() };
+    assert!(form.listed().is_empty(), "undo may bring it back");
+    assert!(spare.is_file());
+}
+
+#[test]
 fn audio_imported_into_a_saved_project_is_copied_into_its_folder() {
     let folder = crate::recovery::tests::TempDir::new();
     let song = folder.0.join("song");
@@ -2098,6 +2200,56 @@ fn wait_for_the_slowed_copy(h: &mut Harness) -> std::sync::Arc<LoadedMedia> {
         std::thread::sleep(Duration::from_millis(5));
         h.frame(Vec::new());
     }
+}
+
+#[test]
+fn the_song_speed_trainer_steps_up_as_the_loop_goes_round_and_holds() {
+    let mut h = practising();
+    h.app.change_song("Change loop", |p| p.set_song_range(0.0, 1.0));
+    let trainer = ld_core::SongTrainer { enabled: true, from: 0.5, to: 0.7, step: 0.1, every: 1 };
+    h.app.change_song("Change Speed Trainer", |p| p.set_song_trainer(trainer));
+    h.settle();
+    assert_eq!(h.app.song_play_speed(), Some((0.5, true)));
+    let made = |h: &Harness, speed: f64| {
+        let project = &h.app.session.project;
+        let clip = project.song_clip_at(speed).unwrap();
+        h.app.audio.library.has_stretched(&ld_engine::StretchKey::of(&project.song_media().unwrap().path, &clip))
+    };
+    wait_until(&mut h, "the first speed's slowed copy", |h| made(h, 0.5));
+
+    h.app.toggle_song();
+    let mut heard = vec![0.5];
+    let began = Instant::now();
+    while heard.len() < 3 {
+        assert!(began.elapsed() < Duration::from_secs(30), "the trainer stopped at {heard:?}");
+        std::thread::sleep(Duration::from_millis(1));
+        h.frame(Vec::new());
+        let (speed, _) = h.app.song_play_speed().unwrap();
+        if (speed - heard[heard.len() - 1]).abs() > 1e-9 {
+            heard.push(speed);
+        }
+    }
+    close(heard[1], 0.6, 1e-9);
+    close(heard[2], 0.7, 1e-9);
+    // The target holds, and the song's own speed was never touched.
+    for _ in 0..150 {
+        h.frame(Vec::new());
+    }
+    close(h.app.song_play_speed().unwrap().0, 0.7, 1e-9);
+    assert_eq!(h.app.session.project.song.as_ref().unwrap().speed, 1.0);
+    assert_eq!(h.app.session.undo_label(), Some("Change Speed Trainer"));
+
+    // A change to the song starts the run over.
+    h.app.change_song("Change loop", |p| p.set_song_range(0.0, 1.5));
+    h.frame(Vec::new());
+    close(h.app.song_play_speed().unwrap().0, 0.5, 1e-9);
+
+    // Stopped, Play loop starts from the first speed again; Record uses the
+    // Speed row's.
+    h.app.toggle_song();
+    h.settle();
+    assert!(!h.app.playing);
+    assert_eq!(h.app.song_play_speed(), Some((0.5, true)));
 }
 
 #[test]
@@ -2484,4 +2636,42 @@ fn an_export_says_which_plugin_it_loads_before_the_window_stands_still() {
     let told = &h.app.status.as_ref().unwrap().0;
     assert!(told.contains("Amp:") && told.contains("Cab:"), "{told}");
     assert!(!file.is_file());
+}
+
+#[test]
+fn a_sampler_takes_a_short_sound_into_the_project_and_turns_a_long_one_down() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, _, source) = song_with_outside_audio(&folder.0);
+    let projects = folder.0.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    h.app.settings.projects_dir = Some(projects.clone());
+    let ctx = h.ctx.clone();
+    h.app.perform(dialogs::Pending::NewSong(source), &ctx);
+    wait_until(&mut h, "reading the song", |h| h.app.session.project.song.is_some());
+    let track = h.app.session.add_track();
+    let sampler = h.app.session.set_instrument(track, "sampler", None).unwrap();
+    h.settle();
+
+    let long = folder.0.join("library").join("long.wav");
+    let minute = AudioData::new(vec![vec![0.1; RATE as usize * 61]], RATE);
+    ld_media::write_wav(&long, &minute, ld_media::WavFormat::Pcm16).unwrap();
+    h.app.choose_sample(sampler, long);
+    wait_until(&mut h, "reading the long sound", |h| h.app.status.as_ref().is_some_and(|s| s.2));
+    let (message, ..) = h.app.status.clone().unwrap();
+    assert!(message.contains("long.wav is 1:01 long") && message.contains("up to a minute"), "{message}");
+    assert_eq!(h.app.session.project.fx_slot(sampler).unwrap().sample, None);
+    let imported = projects.join("hit").join("Imported audio");
+    assert!(!imported.join("long.wav").exists(), "a sound turned down is not copied in");
+
+    let kick = folder.0.join("library").join("kick.wav");
+    ld_media::write_wav(&kick, &AudioData::new(vec![vec![0.5; RATE as usize / 4]], RATE), ld_media::WavFormat::Pcm16).unwrap();
+    h.app.choose_sample(sampler, kick);
+    wait_until(&mut h, "reading the kick", |h| h.app.session.project.fx_slot(sampler).unwrap().sample.is_some());
+    let project = &h.app.session.project;
+    let media = project.media(project.fx_slot(sampler).unwrap().sample.unwrap()).unwrap();
+    assert_eq!(media.path, imported.join("kick.wav"), "copied into the project folder");
+    assert!(h.app.audio.library.get(&media.path).is_some(), "and read, for the engine to play");
+    assert_eq!(h.app.session.undo_label(), Some("Choose sampler sound"));
+    h.app.session.undo();
+    assert_eq!(h.app.session.project.fx_slot(sampler).unwrap().sample, None);
 }

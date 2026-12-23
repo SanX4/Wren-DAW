@@ -295,6 +295,7 @@ impl Project {
             name,
             sidechain: None,
             instrument: true,
+            sample: None,
         };
         let t = self.track_mut(track)?;
         if t.has_instrument() {

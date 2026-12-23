@@ -120,6 +120,11 @@ impl History {
         entries.map(|e| &mut e.project).for_each(change);
     }
 
+    /// Every project an undo or redo step holds.
+    pub fn projects(&self) -> impl Iterator<Item = &Project> {
+        self.undo.iter().chain(&self.redo).chain(&self.pending).map(|e| &e.project)
+    }
+
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();

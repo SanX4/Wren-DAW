@@ -84,6 +84,31 @@ impl Controller {
         options: LiveOptions,
         plugins: &mut dyn EffectProvider,
     ) -> bool {
+        self.send_graph(project, library, options, plugins, false)
+    }
+
+    /// Like [`Controller::update_with_plugins`], but what is sent takes over
+    /// when the playhead next goes back round the loop, so that a new speed
+    /// for the loop starts on its first sample. While not playing round a
+    /// loop it takes over at once. [`Shared::loop_wraps`] says when it has.
+    pub fn update_at_loop(
+        &mut self,
+        project: &Project,
+        library: &MediaLibrary,
+        options: LiveOptions,
+        plugins: &mut dyn EffectProvider,
+    ) -> bool {
+        self.send_graph(project, library, options, plugins, true)
+    }
+
+    fn send_graph(
+        &mut self,
+        project: &Project,
+        library: &MediaLibrary,
+        options: LiveOptions,
+        plugins: &mut dyn EffectProvider,
+        at_loop: bool,
+    ) -> bool {
         assert_eq!(library.sample_rate(), self.sample_rate, "library and engine rates differ");
         self.collect_garbage();
         if self.commands.slots() <= RESERVED_SLOTS {
@@ -105,7 +130,8 @@ impl Controller {
         let (graph, live) = compile(project, &mut context);
         self.unavailable = context.unavailable;
         let plan = graph.disk_plan();
-        let sent = self.commands.push(Command::Graph(Box::new(graph))).is_ok();
+        let command = if at_loop { Command::GraphAtLoop(Box::new(graph)) } else { Command::Graph(Box::new(graph)) };
+        let sent = self.commands.push(command).is_ok();
         if sent {
             self.live_fx = live;
             if let Some(streamer) = &mut self.streamer {

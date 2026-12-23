@@ -33,6 +33,8 @@ pub struct Shared {
     /// The beat of the count-in being heard, from 1; 0 when there is none.
     pub(crate) count_in_beat: AtomicU32,
     pub(crate) callbacks: AtomicU64,
+    /// Times the playhead has gone back round the loop since the engine started.
+    pub(crate) loop_wraps: AtomicU64,
     /// The loudest sample of each input channel since it was last asked for,
     /// as `f32` bits. These are never negative, so the bits order as the
     /// values do.
@@ -71,6 +73,7 @@ impl Default for Shared {
             monitor_queue: AtomicU32::new(0),
             count_in_beat: AtomicU32::new(0),
             callbacks: AtomicU64::new(0),
+            loop_wraps: AtomicU64::new(0),
             input_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             practice_running: AtomicBool::new(false),
             practice_at_target: AtomicBool::new(false),
@@ -93,6 +96,15 @@ impl Shared {
     /// Share of the available time the output callback is using, from 0 to 1.
     pub fn cpu_load(&self) -> f32 {
         self.load_permille.load(Relaxed) as f32 / 1000.0
+    }
+
+    /// Times the playhead has gone back round the loop since the engine
+    /// started: a graph sent with [`Controller::update_at_loop`] takes over at
+    /// one of these.
+    ///
+    /// [`Controller::update_at_loop`]: crate::Controller::update_at_loop
+    pub fn loop_wraps(&self) -> u64 {
+        self.loop_wraps.load(Acquire)
     }
 
     /// Frames in the most recent output callback.

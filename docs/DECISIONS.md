@@ -68,3 +68,20 @@ at any size. The files and rules are in [the logo kit](../brand/README.md).
 Wren looks for a new version by itself but never downloads or closes by itself: a person may be on a
 slow connection, or about to record. The installed copy runs the same setup program as before, so
 there is one way to install. It uses what Windows already has, and no updater library.
+
+## 15. Each song has a project of its own
+A song is practised with its loops, speed, takes and guitar sound, which are what a project already
+keeps, saves, backs up and restores. Several songs in one project would mean a second kind of
+project inside the first. The **Songs** menu makes moving between them one click, and each song's
+takes stay in its own folder.
+
+## 16. Clean-up only moves files to the Recycle Bin, and asks first
+Recordings cannot be made again, so Wren never deletes one for good. Clean-up lists files only when
+it can read every saved version of the project, and keeps anything named by any version, undo step,
+the clipboard or the recovery copy. The list is worked out again just before moving, and a drive
+with no Recycle Bin is refused up front.
+
+## 17. A sampler's sound is a project file
+The sampler's file is copied in and named like any imported audio, so collecting, finding missing
+files and clean-up treat it the same way, with nothing to learn. The sound is held whole in memory,
+so it is limited to a minute.

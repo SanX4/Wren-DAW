@@ -58,7 +58,7 @@ impl From<serde_json::Error> for PersistError {
 pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
     let mut stored = project.clone();
     // The oldest format that holds everything, so older builds open what they can.
-    stored.format_version = if project.has_controls() {
+    stored.format_version = if project.needs_format_6() {
         6
     } else if project.song.is_some() {
         5
@@ -293,6 +293,7 @@ pub(crate) fn sanitize(project: &mut Project) {
             slot.params.retain(|_, v| v.is_finite());
             // Only a track's first effect can be its instrument.
             slot.instrument &= index == 0;
+            slot.sample = slot.sample.filter(|m| media_ids.contains(m));
         }
     }
     for slot in &mut project.master.fx {
@@ -610,6 +611,46 @@ pub(crate) mod tests {
         let clip = loaded.song_clip().unwrap();
         assert_eq!((clip.offset, clip.speed, clip.part), (100.0, 0.7, Some((99.5, 112.5))));
         assert_eq!(loaded.loop_region, Some(Region::new(0.0, 12.0 / 0.7)));
+    }
+
+    #[test]
+    fn more_than_twelve_loops_need_format_6() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = Project::default();
+        let media = project.add_media(dir.0.join("audio").join("practice.wav"), 180.0, 2, 44_100);
+        project.open_song(media);
+        while project.song.as_ref().unwrap().loops.len() < 12 {
+            project.add_song_loop();
+        }
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 5, "Wren 0.8 keeps twelve loops");
+        project.add_song_loop();
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 6, "Wren 0.8 would cut the thirteenth when saving");
+        assert_eq!(load(&file).unwrap().song.unwrap().loops.len(), 13);
+    }
+
+    #[test]
+    fn a_sampler_keeps_its_sound_in_format_6_and_a_lost_reference_is_dropped() {
+        let dir = TempDir::new();
+        let file = dir.0.join("sampler.wren");
+        let mut project = Project::default();
+        let track = project.add_track("drums");
+        let sampler = project.set_instrument(track, "sampler", None).unwrap();
+        save(&project, &file).unwrap();
+        assert!(format_of(&file) < 6, "a sampler without a sound reads in Wren 0.8");
+        let media = project.add_media(dir.0.join("Imported audio").join("kick.wav"), 0.4, 1, 48_000);
+        project.fx_slot_mut(sampler).unwrap().sample = Some(media);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 6, "Wren 0.8 would drop the sound when saving");
+        let back = load(&file).unwrap();
+        assert_eq!(back.fx_slot(sampler).unwrap().sample, Some(media));
+        assert_eq!(crate::files::used_media(&back).len(), 1, "the sound counts as used, to collect and find");
+
+        project.media.clear();
+        sanitize(&mut project);
+        assert_eq!(project.fx_slot(sampler).unwrap().sample, None);
     }
 
     #[test]

@@ -8,5 +8,6 @@ pub mod recovery;
 pub mod session;
 pub mod settings;
 pub mod stretcher;
+pub mod trash;
 pub mod ui;
 pub mod update;

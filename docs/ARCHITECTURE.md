@@ -298,7 +298,15 @@ they do for any clip.
   not in the project; the clip is left as the file has it, and `apply_song`
   puts it back when it is missing.
 - **File format.** A song needs format 5, so that an earlier build refuses the
-  file rather than dropping the loops when it saves.
+  file rather than dropping the loops when it saves. More than 12 loops, a
+  sampler with a sound (`FxSlot::sample`) or both need format 6
+  (`Project::needs_format_6`).
+- **Speed Trainer.** `song_trainer.rs` keeps the playing speed apart from the
+  saved one (`App::song_play_speed`) and has the next speed's stretched copy made
+  ahead. It sends that graph with `Controller::update_at_loop`: the processor
+  holds it in `next_graph` and takes it at the loop wrap, on the loop's first
+  sample, or at once when no loop is on. `Shared::loop_wraps` counts the wraps
+  the trainer goes by.
 
 ## MIDI
 
@@ -309,8 +317,13 @@ start inside the item are heard, cut at its end (`Clip::heard_notes`). The
 instrument is the first effect on the track, marked `FxSlot::instrument`;
 `move_fx` keeps it first and loading drops the mark anywhere else. `Effect` has
 `note`, `midi` (any other message) and `notes_off`, which the built-in synth
-(`ld-dsp/src/synth.rs`) and `ld-vst`'s plugin wrapper (to the host's MIDI
-input) implement; other effects ignore them.
+(`ld-dsp/src/synth.rs`), the
+sampler (`ld-dsp/src/sampler.rs`) and `ld-vst`'s plugin wrapper (to the host's
+MIDI input) implement; other effects ignore them. A sampler is given its sound
+when it is made (`Effect::set_sample`): the graph looks up the slot's
+`FxSlot::sample` in the media library, and the loaded audio's address is part of
+its `FxKey`, so a new sound makes a new instance and the audio thread never
+swaps buffers.
 
 The sustain pedal, pitch bend and controllers are `Clip::controls`, one value
 at a time each, number 128 being the pitch wheel. `Clip::heard_controls` sets

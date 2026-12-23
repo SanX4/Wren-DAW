@@ -16,7 +16,12 @@ pub const MAX_SONG_SPEED: f64 = 2.0;
 /// The shortest loop, in seconds of the file.
 pub const MIN_SONG_LOOP: f64 = 0.5;
 /// Most loops one song keeps.
-pub const MAX_SONG_LOOPS: usize = 12;
+pub const MAX_SONG_LOOPS: usize = 99;
+/// Most loops Wren 0.8 keeps: a song with more needs format 6.
+const OLD_SONG_LOOPS: usize = 12;
+/// Longest Speed Trainer step and most times round between steps.
+pub const MAX_TRAINER_STEP: f64 = 0.5;
+pub const MAX_TRAINER_EVERY: u32 = 99;
 /// Sound kept on each side of a loop when it is stretched, in seconds of the
 /// file, so that the ends of the copy are not cut dry.
 const MARGIN: f64 = 0.5;
@@ -29,6 +34,42 @@ impl PracticeSong {
     /// The loop that plays.
     pub fn current_loop(&self) -> &SongLoop {
         &self.loops[self.current.min(self.loops.len() - 1)]
+    }
+}
+
+impl SongTrainer {
+    /// The same settings, in range: speeds as [`fit_song_speed`] keeps them,
+    /// a step of at least 1 percent and at least one time round.
+    pub fn fitted(self) -> SongTrainer {
+        let step = if self.step.is_finite() { ((self.step * 100.0).round() / 100.0).clamp(0.01, MAX_TRAINER_STEP) } else { 0.05 };
+        SongTrainer {
+            enabled: self.enabled,
+            from: fit_song_speed(self.from),
+            to: fit_song_speed(self.to),
+            step,
+            every: self.every.clamp(1, MAX_TRAINER_EVERY),
+        }
+    }
+
+    /// The speed after `speed`: one step towards the target, never past it.
+    /// `None` at the target.
+    pub fn next_speed(&self, speed: f64) -> Option<f64> {
+        let t = self.fitted();
+        let speed = fit_song_speed(speed);
+        if (speed - t.to).abs() < 0.005 {
+            return None;
+        }
+        let next = if t.to > speed { (speed + t.step).min(t.to) } else { (speed - t.step).max(t.to) };
+        Some(fit_song_speed(next))
+    }
+
+    /// Every speed a run plays, from the first to the target.
+    pub fn speeds(&self) -> Vec<f64> {
+        let mut speeds = vec![self.fitted().from];
+        while let Some(next) = self.next_speed(*speeds.last().unwrap_or(&1.0)) {
+            speeds.push(next);
+        }
+        speeds
     }
 }
 
@@ -54,6 +95,34 @@ pub fn fit_song_speed(speed: f64) -> f64 {
 }
 
 impl Project {
+    /// Whether a build that reads up to format 5 would lose something when
+    /// saving this project.
+    pub fn needs_format_6(&self) -> bool {
+        self.song.as_ref().is_some_and(|s| s.loops.len() > OLD_SONG_LOOPS) || self.fx_slots().any(|f| f.sample.is_some()) || self.has_controls()
+    }
+
+    /// The song's clip as it would be at `speed`, without changing anything:
+    /// what the Speed Trainer plays next, so it can be made ready.
+    pub fn song_clip_at(&self, speed: f64) -> Option<Clip> {
+        let mut other = self.clone();
+        other.set_song_speed(speed);
+        other.song_clip().cloned()
+    }
+
+    /// The project as it plays with the song at `speed`, for the Speed
+    /// Trainer: the song's own speed is left as it is.
+    pub fn with_song_speed(&self, speed: f64) -> Project {
+        let mut other = self.clone();
+        other.set_song_speed(speed);
+        other
+    }
+
+    pub fn set_song_trainer(&mut self, trainer: SongTrainer) {
+        if let Some(song) = self.song.as_mut() {
+            song.trainer = trainer.fitted();
+        }
+    }
+
     /// Whether the project has a song, and the file is still in it.
     pub fn song_media(&self) -> Option<&Media> {
         self.media(self.song.as_ref()?.media)
@@ -95,6 +164,7 @@ impl Project {
                 speed: 1.0,
                 loops: vec![SongLoop { name: WHOLE_SONG.to_string(), start: 0.0, end: duration }],
                 current: 0,
+                trainer: SongTrainer::default(),
             },
         };
         self.song = Some(song);
@@ -221,6 +291,7 @@ impl Project {
         let Some(mut song) = self.song.take() else { return };
         let Some(duration) = self.media(song.media).map(|m| m.duration).filter(|d| *d >= MIN_SONG_LOOP) else { return };
         song.speed = fit_song_speed(song.speed);
+        song.trainer = song.trainer.fitted();
         song.loops.truncate(MAX_SONG_LOOPS);
         for l in &mut song.loops {
             (l.start, l.end) = fit_loop(l.start, l.end, duration);
@@ -374,6 +445,34 @@ mod tests {
         p.open_song(media);
         while p.add_song_loop() {}
         assert_eq!(p.song.as_ref().unwrap().loops.len(), MAX_SONG_LOOPS);
+    }
+
+    #[test]
+    fn the_trainer_steps_to_its_target_and_holds() {
+        let t = SongTrainer { enabled: true, ..SongTrainer::default() };
+        let speeds = t.speeds();
+        assert_eq!(speeds.len(), 9);
+        assert_eq!((speeds[0], speeds[1], speeds[8]), (0.6, 0.65, 1.0));
+        assert_eq!(t.next_speed(1.0), None, "it holds at the target");
+        let odd = SongTrainer { from: 0.6, to: 0.72, step: 0.05, ..t };
+        assert_eq!(odd.speeds(), vec![0.6, 0.65, 0.7, 0.72], "the last step stops at the target");
+        let down = SongTrainer { from: 1.0, to: 0.8, step: 0.1, ..t };
+        assert_eq!(down.speeds(), vec![1.0, 0.9, 0.8]);
+        let wild = SongTrainer { from: f64::NAN, to: 9.0, step: -3.0, every: 0, enabled: true }.fitted();
+        assert_eq!((wild.from, wild.to, wild.step, wild.every), (1.0, MAX_SONG_SPEED, 0.01, 1));
+    }
+
+    #[test]
+    fn the_trainer_s_next_clip_is_worked_out_without_changing_the_song() {
+        let (mut p, media) = project();
+        p.open_song(media);
+        p.set_song_range(60.0, 80.0);
+        p.set_song_speed(0.6);
+        let next = p.song_clip_at(0.65).unwrap();
+        assert_eq!((next.speed, next.length), (0.65, 20.0 / 0.65));
+        assert_eq!(p.song.as_ref().unwrap().speed, 0.6);
+        assert_eq!(p.with_song_speed(0.7).song_clip().unwrap().speed, 0.7);
+        assert_eq!(p.song_clip().unwrap().speed, 0.6);
     }
 
     #[test]

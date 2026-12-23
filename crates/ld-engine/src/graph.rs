@@ -37,6 +37,9 @@ pub(crate) type FxKey = (FxId, u64);
 /// Set in the second half of a plugin's key. Without it, that half is a
 /// built-in effect's place in [`ld_dsp::EFFECTS`].
 const PLUGIN_KEY: u64 = 1 << 63;
+/// The part of a built-in effect's key that is its place in [`ld_dsp::EFFECTS`];
+/// a sampler's sound is told apart in the bits above.
+const EFFECT_INDEX: u64 = 0xFFFF;
 
 /// Longest plugin delay the engine will make up for, in seconds.
 const MAX_LATENCY_SECONDS: usize = 5;
@@ -465,13 +468,51 @@ fn pan_gains(gain: f32, pan: f32) -> [f32; 2] {
     [gain * (1.0 - pan.max(0.0)), gain * (1.0 + pan.min(0.0))]
 }
 
-fn built_in(slot: &FxSlot, tempo: f64, live_fx: &HashSet<FxKey>, sample_rate: u32, automated: bool) -> Option<FxNode> {
+/// A sampler's sound, as the library holds it.
+struct Held(Arc<LoadedMedia>);
+
+impl ld_dsp::SampleSource for Held {
+    fn left(&self) -> &[f32] {
+        match &self.0.audio {
+            ld_media::Samples::Memory(audio) => audio.left(),
+            ld_media::Samples::Disk(_) => &[],
+        }
+    }
+
+    fn right(&self) -> &[f32] {
+        match &self.0.audio {
+            ld_media::Samples::Memory(audio) => audio.right(),
+            ld_media::Samples::Disk(_) => &[],
+        }
+    }
+}
+
+/// The sound a sampler in `slot` plays, if it has one and it is in memory.
+fn sampler_sound(slot: &FxSlot, media: &[ld_core::Media], library: &MediaLibrary) -> Option<Arc<LoadedMedia>> {
+    let id = slot.sample?;
+    let path = &media.iter().find(|m| m.id == id)?.path;
+    library.get(path).filter(|loaded| matches!(loaded.audio, ld_media::Samples::Memory(_))).cloned()
+}
+
+fn built_in(
+    slot: &FxSlot,
+    tempo: f64,
+    live_fx: &HashSet<FxKey>,
+    sample_rate: u32,
+    automated: bool,
+    sound: Option<Arc<LoadedMedia>>,
+) -> Option<FxNode> {
     let index = ld_dsp::EFFECTS.iter().position(|e| e.kind == slot.kind)?;
     let spec = &ld_dsp::EFFECTS[index];
-    let key = (slot.id, index as u64);
+    // A sampler given another sound is another instance, made with it.
+    let token = sound.as_ref().map_or(0, |s| ((Arc::as_ptr(s) as usize as u64 >> 3) & ((1 << 46) - 1)) << 16);
+    let key = (slot.id, index as u64 | token);
     let params = spec.resolve_params(&slot.params);
     let effect = (!live_fx.contains(&key)).then(|| {
         let mut effect = spec.instantiate(sample_rate);
+        if let Some(sound) = sound {
+            effect.set_sample(Some(Arc::new(Held(sound))));
+        }
         // The first settings an effect is given take effect at once, so an
         // automated one waits for the automation's.
         if !automated {
@@ -516,6 +557,7 @@ fn plugin(slot: &FxSlot, tempo: f64, context: &mut CompileContext<'_>, sample_ra
 
 fn compile_chain(
     slots: &[FxSlot],
+    media: &[ld_core::Media],
     automation: &[Envelope],
     tempo: f64,
     context: &mut CompileContext<'_>,
@@ -531,7 +573,8 @@ fn compile_chain(
                 plugin(slot, tempo, context, sample_rate)?
             } else {
                 let automated = automation.iter().any(|e| matches!(&e.target, AutoTarget::Param { fx, .. } if *fx == slot.id));
-                built_in(slot, tempo, context.live_fx, sample_rate, automated)?
+                let sound = sampler_sound(slot, media, context.library);
+                built_in(slot, tempo, context.live_fx, sample_rate, automated, sound)?
             };
             live.insert(node.key);
             Some(node)
@@ -566,7 +609,7 @@ fn compile_automation(
             }
             AutoTarget::Param { fx: id, param } => {
                 let Some(place) = fx.iter().position(|n| n.key.0 == *id && n.key.1 & PLUGIN_KEY == 0) else { continue };
-                let Some(spec) = ld_dsp::EFFECTS.get(fx[place].key.1 as usize) else { continue };
+                let Some(spec) = ld_dsp::EFFECTS.get((fx[place].key.1 & EFFECT_INDEX) as usize) else { continue };
                 let Some(index) = spec.params.iter().position(|p| p.id == param && p.continuous()) else { continue };
                 automation.params.push(ParamCurve { fx: place, param: index, spec: &spec.params[index], curve, lag: 0 });
             }
@@ -670,7 +713,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         let heard = audible.contains(&track.id);
         let gain = if heard { fader_gain(track.volume_db) } else { 0.0 };
         let target = pan_gains(gain, track.pan);
-        let fx = compile_chain(&track.fx, &track.automation, tempo, context, sample_rate, &mut live);
+        let fx = compile_chain(&track.fx, &project.media, &track.automation, tempo, context, sample_rate, &mut live);
         // Routing to a track that runs earlier could only happen through a
         // loop; such a track plays into the master instead.
         let later = |to: TrackId| position.get(&to).is_some_and(|&p| p > place);
@@ -711,7 +754,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     }
 
     let target = [fader_gain(project.master.volume_db); 2];
-    let fx = compile_chain(&project.master.fx, &project.master.automation, tempo, context, sample_rate, &mut live);
+    let fx = compile_chain(&project.master.fx, &project.media, &project.master.automation, tempo, context, sample_rate, &mut live);
     let automation = compile_automation(&project.master.automation, &fx, &[], (project.master.volume_db, 0.0), true, rate);
     let mut master = Strip { fx, target, gain: target, meter: context.meters.get(None), automation };
 

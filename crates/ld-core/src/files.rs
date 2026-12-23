@@ -18,13 +18,14 @@ const PIECE: usize = 1 << 20;
 const SEARCH_DEPTH: usize = 8;
 const SEARCH_ENTRIES: usize = 100_000;
 
-/// The files that items and takes play, one entry per path.
+/// The files that items, takes and samplers play, one entry per path.
 pub fn used_media(project: &Project) -> Vec<&Media> {
     let used: HashSet<_> = project
         .tracks
         .iter()
         .flat_map(|t| t.clips.iter().chain(t.takes.iter().flat_map(|lane| &lane.clips)))
         .filter_map(|clip| clip.source.media())
+        .chain(project.fx_slots().filter_map(|f| f.sample))
         .collect();
     let mut seen = HashSet::new();
     project.media.iter().filter(|m| used.contains(&m.id) && seen.insert(&m.path)).collect()
@@ -156,10 +157,165 @@ pub fn find_by_name(folder: &Path, names: &HashSet<String>) -> HashMap<String, V
     found
 }
 
+/// An audio file in a project's folder that nothing needs any more.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unused {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// What clean-up found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CleanUp {
+    /// Files that nothing names, largest first.
+    Unused(Vec<Unused>),
+    /// Versions of the project that could not be read, and why. While any is
+    /// there, nothing is offered: it may need any of the files.
+    Unreadable(Vec<(PathBuf, String)>),
+}
+
+/// How deep in an audio folder files are looked for.
+const CLEAN_DEPTH: usize = 4;
+
+/// The project files that are versions of the one at `file`: every one in
+/// its Saves folder, or for an older project, every one beside it, which share
+/// its `audio` folder.
+pub fn versions(file: &Path) -> Vec<PathBuf> {
+    let Some(folder) = file.parent() else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            p.extension().is_some_and(|x| {
+                crate::persist::PROJECT_EXTENSIONS.iter().any(|ext| x.eq_ignore_ascii_case(ext))
+            })
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A path as Windows compares paths: whole, and in any letter case.
+fn path_key(path: &Path) -> String {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().to_lowercase()
+}
+
+/// The audio files in the audio folders of the project at `file` that none
+/// of its versions on disk, nor any project in `keep` (the open one, its undo
+/// steps, its recovery copy, and other projects known to use them), names.
+/// Only files with one of `extensions` are listed: nothing else is ever
+/// offered. Nothing is changed.
+pub fn unused_audio(file: &Path, keep: &[&Project], extensions: &[&str]) -> CleanUp {
+    let mut named: HashSet<String> = HashSet::new();
+    let mut unreadable = Vec::new();
+    for version in versions(file) {
+        match crate::persist::load(&version) {
+            Ok(project) => named.extend(project.media.iter().map(|m| path_key(&m.path))),
+            Err(e) => unreadable.push((version, e.to_string())),
+        }
+    }
+    if !unreadable.is_empty() {
+        return CleanUp::Unreadable(unreadable);
+    }
+    named.extend(keep.iter().flat_map(|p| &p.media).map(|m| path_key(&m.path)));
+
+    let home = ProjectFolder::of(file);
+    let mut folders = vec![home.imported(), home.recordings()];
+    folders.dedup();
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut queue: VecDeque<(PathBuf, usize)> = folders.into_iter().map(|f| (f, 0)).collect();
+    while let Some((folder, depth)) = queue.pop_front() {
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                if depth + 1 < CLEAN_DEPTH && !meta.file_type().is_symlink() {
+                    queue.push_back((path, depth + 1));
+                }
+                continue;
+            }
+            let audio = path.extension().is_some_and(|x| extensions.iter().any(|e| x.eq_ignore_ascii_case(e)));
+            let key = path_key(&path);
+            if !audio || !meta.is_file() || named.contains(&key) || !seen.insert(key) {
+                continue;
+            }
+            found.push(Unused { path, bytes: meta.len(), modified: meta.modified().ok() });
+        }
+    }
+    found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    CleanUp::Unused(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::persist::tests::TempDir;
+
+    #[test]
+    fn clean_up_offers_only_audio_that_no_version_needs() {
+        let dir = TempDir::new();
+        let file = crate::home::create(&dir.0.join("Song")).unwrap();
+        let root = dir.0.join("Song");
+        let imported = root.join(crate::home::IMPORTED_FOLDER);
+        let recordings = root.join(crate::home::RECORDINGS_FOLDER);
+        let (kept, old, open, undone, spare, deep, notes) = (
+            imported.join("drums.wav"),
+            recordings.join("take 1.wav"),
+            recordings.join("take 2.wav"),
+            recordings.join("take 3.WAV"),
+            imported.join("spare.flac"),
+            imported.join("a").join("b").join("deep.wav"),
+            imported.join("notes.txt"),
+        );
+        for path in [&kept, &old, &open, &undone, &deep, &notes] {
+            write(path, "x");
+        }
+        write(&spare, "xxxx");
+        let mut saved = Project::default();
+        saved.add_media(kept.clone(), 1.0, 1, 48_000);
+        crate::persist::save(&saved, &file).unwrap();
+        // Another version in Saves still uses the first take.
+        let mut version = Project::default();
+        version.add_media(old.clone(), 1.0, 1, 48_000);
+        crate::persist::save(&version, &file.with_file_name("Song 2.wren")).unwrap();
+        // The open project, not saved yet, and an undo step.
+        let mut current = saved.clone();
+        current.add_media(open.clone(), 1.0, 1, 48_000);
+        let mut step = Project::default();
+        step.add_media(PathBuf::from(undone.to_string_lossy().to_lowercase()), 1.0, 1, 48_000);
+
+        let CleanUp::Unused(found) = unused_audio(&file, &[&current, &step], &["wav", "flac"]) else { panic!() };
+        let names: Vec<_> = found.iter().map(|u| u.path.clone()).collect();
+        assert_eq!(names, [spare.clone(), deep.clone()], "largest first, and never anything but audio");
+        assert_eq!(found[0].bytes, 4);
+
+        // A version that cannot be read may need anything.
+        write(&file.with_file_name("broken.wren"), "{ not a project");
+        let CleanUp::Unreadable(why) = unused_audio(&file, &[&current], &["wav"]) else { panic!() };
+        assert_eq!(why.len(), 1);
+        assert!(why[0].0.ends_with("broken.wren"));
+    }
+
+    #[test]
+    fn an_older_project_shares_its_audio_folder_with_the_files_beside_it() {
+        let dir = TempDir::new();
+        let (file, other) = (dir.0.join("one.wren"), dir.0.join("two.wren"));
+        let (a, b) = (dir.0.join("audio").join("a.wav"), dir.0.join("audio").join("b.wav"));
+        write(&a, "x");
+        write(&b, "x");
+        let mut p = Project::default();
+        p.add_media(b.clone(), 1.0, 1, 48_000);
+        crate::persist::save(&Project::default(), &file).unwrap();
+        crate::persist::save(&p, &other).unwrap();
+        assert_eq!(versions(&file), [file.clone(), other.clone()]);
+        let CleanUp::Unused(found) = unused_audio(&file, &[], &["wav"]) else { panic!() };
+        assert_eq!(found.iter().map(|u| &u.path).collect::<Vec<_>>(), [&a]);
+    }
 
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

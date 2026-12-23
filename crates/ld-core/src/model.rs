@@ -8,7 +8,9 @@ use std::path::PathBuf;
 /// Version 2 added plugin settings ([`FxSlot::state`]), version 3 routing
 /// between tracks ([`Track::output`], [`Track::sends`], [`FxSlot::sidechain`]),
 /// version 4 takes ([`Track::takes`]) and automation ([`Track::automation`]),
-/// version 5 a song to practise ([`Project::song`]).
+/// version 5 a song to practise ([`Project::song`]), version 6 more than 12
+/// loops in it, a sampler's sound ([`FxSlot::sample`]) or a MIDI item's pedal,
+/// bend and controllers ([`Clip::controls`]).
 /// A project is written in the oldest version that holds what it uses, so
 /// older builds can open it when nothing would be lost.
 pub const FORMAT_VERSION: u32 = 6;
@@ -334,6 +336,34 @@ pub struct PracticeSong {
     pub loops: Vec<SongLoop>,
     /// The loop that plays: an index into `loops`.
     pub current: usize,
+    /// Speeds the loop up as it plays. Builds before 0.9 ignore it, which
+    /// changes nothing that plays.
+    #[serde(default, skip_serializing_if = "SongTrainer::is_default")]
+    pub trainer: SongTrainer,
+}
+
+/// The song's Speed Trainer: from `from` to `to` (shares of the song's own
+/// speed), `step` at a time, every `every` times round the loop.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SongTrainer {
+    pub enabled: bool,
+    pub from: f64,
+    pub to: f64,
+    pub step: f64,
+    pub every: u32,
+}
+
+impl Default for SongTrainer {
+    fn default() -> Self {
+        SongTrainer { enabled: false, from: 0.6, to: 1.0, step: 0.05, every: 2 }
+    }
+}
+
+impl SongTrainer {
+    pub fn is_default(&self) -> bool {
+        *self == SongTrainer::default()
+    }
 }
 
 /// A named stretch of the song, in the file's own seconds.
@@ -390,6 +420,10 @@ pub struct FxSlot {
     /// effect on a track.
     #[serde(default, skip_serializing_if = "is_false")]
     pub instrument: bool,
+    /// The sound a sampler plays: one of the project's files, so that it is
+    /// copied in, found again and kept like any other. Needs format 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<MediaId>,
 }
 
 fn is_false(value: &bool) -> bool {

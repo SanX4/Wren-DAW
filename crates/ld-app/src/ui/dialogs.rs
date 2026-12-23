@@ -25,6 +25,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 pub(super) enum Pending {
     New,
     Open(Option<PathBuf>),
+    /// A new project of its own for this song file.
+    NewSong(PathBuf),
     Demo,
     Quit,
     /// Closing to put a downloaded version in place.
@@ -165,6 +167,8 @@ pub(super) enum Dialog {
     Collecting(files::CollectJob),
     /// Files the project cannot find.
     Missing(files::MissingForm),
+    /// Audio in the project's folder that nothing needs.
+    CleanUp(super::clean_up::CleanUpForm),
 }
 
 impl App {
@@ -197,6 +201,7 @@ impl App {
                     self.load_project(&path);
                 }
             }
+            Pending::NewSong(file) => self.new_song_project(file),
             Pending::Demo => {
                 let place = documents_dir();
                 let folder = place.join(home::free_name(&place, "Demo"));
@@ -509,6 +514,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Shortcuts(form) => shortcuts::show(app, ctx, form),
         Dialog::Collecting(job) => files::collecting(app, ctx, job),
         Dialog::Missing(form) => files::missing_files(app, ctx, form),
+        Dialog::CleanUp(form) => super::clean_up::show(app, ctx, form),
     };
 }
 

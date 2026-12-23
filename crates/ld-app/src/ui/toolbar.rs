@@ -129,6 +129,10 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Save as...", key(Action::SaveAs), true) {
                     app.save_as();
                 }
+                let saved = app.session.path.is_some() && app.recording_from.is_none();
+                if item(ui, "Rename project...", "", saved) {
+                    app.name_anew();
+                }
                 if ui
                     .button("Collect files")
                     .on_hover_text("Copies all the audio the song plays into its folder, and saves.")
@@ -141,6 +145,9 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 let lost = !ld_core::files::missing(&app.session.project).is_empty();
                 if item(ui, "Missing files...", "", lost) {
                     app.show_missing_files();
+                }
+                if item(ui, "Clean up project folder...", "", saved) {
+                    app.show_clean_up();
                 }
                 ui.separator();
                 if item(ui, "Insert audio files...", key(Action::Import), true) {

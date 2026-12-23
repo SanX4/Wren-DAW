@@ -19,9 +19,13 @@
   plugins inside itself.
 - A crash of Wren can lose the last second or two of changes, and up to 30
   seconds of settings that a plugin changes without reporting it.
-- Wren never removes a file from a song's folder, so copies and takes the song no
-  longer plays stay there. Wren does not rename a project: rename its folder in
-  Windows. A project from before 0.7 keeps its one `audio` folder, and songs
+- Wren removes files only when you ask, with **Clean up project folder**, and only
+  to the Recycle Bin: a drive without one (some USB sticks and network drives)
+  cannot be cleaned up from Wren. Clean-up looks at the audio folders and the
+  versions saved in `Saves`, and offers nothing if one of them cannot be read.
+  A project with unsaved changes or a recording under way cannot be renamed or
+  cleaned up until it is saved.
+  A project from before 0.7 keeps its one `audio` folder, and songs
   saved in one folder share it. There is no single-file package of a song.
 - Wren is in English. Names in Latin, Greek and Cyrillic letters show properly;
   those in other scripts are saved correctly but show as empty boxes.
@@ -40,7 +44,8 @@
   any of them is saved in a newer file format, which earlier versions of Wren
   refuse to open.
 - The built-in synth follows the sustain pedal, pitch bend (two semitones each
-  way), the mod wheel and expression, and no other controller. A VST 3 plugin
+  way), the mod wheel and expression, and no other controller; the sampler
+  follows the pedal and pitch bend only. A VST 3 plugin
   gets a controller only if it assigns one of its settings to it, and a CLAP
   plugin only if it takes MIDI.
 - One MIDI input works at a time, and it plays only armed tracks with an
@@ -49,20 +54,24 @@
   when its notes play; an empty project takes its first tempo. MIDI items are
   not stretched or faded, and a note that starts before an item's start is not
   heard.
-- The built-in synth is one simple sound: four wave shapes, an envelope and a
-  brightness control. There is no sampler. No VST2.
+- The built-in synth has eight ready sounds and no way to save your own as a
+  ninth: a changed sound stays with its track. The sampler plays one file, of up
+  to a minute, across all the keys; there are no key zones, velocity layers or
+  loops inside the file. No VST2.
 - Speed and pitch are set for a whole item, from 0.25x to 4x and up to 24
   semitones either way. Items do not follow a change of tempo, and there are no
   markers to stretch one part of an item. After a change, an item is silent
   until its new version is made. Comping puts the pieces of takes in at normal
   speed and pitch.
-- A project holds one practice song. Opening another replaces it and its loops
-  (the same file again keeps its loops). A loop is at least half a second long,
-  and a song keeps up to 12 loops. Opening a song sets the timeline's loop to
-  it, and anything else in the project plays along with the song. The song's
-  speed is set by hand: unlike the click, it has no Speed Trainer yet. A project
-  with a practice song is saved in a newer file format, which earlier versions
-  of Wren refuse to open.
+- A project holds one practice song; each song gets a project of its own, and
+  the **Songs** menu lists the last 30. **Replace this song** keeps the loops
+  only for the same file. A loop is at least half a second long, and a song
+  keeps up to 99 loops. Opening a song sets the timeline's loop to it, and
+  anything else in the project plays along with the song. The Speed Trainer
+  works only while the loop plays, not while recording over it, and needs each
+  new speed to be ready before it moves on. A project with a practice song is
+  saved in a newer file format, which earlier versions of Wren refuse to
+  open.
 - Only one track is dragged at a time. A closed folder does not show the items
   of the tracks inside it. The mixer lists every track, closed folders' too.
 - Automation is drawn with the mouse. Moving a fader or knob while playing does

@@ -30,6 +30,11 @@ pub(super) struct Autosave {
 }
 
 impl Autosave {
+    /// The project the recovery copy holds, if one was written.
+    pub(super) fn written(&self) -> Option<&Project> {
+        self.written.as_ref().map(|work| &work.project)
+    }
+
     pub(super) fn new(folder: PathBuf, root: Option<PathBuf>) -> Self {
         Autosave {
             keeper: Keeper::new(&folder, root.clone()),

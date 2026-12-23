@@ -194,15 +194,23 @@ impl Audio {
         self.revision += 1;
     }
 
-    /// Sends the project to the engine if anything it plays has changed.
-    pub fn sync(&mut self, project: &Project, options: LiveOptions, plugins: &mut PluginHost) {
+    /// Sends the project to the engine if anything it plays has changed. With
+    /// `at_loop` it takes over when the loop next goes round, as the Speed
+    /// Trainer's next speed does; until then, whatever is sent waits as well.
+    pub fn sync(&mut self, project: &Project, options: LiveOptions, plugins: &mut PluginHost, at_loop: bool) {
         let Some(controller) = &mut self.controller else { return };
         controller.collect_garbage();
         let found = plugins.revision();
         let current = self.sent.as_ref().is_some_and(|(sent, o, library, p)| {
             *o == options && *library == self.revision && *p == found && sent.same_content(project)
         });
-        if !current && controller.update_with_plugins(project, &self.library, options, plugins) {
+        let sent = !current
+            && if at_loop {
+                controller.update_at_loop(project, &self.library, options, plugins)
+            } else {
+                controller.update_with_plugins(project, &self.library, options, plugins)
+            };
+        if sent {
             self.sent = Some((project.clone(), options, self.revision, found));
         }
     }

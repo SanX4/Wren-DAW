@@ -155,6 +155,77 @@ pub fn create(root: &Path) -> io::Result<PathBuf> {
     Ok(root.join(SAVES_FOLDER).join(file))
 }
 
+/// What [`rename`] moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renamed {
+    /// The project file under its new name.
+    pub file: PathBuf,
+    /// The project's folder before and after, if it moved: everything in it
+    /// is now under the new one.
+    pub folder: Option<(PathBuf, PathBuf)>,
+}
+
+/// Gives the project saved at `file` the name `name`. A project with a folder
+/// of its own gets the folder and this file renamed; other versions in Saves
+/// keep their names. An older project, with an `audio` folder beside it, gets
+/// only its file renamed. Nothing is changed if any of it cannot be done:
+/// whatever was renamed is put back. The reason is in words for the user.
+pub fn rename(file: &Path, name: &str) -> Result<Renamed, String> {
+    let name = name.trim();
+    if let Some(problem) = name_problem(name) {
+        return Err(problem.to_string());
+    }
+    let home = ProjectFolder::of(file);
+    let file_name = format!("{name}.{}", crate::persist::PROJECT_EXTENSION);
+    let beside = file.parent().unwrap_or(Path::new(""));
+    let renamed_file = beside.join(&file_name);
+    if !same_name(file, &renamed_file) && renamed_file.symlink_metadata().is_ok() {
+        return Err(format!("There is a file called {file_name} beside it already."));
+    }
+    if !home.sorted {
+        move_exactly(file, &renamed_file).map_err(|e| format!("Windows could not rename the file: {e}"))?;
+        return Ok(Renamed { file: renamed_file, folder: None });
+    }
+    let (from, to) = (home.root.clone(), home.shelf().join(name));
+    if !same_name(&from, &to) && to.symlink_metadata().is_ok() {
+        return Err(format!("There is something called {name} in {} already.", home.shelf().display()));
+    }
+    move_exactly(file, &renamed_file).map_err(|e| format!("Windows could not rename the file: {e}"))?;
+    if let Err(e) = move_exactly(&from, &to) {
+        // Back as it was.
+        let _ = move_exactly(&renamed_file, file);
+        return Err(format!("Windows could not rename the folder. Is a file in it open in another program? ({e})"));
+    }
+    let saves = beside.file_name().map_or_else(|| SAVES_FOLDER.into(), |n| n.to_os_string());
+    let folder = (from != to).then_some((from, to.clone()));
+    Ok(Renamed { file: to.join(saves).join(file_name), folder })
+}
+
+/// Whether two paths differ at most in the letter case of their last part,
+/// which Windows takes to be the same name.
+fn same_name(a: &Path, b: &Path) -> bool {
+    a.parent() == b.parent()
+        && a.file_name().map(|n| n.to_string_lossy().to_lowercase()) == b.file_name().map(|n| n.to_string_lossy().to_lowercase())
+}
+
+/// Renames `from` to `to`, which may differ only in letter case.
+fn move_exactly(from: &Path, to: &Path) -> io::Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    if same_name(from, to) {
+        // By way of another name, so that the new letter case is kept.
+        let mut step = from.as_os_str().to_os_string();
+        step.push(".renaming");
+        let step = PathBuf::from(step);
+        std::fs::rename(from, &step)?;
+        return std::fs::rename(&step, to).inspect_err(|_| {
+            let _ = std::fs::rename(&step, from);
+        });
+    }
+    std::fs::rename(from, to)
+}
+
 /// Takes back [`create`] after a project could not be saved there. Folders with
 /// anything in them stay.
 pub fn remove_if_empty(root: &Path) {
@@ -169,6 +240,69 @@ mod tests {
     use super::*;
     use crate::persist::tests::TempDir;
     use std::fs;
+
+    #[test]
+    fn renaming_a_project_renames_its_folder_and_its_file() {
+        let dir = TempDir::new();
+        let file = create(&dir.0.join("Night drive")).unwrap();
+        fs::write(&file, "{}").unwrap();
+        let other = file.with_file_name("Night drive 2.wren");
+        fs::write(&other, "{}").unwrap();
+        fs::write(dir.0.join("Night drive").join(RECORDINGS_FOLDER).join("take.wav"), "x").unwrap();
+
+        let done = rename(&file, " Day drive ").unwrap();
+        let root = dir.0.join("Day drive");
+        assert_eq!(done.file, root.join(SAVES_FOLDER).join("Day drive.wren"));
+        assert_eq!(done.folder, Some((dir.0.join("Night drive"), root.clone())));
+        assert!(done.file.is_file());
+        assert!(root.join(SAVES_FOLDER).join("Night drive 2.wren").is_file(), "other versions keep their names");
+        assert!(root.join(RECORDINGS_FOLDER).join("take.wav").is_file());
+        assert!(!dir.0.join("Night drive").exists());
+
+        // Only the letter case.
+        let done = rename(&done.file, "day Drive").unwrap();
+        assert_eq!(done.file, dir.0.join("day Drive").join(SAVES_FOLDER).join("day Drive.wren"));
+        let names: Vec<_> = fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["day Drive"]);
+
+        // Names that are taken or not allowed change nothing.
+        fs::create_dir(dir.0.join("Taken")).unwrap();
+        assert!(rename(&done.file, "Taken").unwrap_err().contains("already"));
+        assert!(rename(&done.file, "a/b").is_err());
+        assert!(rename(&done.file, "Night drive 2").unwrap_err().contains("beside it"));
+        assert!(done.file.is_file());
+    }
+
+    #[test]
+    fn an_older_project_has_only_its_file_renamed() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        fs::write(&file, "{}").unwrap();
+        fs::create_dir(dir.0.join(AUDIO_FOLDER)).unwrap();
+        let done = rename(&file, "Song two").unwrap();
+        assert_eq!(done, Renamed { file: dir.0.join("Song two.wren"), folder: None });
+        assert!(done.file.is_file() && !file.exists() && dir.0.join(AUDIO_FOLDER).is_dir());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_renamed_puts_the_file_back() {
+        let dir = TempDir::new();
+        let file = create(&dir.0.join("Busy")).unwrap();
+        fs::write(&file, "{}").unwrap();
+        // Windows will not rename a folder while a file in it is open without
+        // sharing for deletion.
+        let held = dir.0.join("Busy").join(IMPORTED_FOLDER).join("held.wav");
+        fs::write(&held, "x").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _open = fs::OpenOptions::new().read(true).share_mode(1).open(&held).unwrap();
+            let error = rename(&file, "Free").unwrap_err();
+            assert!(error.contains("folder"), "{error}");
+            assert!(file.is_file(), "the file has its old name again");
+            assert!(!dir.0.join("Free").exists());
+        }
+    }
 
     #[test]
     fn a_new_project_gets_three_folders_and_a_file_to_save_to() {
