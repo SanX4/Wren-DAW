@@ -27,6 +27,12 @@ release may change how things work.
 - Copies of one plugin are also restarted together after one is changed or
   misses audio.
 
+### Fixed
+
+- On a second screen with another scale (125%, for example), the Wren window
+  could be made so small that buttons and tracks no longer fitted. The smallest
+  size now follows the screen that the window is on.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added
