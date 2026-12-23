@@ -851,6 +851,41 @@ fn unsaved_changes_are_not_discarded_without_asking() {
     assert_eq!(h.app.session.project.tracks.len(), 3, "cancelling keeps the project");
 }
 
+/// The window library turns the smallest size into pixels only when the window
+/// opens, so a screen with another scale needs it set again.
+#[test]
+fn the_smallest_window_size_follows_the_scale_of_the_screen() {
+    /// One frame on a screen with this scale: the smallest size asked for.
+    fn on_screen(h: &mut Harness, scale: f32, maximized: bool) -> Option<Vec2> {
+        h.time += 1.0 / 60.0;
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+            time: Some(h.time),
+            ..RawInput::default()
+        };
+        let window = input.viewports.entry(ViewportId::ROOT).or_default();
+        window.native_pixels_per_point = Some(scale);
+        window.maximized = Some(maximized);
+        let app = &mut h.app;
+        let mut output = h.ctx.run_ui(input, |ui| app.frame(ui));
+        output.textures_delta.clear();
+        output.viewport_output[&ViewportId::ROOT].commands.iter().find_map(|command| match command {
+            ViewportCommand::MinInnerSize(size) => Some(*size),
+            _ => None,
+        })
+    }
+
+    let (mut h, ..) = Harness::new();
+    let smallest = Some(Vec2::new(900.0, 560.0));
+    assert_eq!(on_screen(&mut h, 1.0, false), smallest, "wherever the window opened");
+    assert_eq!(on_screen(&mut h, 1.0, false), None, "only when the scale changes");
+    assert_eq!(on_screen(&mut h, 1.25, false), smallest);
+    assert_eq!(on_screen(&mut h, 1.25, false), None);
+    // Setting it would take the window out of its maximized state.
+    assert_eq!(on_screen(&mut h, 1.0, true), None);
+    assert_eq!(on_screen(&mut h, 1.0, false), smallest, "once it is a normal window again");
+}
+
 #[test]
 fn closing_the_window_with_unsaved_changes_is_held_back() {
     /// Asks the editor to close, as the title bar button does, and reports

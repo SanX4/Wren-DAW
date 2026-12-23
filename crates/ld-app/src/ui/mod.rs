@@ -191,6 +191,8 @@ pub struct App {
     autosave: Option<autosave::Autosave>,
     allow_close: bool,
     window_title: String,
+    /// The screen scale that the smallest window size was last set for.
+    smallest_size_scale: Option<f32>,
     #[cfg(feature = "ui-test")]
     screenshot: Option<screenshot::Shot>,
 }
@@ -335,6 +337,7 @@ impl App {
             autosave: None,
             allow_close: false,
             window_title: String::new(),
+            smallest_size_scale: None,
             #[cfg(feature = "ui-test")]
             screenshot: None,
         }
@@ -1372,6 +1375,22 @@ impl App {
         }
     }
 
+    /// Sets the smallest window size again on a screen with another scale. The
+    /// window library keeps it in pixels, so on a screen at 125% the window
+    /// could be made too small for what is in it.
+    fn keep_smallest_size(&mut self, ctx: &egui::Context) {
+        let (scale, normal) = ctx.input(|i| {
+            let window = i.viewport();
+            let normal = window.maximized != Some(true) && window.minimized != Some(true);
+            (window.native_pixels_per_point, normal)
+        });
+        // Setting it takes a maximized window out of that state, so it waits.
+        if normal && scale.is_some() && scale != self.smallest_size_scale {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(SMALLEST_WINDOW));
+            self.smallest_size_scale = scale;
+        }
+    }
+
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         theme::sync(&ctx);
@@ -1479,6 +1498,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
         }
+        self.keep_smallest_size(&ctx);
         if self.status.as_ref().is_some_and(|s| s.1.elapsed() > Duration::from_secs(status_seconds(s.2))) {
             self.status = None;
         }
@@ -1571,12 +1591,15 @@ fn safe_file_name(name: &str) -> String {
     }
 }
 
+/// The smallest size at which everything in the window still has its place.
+const SMALLEST_WINDOW: egui::Vec2 = egui::Vec2::new(900.0, 560.0);
+
 /// Opens the editor window, optionally with a project.
 pub fn run(open: Option<PathBuf>) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Wren")
         .with_inner_size([1360.0, 820.0])
-        .with_min_inner_size([900.0, 560.0])
+        .with_min_inner_size(SMALLEST_WINDOW)
         .with_drag_and_drop(true);
     // The small cut of the logo, made for title bars and the taskbar.
     match eframe::icon_data::from_png_bytes(include_bytes!("../../assets/wren-window-icon.png")) {
