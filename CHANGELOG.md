@@ -7,12 +7,17 @@ release may change how things work.
 
 ## [Unreleased]
 
-## [0.8.1] - 2026-12-23
+## [0.8.2] - 2026-12-23
 
 ### Added
 
 - **What's new.** The first time Wren opens after an update, it shows what
   changed since the version you had. **Help > What's new** shows it again.
+
+## [0.8.1] - 2026-12-23
+
+### Added
+
 - **Sustain pedal, pitch bend and controllers.** A MIDI keyboard's are heard and
   recorded, `.mid` files bring theirs in, and the built-in instruments and
   plugins follow them. **Remove pedal and bend** in the piano roll takes them
@@ -439,7 +444,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/SanX4/Wren-DAW/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SanX4/Wren-DAW/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SanX4/Wren-DAW/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SanX4/Wren-DAW/compare/v0.6.0...v0.7.0

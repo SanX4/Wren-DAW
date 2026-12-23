@@ -195,7 +195,7 @@ impl App {
                 }
                 Some("about") => self.dialog = Some(dialogs::Dialog::About),
                 Some("whats-new") => {
-                    self.dialog = super::whats_new::WhatsNew::after_update(Some("0.7.0".into())).map(dialogs::Dialog::WhatsNew)
+                    self.dialog = super::whats_new::WhatsNew::after_update(Some("0.8.0".into())).map(dialogs::Dialog::WhatsNew)
                 }
                 Some("whats-new-menu") => {
                     self.dialog = Some(dialogs::Dialog::WhatsNew(super::whats_new::WhatsNew::this_version()))

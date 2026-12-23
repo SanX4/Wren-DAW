@@ -15,6 +15,10 @@ const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 pub(crate) const CHANGELOG_PAGE: &str =
     concat!("https://github.com/SanX4/Wren-DAW/blob/v", env!("CARGO_PKG_VERSION"), "/CHANGELOG.md");
 
+/// Wren 0.8.1 and older did not note which version was opened. After an
+/// update from one of them, what came after this version is shown.
+const BEFORE_NOTING: &str = "0.8.0";
+
 /// How long the window takes to come up, in seconds.
 const RISE: f32 = 0.32;
 /// How much later each part of it comes than the one before.
@@ -60,7 +64,8 @@ impl WhatsNew {
     /// before Wren noted which one was last opened.
     pub fn after_update(from: Option<String>) -> Option<Self> {
         let running = update::running();
-        let releases = releases_between(CHANGELOG, from.as_deref(), &running);
+        let since = from.as_deref().unwrap_or(BEFORE_NOTING);
+        let releases = releases_between(CHANGELOG, Some(since), &running);
         (!releases.is_empty()).then_some(Self { releases, from, after_update: true, shown_at: None })
     }
 
@@ -73,7 +78,7 @@ impl WhatsNew {
 
 /// Whether to show what is new when this version starts, and since which
 /// version. `had_settings` says Wren was used here before; `seen` is the
-/// version last opened, which Wren 0.8.0 and older did not note.
+/// version last opened, which Wren 0.8.1 and older did not note.
 pub(super) fn to_show(had_settings: bool, seen: Option<&str>, running: &str) -> Option<Option<String>> {
     let now = update::numbers(running)?;
     match seen {
@@ -546,6 +551,12 @@ item("Several practice songs", &[("Each song lives in a project of its own.", fa
         assert_eq!(to_show(true, Some("0.8.1"), "0.8.1"), None);
         // Going back to an older version is not news.
         assert_eq!(to_show(true, Some("0.9.0"), "0.8.1"), None);
+    }
+
+    #[test]
+    fn an_update_from_an_unknown_version_shows_everything_since_0_8_0() {
+        let versions: Vec<_> = releases_between(CHANGELOG, Some(BEFORE_NOTING), "0.8.2").into_iter().map(|r| r.version).collect();
+        assert_eq!(versions, ["0.8.2", "0.8.1"]);
     }
 
     #[test]

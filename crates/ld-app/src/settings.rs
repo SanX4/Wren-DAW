@@ -73,7 +73,7 @@ pub struct Settings {
     /// Practice screen's Songs menu.
     pub practice_songs: Vec<PracticeSongEntry>,
     /// The version of Wren last opened, to show what is new after an update.
-    /// Wren 0.8.0 and older did not note it.
+    /// Wren 0.8.1 and older did not note it.
     pub seen_version: Option<String>,
 }
 
