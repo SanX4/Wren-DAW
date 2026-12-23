@@ -7,6 +7,8 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-23
+
 ### Added
 
 - **Sustain pedal, pitch bend and controllers.** A MIDI keyboard's are heard and
@@ -50,7 +52,7 @@ release may change how things work.
   the ruler's times are brighter. In the light theme they are darker. Item names
   stand out more from their item's colour.
 - A song keeps up to 99 loops instead of 12. A project with more than 12 loops,
-  or with a sampler that has a sound, is saved in format 6, which Wren 0.8 and
+  or with a sampler that has a sound, is saved in format 6, which Wren 0.8.0 and
   earlier refuse to open rather than lose them.
 - A big song that is stopped uses far less of the computer: effects on tracks
   where nothing is sounding rest until sound or a note reaches them. Echoes and
@@ -60,7 +62,6 @@ release may change how things work.
 
 - **Clean up project folder** no longer offers a recording or imported file
   that unsaved work kept for later with **Not now** still needs.
-
 - On a second screen with another scale (125%, for example), the Wren window
   could be made so small that buttons and tracks no longer fitted. The smallest
   size now follows the screen that the window is on.
@@ -431,7 +432,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/SanX4/Wren-DAW/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SanX4/Wren-DAW/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SanX4/Wren-DAW/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SanX4/Wren-DAW/compare/v0.5.1...v0.6.0

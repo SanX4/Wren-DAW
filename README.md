@@ -80,7 +80,7 @@
       <br>
       <sub>The hard part of a song, looping at 70 percent.</sub>
       <h3>Loop it and slow it down</h3>
-      Drop in a song, drag across the hard part and play it from 25 to 200 percent speed at the same pitch. Keep up to 12 named loops, and record yourself over them.
+      Drop in a song, drag across the hard part and play it from 25 to 200 percent speed at the same pitch. Keep up to 99 named loops, let the Speed Trainer speed one up as you play it, and record yourself over them.
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/practice.png" alt="The Practice screen with the metronome running at 80 BPM and the Speed Trainer set to climb to 120" width="100%">
@@ -162,7 +162,7 @@
   <tr>
     <td width="33%" valign="top">
       <h4>🎹 MIDI</h4>
-      Piano roll · record from a MIDI keyboard · import <code>.mid</code> files · built-in synth · VST 3 and CLAP instruments
+      Piano roll · record from a MIDI keyboard · import <code>.mid</code> files · built-in synth with ready sounds · sampler · sustain pedal and pitch bend · VST 3 and CLAP instruments
     </td>
     <td width="33%" valign="top">
       <h4>🔊 Audio</h4>
@@ -192,7 +192,7 @@ The [guide](docs/GUIDE.md) covers recording, takes, punch-in, song practice, MID
 A take you cannot play again matters more than any feature.
 
 - Recording over a part **keeps both versions**, as takes.
-- Each project has **its own folder**, with your imported audio, recordings and saves kept apart. Wren never removes a file from it, and imported files are copied, so your originals stay where they are.
+- Each project has **its own folder**, with your imported audio, recordings and saves kept apart. Wren removes nothing from it unless you ask **Clean up**, which moves only unused audio to the Recycle Bin, and imported files are copied, so your originals stay where they are.
 - **Autosave** keeps a recovery copy of your latest changes, apart from your project file, and offers it back if Wren closed without warning.
 - A plugin that **crashes is started again** instead of closing Wren.
 - Opening a project **never switches your input on** by itself.
@@ -228,8 +228,8 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 ### Known gaps
 
 - Windows only, and no code signing.
-- MIDI's sustain pedal, pitch bend and controllers are played but cannot be drawn in the piano roll. No sampler, no VST2.
-- A project holds one practice song, and the song's speed has no Speed Trainer.
+- MIDI's sustain pedal, pitch bend and controllers are played but cannot be drawn in the piano roll. No VST2.
+- The sampler plays one sound across the keys, with no key zones, and your own synth sounds cannot be saved yet.
 - Automation is drawn with the mouse; moving a fader does not record it.
 
 The [full list](docs/LIMITATIONS.md) says exactly where the edges are.
