@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Seconds of input the recorder can fall behind the device without loss.
 const CAPTURE_QUEUE_SECONDS: usize = 10;
@@ -348,7 +348,7 @@ where
             let began = Instant::now();
             let time = info.timestamp();
             let latency = time.playback.duration_since(time.callback);
-            shared.output_latency_ns.store(latency.as_nanos() as u64, Relaxed);
+            shared.report_output_latency(latency);
             let frames = data.len() / channels;
             if frames > 0 {
                 shared.buffer_frames.store(frames as u32, Relaxed);
@@ -432,7 +432,7 @@ where
         move |data: &[T], info: &cpal::InputCallbackInfo| {
             let time = info.timestamp();
             let latency = time.callback.duration_since(time.capture);
-            shared.input_latency_ns.store(latency.as_nanos() as u64, Relaxed);
+            shared.report_input_latency(latency);
             tap.push(data);
         },
         move |error| status.report(error),
@@ -488,7 +488,7 @@ impl AudioIo {
         let (controller, processor) = engine(negotiated.rate);
         let processor = Arc::new(Mutex::new(processor));
         let shared = controller.shared().clone();
-        shared.output_latency_ns.store(negotiated.latency_ns, Relaxed);
+        shared.report_output_latency(Duration::from_nanos(negotiated.latency_ns));
         shared.buffer_frames.store(negotiated.frames as u32, Relaxed);
         let stream = pending
             .play(exclusive_render(processor.clone(), shared.clone(), negotiated.rate))
@@ -748,7 +748,7 @@ impl AudioIo {
         let (capture_tx, capture_rx) = RingBuffer::new(rate as usize * channels * CAPTURE_QUEUE_SECONDS);
         let (monitor_tx, monitor_rx) = RingBuffer::new(MAX_BLOCK * 16 * channels);
         let mut tap = InputTap::new(channels, capture_tx, monitor_tx, self.shared.clone());
-        self.shared.input_latency_ns.store(negotiated.latency_ns, Relaxed);
+        self.shared.report_input_latency(Duration::from_nanos(negotiated.latency_ns));
         let stream = pending
             .record(Box::new(move |data: &[f32]| tap.push(data)))
             .map_err(DeviceError::Exclusive)?;

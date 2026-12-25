@@ -7,6 +7,12 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The delay figure no longer jumps to a huge number and stays there.** A driver
+  that reports an impossible delay is ignored, so the last good figure stands and
+  a recording made meanwhile is not placed off the timeline.
+
 ## [0.8.2] - 2026-12-23
 
 ### Added

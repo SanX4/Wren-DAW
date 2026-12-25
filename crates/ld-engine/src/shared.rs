@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*};
 use crate::practice::{PracticeClick, PracticeState};
 use crate::processor::MAX_INPUT_CHANNELS;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// State the audio callbacks publish for the UI and recorder to read.
 pub struct Shared {
@@ -50,6 +50,19 @@ pub struct Shared {
     practice_until_step: AtomicU64,
     /// `f64` bits.
     practice_elapsed: AtomicU64,
+}
+
+/// The longest delay a driver can report and be believed. Some hand out figures
+/// that are hours or days long: a capture time of zero, for one, makes the delay
+/// the time since the computer was switched on.
+const MOST_LATENCY: Duration = Duration::from_secs(2);
+
+/// Keeps the last believable figure: an impossible one would be shown, and would
+/// put a recording far from where it was played.
+fn store_latency(slot: &AtomicU64, latency: Duration) {
+    if latency <= MOST_LATENCY {
+        slot.store(latency.as_nanos() as u64, Relaxed);
+    }
 }
 
 impl Default for Shared {
@@ -148,6 +161,16 @@ impl Shared {
         self.plugin_latency.load(Relaxed)
     }
 
+    /// Takes the delay the input's driver reports.
+    pub(crate) fn report_input_latency(&self, latency: Duration) {
+        store_latency(&self.input_latency_ns, latency);
+    }
+
+    /// Takes the delay the output's driver reports.
+    pub(crate) fn report_output_latency(&self, latency: Duration) {
+        store_latency(&self.output_latency_ns, latency);
+    }
+
     /// Reported `(input, output)` latency in seconds.
     pub fn latency(&self) -> (f64, f64) {
         (
@@ -180,5 +203,27 @@ impl Shared {
             until_step: f64::from_bits(self.practice_until_step.load(Relaxed)),
             elapsed: f64::from_bits(self.practice_elapsed.load(Relaxed)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delay_no_driver_could_have_is_not_believed() {
+        let shared = Shared::default();
+        shared.report_input_latency(Duration::from_millis(6));
+        shared.report_output_latency(Duration::from_millis(9));
+        // A capture time of zero makes the delay the time since the computer
+        // was switched on.
+        shared.report_input_latency(Duration::from_secs(209_070));
+        shared.report_output_latency(Duration::from_secs(44_739));
+        let kept = |slot: &AtomicU64| Duration::from_nanos(slot.load(Relaxed));
+        assert_eq!(kept(&shared.input_latency_ns), Duration::from_millis(6), "the last believable figure stands");
+        assert_eq!(kept(&shared.output_latency_ns), Duration::from_millis(9));
+        // A large buffer on a slow device is still believed.
+        shared.report_output_latency(Duration::from_millis(800));
+        assert_eq!(kept(&shared.output_latency_ns), Duration::from_millis(800));
     }
 }
