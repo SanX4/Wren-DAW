@@ -198,6 +198,8 @@ pub(super) fn card(app: &mut App, ui: &mut Ui, locked: bool) {
         ui,
         |ui| {
             ui.set_width(ui.available_width());
+            // On this lighter island a field needs a lighter shade to show.
+            controls::row_colors(ui);
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             ui.horizontal(|ui| {
                 section_title(ui, "Speed Trainer", "Speeds the loop up as you play it");

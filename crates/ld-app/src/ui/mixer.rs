@@ -75,6 +75,10 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     if selected || id.is_none() {
         controls::row_colors(ui);
     }
+    if id.is_none() {
+        // The master's panel is as dark as a meter's groove.
+        ui.visuals_mut().extreme_bg_color = t.track;
+    }
 
     // The name, with its colour before it and its volume after it.
     let line = inner.top() + 8.0;
@@ -109,6 +113,8 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
         let Some(track) = app.session.project.track_mut(id) else { return };
         left.horizontal(|ui| {
             controls::pan_knob(ui, &mut track.pan, color);
+            // The rest of the row, whatever the figure in it.
+            ui.spacing_mut().interact_size.x = ui.available_width();
             tracks::pan_drag(ui, &mut track.pan);
         });
         left.horizontal(|ui| {

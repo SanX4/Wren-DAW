@@ -5,7 +5,7 @@
 //! added to the fader and pan knob, so a lane draws their sum and turns a
 //! height the user picks back into what the envelope must hold.
 
-use super::controls::{Icon, Tone};
+use super::controls::{self, Icon, Tone};
 use super::arrange::Drag;
 use super::{App, theme};
 use eframe::egui::{
@@ -311,7 +311,9 @@ pub(super) fn lane_menu(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoT
         ui.close();
     }
     ui.separator();
-    ui.label(egui::RichText::new("Click to add a point, drag to move it, right-click it to delete.").color(theme::c().dim));
+    for hint in ["Click to add a point.", "Drag a point to move it.", "Right-click a point to delete it."] {
+        controls::menu_note(ui, hint);
+    }
 }
 
 /// Ticks for every setting of a track or the master, to show or hide lanes.
@@ -330,7 +332,7 @@ pub(super) fn choose_menu(app: &mut App, ui: &mut Ui, owner: Owner) {
     let mut toggled = None;
     for (target, name, shown, used) in &rows {
         let label = if *used { format!("{name}  (automated)") } else { name.clone() };
-        if super::controls::menu_line(ui, Some(*shown), &label, "", true).clicked() {
+        if controls::menu_line(ui, Some(*shown), &label, "", true).clicked() {
             toggled = Some(target.clone());
         }
     }
@@ -438,14 +440,30 @@ fn paint_lane(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &A
         }
     }
     painter.add(Shape::line(samples, Stroke::new(2.0, line)));
+}
 
+/// The points of every lane, over the edge of the track panel, so that one at
+/// the start of the song shows whole.
+pub(super) fn paint_points(app: &App, ui: &Ui, rect: Rect) {
+    let painter = ui.painter_at(Rect::from_min_max(rect.min - Vec2::new(GRAB, 0.0), rect.max));
+    for (owner, target, lane) in lanes_on_screen(app) {
+        if lane.intersects(rect) {
+            paint_lane_points(app, &painter, rect, owner, &target, lane);
+        }
+    }
+}
+
+fn paint_lane_points(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &AutoTarget, lane: Rect) {
+    let project = &app.session.project;
+    let (Some(kind), Some(envelope)) = (kind(project, owner, target), project.envelope(owner, target)) else { return };
+    let line = owner.and_then(|id| project.track(id)).map_or(theme::c().master, |t| theme::color(t.color));
     let dragged = match &app.drag {
         Some(Drag::Point { owner: o, target: t, index, .. }) if *o == owner && t == target => Some(*index),
         _ => None,
     };
     let hovered = painter.ctx().pointer_hover_pos().filter(|p| lane.contains(*p));
     for (index, point) in point_positions(app, owner, target, lane).into_iter().enumerate() {
-        if !rect.expand(GRAB).contains(point) {
+        if point.x < rect.left() - 0.5 || !rect.expand(GRAB).contains(point) {
             continue;
         }
         let near = hovered.is_some_and(|p| p.distance(point) <= GRAB);

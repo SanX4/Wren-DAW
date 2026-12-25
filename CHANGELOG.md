@@ -32,6 +32,23 @@ release may change how things work.
 - **The delay figure no longer jumps to a huge number and stays there.** A driver
   that reports an impossible delay is ignored, so the last good figure stands and
   a recording made meanwhile is not placed off the timeline.
+- **Everything can be reached in a small window.** The bottom of Audio settings
+  and of an instrument's settings, and the right side of the Practice screen,
+  used to run off the edge. They scroll or fit now.
+- **Right-clicking a track's name opens the track's menu**, as the rest of its
+  header does. A marker's menu opens from its whole name.
+- **Esc closes an open menu** and nothing else. It used to clear the loop or the
+  selection and leave the menu open.
+- **Renaming a loop on the Practice screen ends** with **Enter** or **Esc**. The
+  field used to stay open.
+- **Split at cursor says why nothing happened** when the cursor is outside the
+  selected track's items, and **Paste** is off until something is copied.
+- **Opening a project with lost files tells of them once**, in the Missing files
+  window, not in an error message as well.
+- **Long names no longer run into what is beside them**: markers, items, song
+  titles, files and folders. A long path keeps its drive and its end.
+- Many small things line up, keep their size and read the same everywhere: menus
+  with their shortcuts in a column, fields, sliders, meters and labels.
 
 ## [0.8.2] - 2026-12-23
 

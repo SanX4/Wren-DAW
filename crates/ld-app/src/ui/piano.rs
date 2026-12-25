@@ -223,7 +223,14 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         });
         controls::check(ui, &mut piano.snap, "Snap").on_hover_text("Hold Shift while dragging to place freely");
         ui.add_space(12.0);
-        ui.label(if chosen.is_empty() { "New notes' velocity".to_string() } else { format!("Velocity ({} notes)", chosen.len()) });
+        controls::name(
+            ui,
+            &match chosen.len() {
+                0 => "New notes' velocity".to_string(),
+                1 => "Velocity (1 note)".to_string(),
+                n => format!("Velocity ({n} notes)"),
+            },
+        );
         let response = ui.add(egui::DragValue::new(&mut velocity).range(1..=127).speed(0.5));
         started = response.drag_started() || response.gained_focus();
         changed_velocity = response.changed();
@@ -692,7 +699,8 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
 fn paint_velocity(app: &App, ui: &Ui, frame: &Frame, lane: Rect) {
     let Some(piano) = &app.piano else { return };
     let Some(clip) = app.session.project.clip(piano.clip) else { return };
-    let painter = ui.painter_at(lane);
+    // A little past its edges, so that a note at the very start shows whole.
+    let painter = ui.painter_at(lane.expand(4.0));
     painter.rect_filled(lane, CornerRadius::same(10), theme::c().key_row_black);
     ui.painter().text(
         Pos2::new(lane.left() - 6.0, lane.center().y),

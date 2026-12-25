@@ -280,7 +280,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut offer: Offer) -> Opti
         controls::note(ui, |ui| {
             ui.label(controls::strong(&name));
             if let Some(place) = &place {
-                ui.add(egui::Label::new(RichText::new(place).size(12.0).color(theme::c().dim)).truncate()).on_hover_text(place);
+                controls::path(ui, place, 12.0, theme::c().dim);
             }
             ui.label(&when);
         });

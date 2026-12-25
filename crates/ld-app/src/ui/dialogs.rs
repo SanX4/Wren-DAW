@@ -678,18 +678,30 @@ fn channels(app: &mut App, ctx: &egui::Context, files: Vec<(PathBuf, u16)>) -> O
         controls::note(ui, |ui| {
             for (path, count) in files.iter().take(FILES_NAMED) {
                 let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                ui.add(egui::Label::new(format!("{name}: {count} channels")).truncate());
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{count} channels")).color(theme::c().dim));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                });
             }
             if files.len() > FILES_NAMED {
                 ui.label(RichText::new(format!("and {} more", files.len() - FILES_NAMED)).color(theme::c().dim));
             }
         });
         ui.add_space(8.0);
-        ui.label(
-            "Wren plays in stereo. It can mix all the channels together, turned down just enough that \
-             they cannot clip, or play only the first two. The file is not changed, and you can switch \
-             later in an item's properties (F2).",
-        );
+        ui.label("Wren plays in stereo.");
+        ui.add_space(4.0);
+        egui::Grid::new("channels-grid").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+            name(ui, "Mix all channels");
+            ui.label("Turned down just enough not to clip");
+            ui.end_row();
+            name(ui, "Keep the first two");
+            ui.label("The others are not heard");
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new("The file is not changed. Switch later in Item properties (F2).").color(theme::c().dim));
         let mut mix = None;
         controls::footer(ui, |ui| {
             if ui.add(Btn::main("Mix all channels to stereo")).clicked() {
@@ -723,7 +735,7 @@ fn reopen(app: &mut App, ctx: &egui::Context, path: PathBuf) -> Option<Dialog> {
         ui.add_space(8.0);
         controls::note(ui, |ui| {
             ui.label(controls::strong(&name));
-            ui.add(egui::Label::new(RichText::new(&place).size(12.0).color(theme::c().dim)).truncate()).on_hover_text(&place);
+            controls::path(ui, &place, 12.0, theme::c().dim);
         });
         let mut open = None;
         controls::footer(ui, |ui| {
@@ -814,7 +826,11 @@ fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Opti
             controls::segmented(ui, "render-range", &mut form.range, if has_loop { &options } else { &options[..1] });
             ui.end_row();
             name(ui, "Length");
-            ui.label(format!("{}  to  {}", format_clock(start), format_clock(end)));
+            ui.horizontal(|ui| {
+                ui.label(format_clock((end - start).max(0.0)).trim().to_string());
+                let from = format!("from {} to {}", format_clock(start).trim(), format_clock(end).trim());
+                ui.label(RichText::new(from).color(theme::c().dim));
+            });
             ui.end_row();
             name(ui, "File type");
             controls::combo("render-type")
@@ -1055,53 +1071,66 @@ fn running_device(app: &App, ui: &mut Ui) {
     let shared = controller.shared();
     let frames = shared.buffer_frames();
     let delay = hearing::Reported::new(shared.latency(), frames, shared.monitor_queue(), io.sample_rate(), io.input_info().is_some());
-    ui.label(controls::strong(io.output_name()));
-    ui.label(format!(
-        "{} Hz, {frames} samples per buffer ({:.1} ms)",
-        io.sample_rate(),
-        f64::from(frames) / f64::from(io.sample_rate()) * 1000.0
-    ));
-    match io.input_info() {
-        Some((name, rate, channels)) => {
-            ui.label(format!("Input: {name} at {rate} Hz, {channels} channel(s)"));
-            if rate != io.sample_rate() {
-                let why = hearing::Silence::Rates { input: rate, output: io.sample_rate() };
-                ui.label(RichText::new(why.explain()).color(theme::c().warn));
-            }
-            ui.label(delay.describe());
+    let driver = if io.is_asio() {
+        "ASIO"
+    } else if io.is_exclusive() {
+        "Windows audio, exclusive mode"
+    } else {
+        "Windows audio, shared mode"
+    };
+    ui.label(controls::strong("In use now"));
+    ui.add_space(4.0);
+    egui::Grid::new("audio-facts").num_columns(2).min_row_height(18.0).spacing([24.0, 4.0]).show(ui, |ui| {
+        let mut fact = |what: &str, value: String| {
+            name(ui, what);
+            ui.add(egui::Label::new(value).truncate());
+            ui.end_row();
+        };
+        fact("Driver", driver.to_string());
+        fact("Output", io.output_name().to_string());
+        fact(
+            "Input",
+            match io.input_info() {
+                Some((name, rate, channels)) => {
+                    let channels = if channels == 1 { "1 channel".to_string() } else { format!("{channels} channels") };
+                    format!("{name}, {rate} Hz, {channels}")
+                }
+                None => "Opens when a track is armed".to_string(),
+            },
+        );
+        fact("Sample rate", format!("{} Hz", io.sample_rate()));
+        fact("Buffer", format!("{frames} samples ({:.1} ms)", f64::from(frames) / f64::from(io.sample_rate()) * 1000.0));
+        fact("Delay", delay.figures());
+        let plugin_samples = shared.plugin_latency();
+        if plugin_samples > 0 {
+            fact("Plugins add", format!("{:.1} ms", plugin_samples as f64 / f64::from(io.sample_rate()) * 1000.0));
         }
-        None => {
-            ui.label(delay.describe());
-            ui.label("The input opens when a track is armed.");
-        }
-    }
-    let plugin_samples = shared.plugin_latency();
-    if plugin_samples > 0 {
-        let ms = plugin_samples as f64 / f64::from(io.sample_rate()) * 1000.0;
-        ui.label(format!("Plugins add {ms:.1} ms."));
+    });
+    let warn = |ui: &mut Ui, text: &str| {
+        ui.add_space(4.0);
+        ui.label(RichText::new(text).color(theme::c().warn));
+    };
+    if let Some((_, rate, _)) = io.input_info().filter(|i| i.1 != io.sample_rate()) {
+        warn(ui, &hearing::Silence::Rates { input: rate, output: io.sample_rate() }.explain());
     }
     if app.audio.stalled() {
-        ui.label(RichText::new("The driver has stopped asking for audio. Apply restarts it.").color(theme::c().warn));
+        warn(ui, "The driver has stopped asking for audio. Apply restarts it.");
     }
     if let Some(note) = io.note() {
-        ui.label(RichText::new(note).color(theme::c().warn));
+        warn(ui, note);
     }
-    let driver = if io.is_asio() {
-        "ASIO."
-    } else if io.is_exclusive() {
-        "Windows audio (WASAPI, exclusive mode)."
-    } else {
-        "Windows audio (WASAPI, shared mode)."
-    };
-    ui.label(RichText::new(format!("In use: {driver}")).color(theme::c().dim));
-    ui.label(
-        RichText::new(
-            "These are the drivers' own figures, not a measurement. Wireless headphones add delay that \
-             Wren cannot see: to play live, use wired headphones on your interface.",
-        )
-        .color(theme::c().dim),
-    );
+    ui.add_space(6.0);
+    for note in [
+        "The delay is the drivers' own figure, not a measurement.",
+        "Wireless headphones add more. To play live, use wired ones on your interface.",
+    ] {
+        ui.label(RichText::new(note).size(12.0).color(theme::c().dim));
+    }
 }
+
+/// The height of everything in the Audio settings but what scrolls, with some
+/// space above and below the window.
+const AROUND_AUDIO_FORM: f32 = 160.0;
 
 fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option<Dialog> {
     let mut apply = false;
@@ -1117,55 +1146,60 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
         ui.set_width(500.0);
         ui.heading("Audio settings");
         ui.add_space(6.0);
-        egui::Grid::new("audio-grid").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
-            name(ui, "Driver type");
-            let options = [(false, "Windows audio"), (true, "ASIO (less delay)")];
-            ui.add_enabled_ui(asio_supported(), |ui| {
-                controls::segmented(ui, "driver-type", &mut form.settings.use_asio, &options);
-            })
-            .response
-            .on_disabled_hover_text("This build of Wren has no ASIO support.");
-            ui.end_row();
-            if form.settings.use_asio {
-                open_panel = asio_rows(ui, &mut form, &app.devices.asio_drivers.names, running.as_deref());
-            } else {
-                let settings = &mut form.settings;
-                name(ui, "Output");
-                device_picker(ui, "output-device", &mut settings.output_device, &app.devices.outputs.names, SYSTEM_DEFAULT);
+        // In a small window the settings scroll, and the heading and the
+        // buttons stay in view.
+        let room = ctx.content_rect().height() - AROUND_AUDIO_FORM;
+        egui::ScrollArea::vertical().max_height(room.max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+            egui::Grid::new("audio-grid").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
+                name(ui, "Driver type");
+                let options = [(false, "Windows audio"), (true, "ASIO (less delay)")];
+                ui.add_enabled_ui(asio_supported(), |ui| {
+                    controls::segmented(ui, "driver-type", &mut form.settings.use_asio, &options);
+                })
+                .response
+                .on_disabled_hover_text("This build of Wren has no ASIO support.");
                 ui.end_row();
-                name(ui, "Input");
-                device_picker(ui, "input-device", &mut settings.input_device, &app.devices.inputs.names, SYSTEM_DEFAULT);
+                if form.settings.use_asio {
+                    open_panel = asio_rows(ui, &mut form, &app.devices.asio_drivers.names, running.as_deref());
+                } else {
+                    let settings = &mut form.settings;
+                    name(ui, "Output");
+                    device_picker(ui, "output-device", &mut settings.output_device, &app.devices.outputs.names, SYSTEM_DEFAULT);
+                    ui.end_row();
+                    name(ui, "Input");
+                    device_picker(ui, "input-device", &mut settings.input_device, &app.devices.inputs.names, SYSTEM_DEFAULT);
+                    ui.end_row();
+                    exclusive_rows(ui, settings);
+                }
+                name(ui, "MIDI input");
+                device_picker(ui, "midi-input", &mut form.settings.midi_input, &app.devices.midi_inputs.names, "None")
+                    .on_hover_text("A keyboard that plays armed tracks with an instrument");
                 ui.end_row();
-                exclusive_rows(ui, settings);
+                name(ui, "Recording delay");
+                let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();
+                calibrate = ui
+                    .add_enabled(complete, Btn::soft("Calibrate..."))
+                    .on_hover_text(
+                        "Takes are lined up using the delay the driver reports. If they still land late or early, \
+                         measure what is left with a cable, or set it by hand. Applies these settings first.",
+                    )
+                    .clicked();
+                ui.end_row();
+            });
+            if looking {
+                ui.label(RichText::new("Looking for devices...").color(theme::c().dim));
             }
-            name(ui, "MIDI input");
-            device_picker(ui, "midi-input", &mut form.settings.midi_input, &app.devices.midi_inputs.names, "None")
-                .on_hover_text("A keyboard that plays armed tracks with an instrument");
-            ui.end_row();
-            name(ui, "Recording delay");
-            let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();
-            calibrate = ui
-                .add_enabled(complete, Btn::soft("Calibrate..."))
-                .on_hover_text(
-                    "Takes are lined up using the delay the driver reports. If they still land late or early, \
-                     measure what is left with a cable, or set it by hand. Applies these settings first.",
-                )
-                .clicked();
-            ui.end_row();
+            if let Some(error) = &form.panel_error {
+                ui.label(RichText::new(error).color(theme::c().warn));
+            }
+            ui.add_space(10.0);
+            controls::note(ui, |ui| running_device(app, ui));
+            // This dialog is where ASIO is turned on and set up.
+            if asio_supported() {
+                ui.add_space(8.0);
+                asio_logo(ui);
+            }
         });
-        if looking {
-            ui.label(RichText::new("Looking for devices...").color(theme::c().dim));
-        }
-        if let Some(error) = &form.panel_error {
-            ui.label(RichText::new(error).color(theme::c().warn));
-        }
-        ui.add_space(10.0);
-        controls::note(ui, |ui| running_device(app, ui));
-        // This dialog is where ASIO is turned on and set up.
-        if asio_supported() {
-            ui.add_space(8.0);
-            asio_logo(ui);
-        }
         controls::footer(ui, |ui| {
             let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();
             apply = ui.add_enabled(complete, Btn::main("Apply")).clicked();
@@ -1381,8 +1415,11 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
         ui.label(format!("{:.3} s", clip.offset));
         ui.end_row();
         name(ui, "File");
-        ui.add(egui::Label::new(RichText::new(&file).size(11.0).color(theme::c().dim)).truncate())
-            .on_hover_text(&file);
+        // The window is as wide as its title.
+        ui.scope(|ui| {
+            ui.set_max_width(260.0);
+            controls::path(ui, &file, 12.0, theme::c().dim);
+        });
         ui.end_row();
     });
     if changed_end && end > start {

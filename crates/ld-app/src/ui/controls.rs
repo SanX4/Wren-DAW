@@ -169,13 +169,15 @@ pub struct Btn<'a> {
     text: Cow<'a, str>,
     kind: Kind,
     icon: Option<Icon>,
+    /// Whether the icon stands after the words.
+    after: bool,
     height: f32,
     min_width: f32,
 }
 
 impl<'a> Btn<'a> {
     fn new(text: impl Into<Cow<'a, str>>, kind: Kind) -> Self {
-        Self { text: text.into(), kind, icon: None, height: 32.0, min_width: 0.0 }
+        Self { text: text.into(), kind, icon: None, after: false, height: 32.0, min_width: 0.0 }
     }
 
     pub fn main(text: impl Into<Cow<'a, str>>) -> Self {
@@ -197,6 +199,12 @@ impl<'a> Btn<'a> {
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// An icon after the words: the arrow of a button that opens a menu.
+    pub fn icon_after(mut self, icon: Icon) -> Self {
+        self.after = true;
+        self.icon(icon)
     }
 
     pub fn height(mut self, height: f32) -> Self {
@@ -242,9 +250,11 @@ impl egui::Widget for Btn<'_> {
             let left = body.center().x - (galley.size().x + icon_room) / 2.0;
             if let Some(icon) = self.icon {
                 let color = if self.kind == (Kind::Record { on: false }) { t.red } else { ink };
-                icon.paint(painter, Pos2::new(left + icon_size / 2.0 - 1.0, body.center().y), icon_size, color);
+                let from_left = if self.after { galley.size().x + 6.0 } else { -1.0 };
+                icon.paint(painter, Pos2::new(left + from_left + icon_size / 2.0, body.center().y), icon_size, color);
             }
-            painter.galley(Pos2::new(left + icon_room, body.center().y - galley.size().y / 2.0), galley, ink);
+            let words = if self.after { left } else { left + icon_room };
+            painter.galley(Pos2::new(words, body.center().y - galley.size().y / 2.0), galley, ink);
         }
         focus(ui, &response, rect, (self.height / 2.0) as u8, &self.text);
         response
@@ -501,9 +511,14 @@ pub fn combo(id: impl egui::AsIdSalt) -> egui::ComboBox<'static> {
 
 /// Words in a menu that are not a choice, in line with the choices.
 pub fn menu_note(ui: &mut Ui, text: &str) {
+    menu_words(ui, egui::RichText::new(text).color(c().dim));
+}
+
+/// The same, in a look of its own.
+pub fn menu_words(ui: &mut Ui, text: egui::RichText) {
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(egui::RichText::new(text).color(c().dim));
+        ui.label(text);
         ui.add_space(12.0);
     });
 }
@@ -586,6 +601,24 @@ pub fn menu_line(ui: &mut Ui, on: Option<bool>, label: &str, shortcut: &str, ena
         None => response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label)),
     }
     response
+}
+
+/// A plain line in a menu, with its key at the right. Closes the menu and
+/// returns true when clicked.
+pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let clicked = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut)).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// Words on one line, for painting: cut short with dots where they would be
+/// wider than `room`.
+pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, room: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    painter.layout_job(job)
 }
 
 /// A slider over 0 to 1, lit from its start to its handle in `color`. The
@@ -796,7 +829,7 @@ pub fn meter(ui: &Ui, rect: Rect, levels: [f32; 2], holds: [f32; 2], clipped: bo
         let (level, hold) = (louder(levels), louder(holds));
         let left = rect.left() + side as f32 * (width + 2.0);
         let groove = Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(left + width, rect.bottom()));
-        painter.rect_filled(groove, corner, t.well);
+        painter.rect_filled(groove, corner, ui.visuals().extreme_bg_color);
         let y = |f: f32| rect.bottom() - f * rect.height();
         let filled = meter_fraction(level);
         if filled > 0.0 {
@@ -938,6 +971,31 @@ pub fn name(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).color(c().dim));
 }
 
+/// Where a file or folder is, on one line. A long one loses folders from its
+/// middle, since its end says the most; all of it is in the tooltip then.
+pub fn path(ui: &mut Ui, whole: &str, size: f32, color: Color32) {
+    let font = theme::regular(size);
+    let room = ui.available_width();
+    let fits = |text: &str| ui.painter().layout_no_wrap(text.to_string(), font.clone(), color).size().x <= room;
+    let shown = shorter_path(whole, fits);
+    let cut = shown != whole;
+    let label = egui::Label::new(egui::RichText::new(shown).font(font.clone()).color(color)).truncate().show_tooltip_when_elided(false);
+    let response = ui.add(label);
+    if cut {
+        response.on_hover_text(whole);
+    }
+}
+
+/// `path` with as many folders as needed left out after its drive.
+fn shorter_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.to_string();
+    }
+    let parts: Vec<&str> = path.split('\\').collect();
+    let short = |kept: usize| format!("{}\\\u{2026}\\{}", parts[0], parts[kept..].join("\\"));
+    (2..parts.len()).map(short).find(|p| fits(p)).unwrap_or_else(|| parts.last().map_or_else(String::new, |p| (*p).to_string()))
+}
+
 /// The name of something in a window, a little stronger than what follows.
 pub fn strong(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text).font(theme::semibold(13.0))
@@ -988,5 +1046,20 @@ pub fn row_colors(ui: &mut Ui) {
     for state in [&mut w.hovered, &mut w.active, &mut w.open] {
         state.weak_bg_fill = up;
         state.bg_fill = up;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorter_path;
+
+    #[test]
+    fn a_long_path_keeps_its_drive_and_its_end() {
+        let path = r"E:\Music\Songs\2026\Night\take.wav";
+        let within = |most: usize| shorter_path(path, |p| p.chars().count() <= most);
+        assert_eq!(within(60), path);
+        assert_eq!(within(20), "E:\\\u{2026}\\Night\\take.wav");
+        assert_eq!(within(16), "E:\\\u{2026}\\take.wav".to_string());
+        assert_eq!(within(5), "take.wav", "the name alone, which the line then cuts short");
     }
 }

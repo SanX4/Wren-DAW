@@ -117,8 +117,8 @@ You need an audio interface, headphones and a VST3 or CLAP effect plugin.
 2. Press **Ctrl+T** for a new track.
 3. Click **FX** on it, choose **Add effect > Plugins**, and pick your amp
    sim. Its window opens.
-4. Click the **R** button on the track to arm it. (The R *key* does something
-   else: it turns looping on and off.)
+4. Click the track's round button with the dot, after **M** and **S**, to arm
+   it.
 5. Click **In** and pick the input your guitar is plugged into.
 6. Switch on **Mon**. Use headphones, so the microphone or speakers do not feed
    back.
@@ -289,11 +289,11 @@ works on audio tracks: turn it off to record notes on an instrument track.
 6. To use a plugin, open the track's menu and choose **Instrument**. The same
    menu goes back to the synth.
 7. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
-   settings** and arm the track (its **R** button). Recording puts what you play
-   in a new MIDI item, with the sustain pedal, pitch bend and controllers.
-8. **File > Insert audio files** also takes `.mid` files: each part of the file
+   settings** and arm the track (its round button with the dot). Recording puts
+   what you play in a new MIDI item, with the sustain pedal, pitch bend and controllers.
+8. **File > Import audio files** also takes `.mid` files: each part of the file
    becomes a track with the synth.
-7. A pedal or wheel recorded by mistake: **Remove pedal and bend** in the piano
+9. A pedal or wheel recorded by mistake: **Remove pedal and bend** in the piano
    roll takes them off the item and leaves the notes.
 
 ## Change volume, pan or an effect over time
@@ -316,8 +316,8 @@ works on audio tracks: turn it off to record notes on an instrument track.
    **−** change the tempo, **T** taps it.
 3. For speed work, switch on the **Speed Trainer**: set a start tempo, a target,
    and how fast to climb.
-4. To hear your guitar here, pick your track under **Guitar**, then click the **R**
-   button and **Mon**.
+4. To hear your guitar here, pick your track under **Your guitar**, then click
+   its dot and **Mon**.
 
 ## Loop and slow down a song
 

@@ -1,21 +1,12 @@
 //! The menu bar and the transport bar.
 
-use super::controls::{self, Btn, Icon, Tone};
+use super::controls::{self, Btn, Icon, Tone, menu_item as item};
 use super::{Action, App, dialogs, hearing, theme};
 use eframe::egui::{self, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2};
 use ld_core::time::format_clock;
 use ld_core::time::Grid;
 use super::shortcuts::ACTIONS;
 use ld_core::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
-
-fn item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
-    let button = egui::Button::new(text).shortcut_text(shortcut);
-    let clicked = ui.add_enabled(enabled, button).clicked();
-    if clicked {
-        ui.close();
-    }
-    clicked
-}
 
 /// A line in a menu that also has lines with ticks.
 fn plain(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
@@ -150,7 +141,7 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                     app.show_clean_up();
                 }
                 ui.separator();
-                if item(ui, "Insert audio files...", key(Action::Import), true) {
+                if item(ui, "Import audio files...", key(Action::Import), true) {
                     app.pick_and_import();
                 }
                 if item(ui, "Render to file...", key(Action::Render), true) {
@@ -182,14 +173,14 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Copy", "Ctrl+C", selected) {
                     app.copy(&ctx);
                 }
-                if item(ui, "Paste", "Ctrl+V", true) {
+                if item(ui, "Paste", "Ctrl+V", app.session.can_paste()) {
                     app.session.paste();
                 }
                 if item(ui, "Duplicate", key(Action::Duplicate), selected) {
                     app.session.duplicate_selection();
                 }
                 if item(ui, "Split at cursor", key(Action::Split), idle) {
-                    app.session.split_at_cursor();
+                    app.split_at_cursor();
                 }
                 if item(ui, "Delete items", key(Action::Delete), selected) {
                     app.session.delete_selection();
@@ -283,13 +274,13 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                     app.check_for_updates(&ctx);
                     app.dialog = Some(dialogs::Dialog::Update);
                 }
-                if item(ui, "What's new", "", true) {
+                if item(ui, "What's new...", "", true) {
                     app.dialog = Some(dialogs::Dialog::WhatsNew(super::whats_new::WhatsNew::this_version()));
                 }
-                if item(ui, "Shortcuts and mouse", "", true) {
+                if item(ui, "Shortcuts and mouse...", "", true) {
                     app.dialog = Some(dialogs::Dialog::Help);
                 }
-                if item(ui, "About Wren", "", true) {
+                if item(ui, "About Wren...", "", true) {
                     app.dialog = Some(dialogs::Dialog::About);
                 }
             });
@@ -371,15 +362,17 @@ pub(super) fn transport_bar(app: &mut App, ui: &mut Ui) {
     message_note(app, ui.ctx(), row.response.rect);
 }
 
-/// `tight` leaves out the wider gaps, for a small window.
+/// `tight` leaves out the wider gaps and makes the buttons a little smaller,
+/// for a small window.
 fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
     let gap = if tight { 2.0 } else { 14.0 };
+    let size = if tight { 34.0 } else { 38.0 };
     let quiet = |on: bool| Tone::Quiet { on };
-    if controls::round(ui, Icon::ToStart, 38.0, quiet(false), &app.keys.hint("Go to start", Action::GoToStart)).clicked() {
+    if controls::round(ui, Icon::ToStart, size, quiet(false), &app.keys.hint("Go to start", Action::GoToStart)).clicked() {
         app.seek(0.0);
         app.view.scroll = 0.0;
     }
-    if controls::round(ui, Icon::Stop, 38.0, quiet(false), &app.keys.hint("Stop", Action::PlayStop)).clicked() {
+    if controls::round(ui, Icon::Stop, size, quiet(false), &app.keys.hint("Stop", Action::PlayStop)).clicked() {
         if app.playing {
             app.toggle_play();
         }
@@ -391,12 +384,12 @@ fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
         app.toggle_play();
     }
     let hint = app.keys.hint("Record armed tracks", Action::Record);
-    if controls::round(ui, Icon::Record, 38.0, Tone::Record { on: recording }, &hint).clicked() {
+    if controls::round(ui, Icon::Record, size, Tone::Record { on: recording }, &hint).clicked() {
         app.toggle_record();
     }
 
     ui.add_space(if tight { 2.0 } else { 10.0 });
-    clock(app, ui);
+    clock(app, ui, if tight { 104.0 } else { 118.0 });
     ui.add_space(if tight { 6.0 } else { 18.0 });
 
     ui.scope(|ui| {
@@ -430,15 +423,15 @@ fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
 
     ui.add_space(gap);
     let looping = app.session.project.loop_enabled;
-    if controls::round(ui, Icon::Loop, 38.0, quiet(looping), &app.keys.hint("Loop playback", Action::Loop)).clicked() {
+    if controls::round(ui, Icon::Loop, size, quiet(looping), &app.keys.hint("Loop playback", Action::Loop)).clicked() {
         app.toggle_loop();
     }
-    if controls::round(ui, Icon::Metronome, 38.0, quiet(app.metronome), "Metronome").clicked() {
+    if controls::round(ui, Icon::Metronome, size, quiet(app.metronome), "Metronome").clicked() {
         app.metronome = !app.metronome;
     }
-    count_in_button(app, ui);
-    punch_button(app, ui);
-    snap_button(app, ui);
+    count_in_button(app, ui, size);
+    punch_button(app, ui, size);
+    snap_button(app, ui, size);
     ui.add_space(gap);
     let hint = app.keys.hint(
         "Record an idea at once: arms a track, starts recording and names the file by the date and time",
@@ -449,10 +442,10 @@ fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
     }
 }
 
-fn count_in_button(app: &mut App, ui: &mut Ui) {
+fn count_in_button(app: &mut App, ui: &mut Ui, size: f32) {
     let chosen = app.settings.count_in_bars;
     let hint = format!("{}. Clicks before recording starts, so you can get ready.", count_in_label(chosen));
-    let button = controls::round(ui, Icon::CountIn, 38.0, Tone::Quiet { on: chosen > 0 }, &hint);
+    let button = controls::round(ui, Icon::CountIn, size, Tone::Quiet { on: chosen > 0 }, &hint);
     let mut bars = chosen;
     controls::menu_under(&button, |ui| {
         for choice in COUNT_IN_CHOICES {
@@ -467,10 +460,10 @@ fn count_in_button(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn punch_button(app: &mut App, ui: &mut Ui) {
+fn punch_button(app: &mut App, ui: &mut Ui, size: f32) {
     let hint = "Punch-in: mark a part by dragging in the ruler, then record. The song plays from two bars before, \
                 only the marked part is replaced, and recording stops by itself.";
-    if !controls::round(ui, Icon::Punch, 38.0, Tone::Red { on: app.punch }, hint).clicked() {
+    if !controls::round(ui, Icon::Punch, size, Tone::Red { on: app.punch }, hint).clicked() {
         return;
     }
     app.punch = !app.punch;
@@ -489,13 +482,13 @@ fn punch_button(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn snap_button(app: &mut App, ui: &mut Ui) {
+fn snap_button(app: &mut App, ui: &mut Ui, size: f32) {
     let hint = if app.snap {
         format!("Snap to grid: {} (hold Shift to bypass)", app.grid.label())
     } else {
         "Snap to grid is off".to_string()
     };
-    let button = controls::round(ui, Icon::Snap, 38.0, Tone::Quiet { on: app.snap }, &hint);
+    let button = controls::round(ui, Icon::Snap, size, Tone::Quiet { on: app.snap }, &hint);
     controls::menu_under(&button, |ui| {
         if controls::menu_line(ui, Some(app.snap), "Snap to grid", "", true).clicked() {
             app.snap = !app.snap;
@@ -511,7 +504,7 @@ fn snap_button(app: &mut App, ui: &mut Ui) {
 }
 
 /// Where the song is, in bars and beats, with the time under it.
-fn clock(app: &App, ui: &mut Ui) {
+fn clock(app: &App, ui: &mut Ui, width: f32) {
     let t = theme::c();
     let position = app.position();
     let project = &app.session.project;
@@ -523,7 +516,7 @@ fn clock(app: &App, ui: &mut Ui) {
         let beat = project.beat_seconds();
         ((p.from - position) / beat).ceil().max(1.0) as u32
     });
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(118.0, 48.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
     let painter = ui.painter();
     let words = match (counting, run_up) {
         (Some(beat), _) => Some(count_in_words(beat, app.settings.count_in_bars, project.time_signature.numerator)),
@@ -598,7 +591,6 @@ fn message_note(app: &mut App, ctx: &egui::Context, dock: Rect) {
     }
 }
 
-/// How long the audio readout keeps its figures before looking again.
 /// Bars of count-in on offer.
 const COUNT_IN_CHOICES: [u32; 4] = [0, 1, 2, 4];
 
@@ -619,6 +611,7 @@ fn count_in_label(bars: u32) -> String {
     }
 }
 
+/// How long the audio readout keeps its figures before looking again.
 const READOUT_SECONDS: f64 = 2.0;
 /// The first look at a newly opened device comes sooner, as it is still settling.
 const FIRST_READOUT_SECONDS: f64 = 0.5;
@@ -728,8 +721,10 @@ fn audio_summary(app: &mut App, ui: &mut Ui) {
     let hint = format!("{name}\n{about_delay}Audio settings");
     let running = app.audio.io.is_some() && !app.audio.stalled();
     // The dot takes the place of the space in front.
-    let response = controls::chip_response(ui, false, &format!("     {text}"), READOUT_WIDTH);
-    let dot = Pos2::new(response.rect.left() + 17.0, response.rect.center().y);
+    let label = format!("     {text}");
+    let words = controls::chip_width(ui, &label) - 22.0;
+    let response = controls::chip_response(ui, false, &label, READOUT_WIDTH);
+    let dot = Pos2::new(response.rect.center().x - words / 2.0 + 5.0, response.rect.center().y);
     ui.painter().circle_filled(dot, 3.5, if running { theme::c().green } else { theme::c().red });
     if response.on_hover_text(hint).clicked() {
         app.open_audio_settings();

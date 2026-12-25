@@ -35,8 +35,8 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, rect: Rect) {
         app.session.add_track();
     }
     let import = match app.keys.all_text(Action::Import) {
-        keys if keys.is_empty() => "Insert audio files".to_string(),
-        keys => format!("Insert audio files ({keys})"),
+        keys if keys.is_empty() => "Import audio files".to_string(),
+        keys => format!("Import audio files ({keys})"),
     };
     if child.add(Btn::quiet("Import...").icon(Icon::Wave)).on_hover_text(import).clicked() {
         app.pick_and_import();
@@ -374,7 +374,15 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
     takes_chip(app, ui, id);
     if let Some((renaming, text)) = &mut app.renaming {
         if *renaming == id {
-            let edit = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 6.0));
+            // As tall as the line, with the track's dot still before it.
+            let edit = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let (place, _) = ui.allocate_exact_size(Vec2::new(14.0, 22.0), Sense::hover());
+                ui.painter().circle_filled(Pos2::new(place.left() + 4.5, place.center().y), 4.5, color);
+                ui.spacing_mut().interact_size.y = 24.0;
+                let field = egui::TextEdit::singleline(text).margin(egui::Margin::symmetric(8, 0)).align(egui::Align2::LEFT_CENTER);
+                ui.add(field.desired_width(ui.available_width() - 2.0))
+            });
+            let edit = edit.inner;
             let cancel = ui.input(|i| i.key_pressed(Key::Escape));
             if edit.lost_focus() || cancel {
                 let name = text.trim().to_string();
@@ -418,15 +426,24 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
         }
         let label = egui::Label::new(RichText::new(&name).font(theme::semibold(13.0)))
             .truncate()
+            .show_tooltip_when_elided(false)
             .selectable(false)
             .sense(Sense::click_and_drag());
         let hint = if folder { "A folder: the tracks under it play into it. Double-click to rename." } else { "Double-click to rename. Drag to move the track." };
+        // A name cut short is told whole, in the same tooltip.
+        let whole = ui.painter().layout_no_wrap(name.clone(), theme::semibold(13.0), color).size().x <= ui.available_width();
+        let hint = if whole { hint.to_string() } else { format!("{name}\n{hint}") };
         let mut response = ui.add(label);
         // The dot is a handle too, as a short name is a small thing to grab.
         if let Some(dot) = dot {
             response = response.union(dot);
         }
         let response = response.on_hover_text(hint).on_hover_cursor(egui::CursorIcon::Grab);
+        // The name lies over the row, so the row's menu opens from it too.
+        if response.secondary_clicked() {
+            app.session.selected_track = Some(id);
+        }
+        controls::context_menu(&response, |ui| track_menu(app, ui, id));
         if response.clicked() {
             click_track(app, ui, id);
         }
@@ -444,10 +461,10 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
 fn folder_arrow(ui: &mut Ui, collapsed: bool, inside: usize, color: egui::Color32) -> bool {
     let tracks = if inside == 1 { "1 track".to_string() } else { format!("{inside} tracks") };
     let hint = if collapsed { format!("Open the folder ({tracks} inside)") } else { format!("Close the folder ({tracks} inside)") };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, 22.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(14.0, 22.0), Sense::click());
     let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
     let icon = if collapsed { Icon::Right } else { Icon::Down };
-    icon.paint(ui.painter(), rect.center() - Vec2::new(3.0, 0.0), 18.0, theme::mix(color, theme::c().text, hover * 0.5));
+    icon.paint(ui.painter(), rect.center() - Vec2::new(1.0, 0.0), 18.0, theme::mix(color, theme::c().text, hover * 0.5));
     theme::focus(ui, &response, rect, 9, &hint);
     response.on_hover_text(hint).clicked()
 }
@@ -475,7 +492,9 @@ pub(super) fn button_line(app: &mut App, ui: &mut Ui, id: TrackId) {
 fn fx_chip(app: &mut App, ui: &mut Ui, id: TrackId) {
     let Some(track) = app.session.project.track(id) else { return };
     let label = if track.fx.is_empty() { "FX".to_string() } else { format!("FX {}", track.fx.len()) };
-    if controls::chip(ui, false, &label, "Effect chain") {
+    // As wide with a count as without, so that nothing beside it moves.
+    let width = controls::chip_width(ui, "FX 8");
+    if controls::chip_response(ui, false, &label, width).on_hover_text("Effect chain").clicked() {
         app.session.selected_track = Some(id);
         app.fx_window = Some(Some(id));
         app.fx_selected = None;
@@ -722,9 +741,10 @@ fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
         .map(|p| (p.kind.clone(), p.name.clone(), p.vendor.clone()))
         .collect();
     if let Some((done, total, _)) = app.plugins.scan_progress() {
-        ui.label(egui::RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::c().violet_text));
+        let words = format!("Scanning {}/{total}...", (done + 1).min(total));
+        controls::menu_words(ui, egui::RichText::new(words).color(theme::c().violet_text));
     } else if found.is_empty() {
-        ui.label(egui::RichText::new("No VST3 or CLAP instruments found.").color(theme::c().dim));
+        controls::menu_note(ui, "No VST3 or CLAP instruments found.");
     }
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
         let mut maker = None;
@@ -732,7 +752,7 @@ fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
             if maker != Some(vendor) {
                 maker = Some(vendor);
                 let shown = if vendor.is_empty() { "Unknown maker" } else { vendor };
-                ui.label(egui::RichText::new(shown).size(11.0).color(theme::c().dim));
+                controls::menu_words(ui, egui::RichText::new(shown).size(11.0).color(theme::c().dim));
             }
             let twin = found.iter().any(|(k, n, v)| k != kind && n == name && v == vendor);
             let label = if twin { format!("{name}  ({})", ld_vst::format_name(kind)) } else { name.clone() };

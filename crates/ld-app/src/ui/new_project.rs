@@ -316,7 +316,6 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
         // The line is always there, so that nothing moves when it is needed.
         ui.horizontal(|ui| {
             ui.set_height(18.0);
-            ui.add_space(4.0);
             if let Some(problem) = &form.problem {
                 ui.add(egui::Label::new(RichText::new(problem).size(12.0).color(theme::c().red_text)).truncate());
             }
@@ -331,7 +330,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let place = form.location.display().to_string();
-                    ui.add(egui::Label::new(&place).truncate()).on_hover_text(place);
+                    controls::path(ui, &place, 13.0, theme::c().text);
                 });
             });
         });
@@ -431,12 +430,12 @@ fn tempo_row(ui: &mut Ui, tempo: &mut f64, signature: &mut TimeSignature) {
     });
 }
 
-/// What will be made on the disk, as it will look there.
 /// The name the project has now, above the picture of the new one.
 fn was(ui: &mut Ui, name: &str) {
     ui.label(RichText::new(format!("Now called {name}. After:")).size(12.0).color(theme::c().dim));
 }
 
+/// What will be made on the disk, as it will look there.
 fn folders(ui: &mut Ui, name: &str) {
     const LINE: f32 = 24.0;
     const IN: f32 = 26.0;

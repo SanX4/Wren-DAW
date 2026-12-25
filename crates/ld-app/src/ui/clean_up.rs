@@ -109,7 +109,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: CleanUpForm) ->
         ui.heading("Clean up project folder");
         let folder = ProjectFolder::of(&form.file);
         let place = folder.root().display().to_string();
-        ui.add(egui::Label::new(RichText::new(&place).size(12.0).color(t.dim)).truncate()).on_hover_text(&place);
+        controls::path(ui, &place, 12.0, t.dim);
         ui.add_space(6.0);
         match &form.found {
             CleanUp::Unreadable(why) => {

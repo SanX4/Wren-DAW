@@ -4,7 +4,8 @@
 //! `wren project.wren --screenshot out.png
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
-//!     |automation|song|piano|properties|appearance|reopen|unsaved|missing|whats-new|whats-new-menu] [--theme dark|light] [--size "900,560"]
+//!     |automation|song|piano|properties|appearance|reopen|unsaved|missing|whats-new|whats-new-menu
+//!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -16,9 +17,14 @@
 //! dialog is ready for it: put a click on an empty spot of the dialog ahead of
 //! the one that matters. `--wait` keeps the window running
 //! before the picture is taken, and `--save` then saves the project.
+//!
+//! `wren project.wren --script steps.txt [--at "x,y"]` instead runs many steps
+//! in one go, each of which can take a picture: see `Script`. `--at` puts the
+//! window there without bringing it forward.
 
 use super::{App, dialogs};
 use eframe::egui::{self, ColorImage, Pos2};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,6 +51,13 @@ pub(super) struct Shot {
     frames: u32,
     asked: bool,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
+}
+
+/// Where `--at` puts the window.
+pub(super) fn place() -> Option<Pos2> {
+    let args: Vec<String> = std::env::args().collect();
+    let (x, y) = args.get(args.iter().position(|a| a == "--at")? + 1)?.split_once(',')?;
+    Some(Pos2::new(x.parse().ok()?, y.parse().ok()?))
 }
 
 impl Shot {
@@ -113,6 +126,9 @@ impl Shot {
 
 impl App {
     pub(super) fn drive_screenshot(&mut self, ctx: &egui::Context) {
+        if self.script.is_some() {
+            self.drive_script(ctx);
+        }
         if self.screenshot.is_none() {
             return;
         }
@@ -150,115 +166,7 @@ impl App {
                 Some(_) => super::theme::choose(ctx, crate::settings::Appearance::Dark),
                 None => {}
             }
-            match show.as_deref() {
-                Some("fx") => {
-                    self.fx_window = Some(self.session.project.tracks.first().map(|t| t.id));
-                }
-                // The first plugin, with its own window.
-                Some("plugin") => {
-                    let found = self.session.project.tracks.iter().find_map(|t| {
-                        let slot = t.fx.iter().find(|f| ld_core::Project::is_plugin_kind(&f.kind))?;
-                        Some((t.id, slot.id))
-                    });
-                    if let Some((track, slot)) = found {
-                        self.fx_window = Some(Some(track));
-                        self.fx_selected = Some(slot);
-                        self.window_wanted = Some(slot);
-                    }
-                }
-                Some("mixer") => self.show_mixer = true,
-                Some("takes") => {
-                    let kept = self.session.project.tracks.iter().filter(|t| !t.takes.is_empty()).map(|t| t.id);
-                    self.view.takes_open.extend(kept);
-                }
-                Some("render") => self.open_render_dialog(),
-                Some("audio") => self.open_audio_settings(),
-                // Made-up levels, so no input is opened for the picture.
-                Some("levels") => {
-                    self.open_input_levels(None);
-                    if let Some(dialogs::Dialog::Levels(form)) = &mut self.dialog {
-                        form.pretend = Some(&[0.25, 0.01, 1.0, 0.0]);
-                    }
-                }
-                Some("calibrate") => self.dialog = Some(self.begin_calibration()),
-                Some("help") => self.dialog = Some(dialogs::Dialog::Help),
-                Some("appearance") => self.dialog = Some(dialogs::Dialog::Appearance),
-                Some("reopen") => self.dialog = Some(dialogs::Dialog::Reopen(PathBuf::from(r"C:\Songs\Night drive\Night drive.wren"))),
-                Some("unsaved") => self.dialog = Some(dialogs::Dialog::Unsaved(dialogs::Pending::New)),
-                Some("new") => self.name_new_project(),
-                // With a name that cannot be used.
-                Some("new-bad") => {
-                    self.name_new_project();
-                    if let Some(dialogs::Dialog::NewProject(form)) = &mut self.dialog {
-                        form.name = "What now?".to_string();
-                        form.check();
-                    }
-                }
-                Some("first-save") => self.name_and_save(false),
-                Some("missing") => self.show_missing_files(),
-                Some("piano") if !self.session.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_midi()) => {
-                    self.insert_midi_item();
-                }
-                Some("piano" | "properties") => {
-                    let clips = || self.session.project.tracks.iter().flat_map(|t| &t.clips);
-                    let first = clips().find(|c| c.is_midi() == (show.as_deref() == Some("piano"))).map(|c| c.id);
-                    match first {
-                        Some(clip) if show.as_deref() == Some("piano") => super::piano::open(self, clip),
-                        clip => self.properties = clip,
-                    }
-                }
-                Some("about") => self.dialog = Some(dialogs::Dialog::About),
-                Some("whats-new") => {
-                    self.dialog = super::whats_new::WhatsNew::after_update(Some("0.8.0".into())).map(dialogs::Dialog::WhatsNew)
-                }
-                Some("whats-new-menu") => {
-                    self.dialog = Some(dialogs::Dialog::WhatsNew(super::whats_new::WhatsNew::this_version()))
-                }
-                Some("update") => {
-                    self.check_for_updates(ctx);
-                    self.dialog = Some(dialogs::Dialog::Update);
-                }
-                Some("update-offer" | "update-download" | "update-ready" | "update-failed") => {
-                    self.show_update(show.as_deref().unwrap_or_default());
-                }
-                Some("shortcuts") => self.dialog = Some(dialogs::Dialog::Shortcuts(Default::default())),
-                Some("automation") => {
-                    let first = self.session.project.tracks.first().map(|t| t.id);
-                    super::automation::toggle(self, first, &ld_core::automation::AutoTarget::Volume);
-                }
-                Some("song") => {
-                    self.screen = super::practice::Screen::Practice;
-                    if let Some(file) = self.session.project.media.first().map(|m| m.path.clone()) {
-                        self.open_song_file(file);
-                    }
-                }
-                Some("practice") => self.screen = super::practice::Screen::Practice,
-                Some("practice-quote") => {
-                    self.screen = super::practice::Screen::Practice;
-                    // `WREN_QUOTE=n` picks the quote, `WREN_QUOTE_EFFECT=n` the
-                    // effect, `WREN_QUOTE_AGE=t` how many seconds into it it
-                    // is frozen, and `WREN_QUOTE_BEAT=t` how long after a beat.
-                    let number = |name: &str, or: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
-                    let index = (number("WREN_QUOTE", 0.0) as usize).min(super::goal::QUOTES.len() - 1);
-                    let effect = super::goal::Effect::ALL[(number("WREN_QUOTE_EFFECT", 0.0) as usize).min(2)];
-                    let t = number("WREN_QUOTE_AGE", 5.0) as f32;
-                    self.practice.goal.held = Some(super::goal::Scene { index, effect, t });
-                    let age = number("WREN_QUOTE_BEAT", -1.0) as f32;
-                    self.practice.goal.held_beat = (age >= 0.0).then_some(super::goal::Beat { age, first: number("WREN_QUOTE_FIRST", 1.0) > 0.0, count: 4 });
-                }
-                // The click runs with the Speed Trainer stepping each bar, at
-                // volume 0, so nothing is heard and nothing is saved.
-                Some("practice-running") => {
-                    self.screen = super::practice::Screen::Practice;
-                    self.practice.silent = true;
-                    let trainer = &mut self.settings.practice.trainer;
-                    trainer.enabled = true;
-                    (trainer.start_bpm, trainer.target_bpm, trainer.step_bpm, trainer.every) = (80.0, 120.0, 5.0, 1);
-                    trainer.unit = ld_engine::practice::StepUnit::Bars;
-                    self.toggle_practice();
-                }
-                _ => {}
-            }
+            self.show_named(show.as_deref(), ctx);
             if let Some(clip) = self.session.project.tracks.first().and_then(|t| t.clips.first()) {
                 self.session.selection = [clip.id].into();
             }
@@ -308,6 +216,308 @@ impl App {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+}
+
+impl App {
+    /// Opens a screen or window by the name `--show` and a script give it.
+    fn show_named(&mut self, show: Option<&str>, ctx: &egui::Context) {
+        match show {
+            Some("fx") => {
+                self.fx_window = Some(self.session.project.tracks.first().map(|t| t.id));
+            }
+            // The first plugin, with its own window.
+            Some("plugin") => {
+                let found = self.session.project.tracks.iter().find_map(|t| {
+                    let slot = t.fx.iter().find(|f| ld_core::Project::is_plugin_kind(&f.kind))?;
+                    Some((t.id, slot.id))
+                });
+                if let Some((track, slot)) = found {
+                    self.fx_window = Some(Some(track));
+                    self.fx_selected = Some(slot);
+                    self.window_wanted = Some(slot);
+                }
+            }
+            Some("mixer") => self.show_mixer = true,
+            Some("takes") => {
+                let kept = self.session.project.tracks.iter().filter(|t| !t.takes.is_empty()).map(|t| t.id);
+                self.view.takes_open.extend(kept);
+            }
+            Some("render") => self.open_render_dialog(),
+            Some("audio") => self.open_audio_settings(),
+            // Made-up levels, so no input is opened for the picture.
+            Some("levels") => {
+                self.open_input_levels(None);
+                if let Some(dialogs::Dialog::Levels(form)) = &mut self.dialog {
+                    form.pretend = Some(&[0.25, 0.01, 1.0, 0.0]);
+                }
+            }
+            Some("calibrate") => self.dialog = Some(self.begin_calibration()),
+            Some("help") => self.dialog = Some(dialogs::Dialog::Help),
+            Some("appearance") => self.dialog = Some(dialogs::Dialog::Appearance),
+            Some("reopen") => self.dialog = Some(dialogs::Dialog::Reopen(PathBuf::from(r"C:\Songs\Night drive\Night drive.wren"))),
+            Some("unsaved") => self.dialog = Some(dialogs::Dialog::Unsaved(dialogs::Pending::New)),
+            Some("new") => self.name_new_project(),
+            // With a name that cannot be used.
+            Some("new-bad") => {
+                self.name_new_project();
+                if let Some(dialogs::Dialog::NewProject(form)) = &mut self.dialog {
+                    form.name = "What now?".to_string();
+                    form.check();
+                }
+            }
+            Some("first-save") => self.name_and_save(false),
+            Some("missing") => self.show_missing_files(),
+            Some("piano") if !self.session.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_midi()) => {
+                self.insert_midi_item();
+            }
+            Some("piano" | "properties") => {
+                let clips = || self.session.project.tracks.iter().flat_map(|t| &t.clips);
+                let first = clips().find(|c| c.is_midi() == (show == Some("piano"))).map(|c| c.id);
+                match first {
+                    Some(clip) if show == Some("piano") => super::piano::open(self, clip),
+                    clip => self.properties = clip,
+                }
+            }
+            Some("rename") => self.name_anew(),
+            Some("clean-up") => self.show_clean_up(),
+            Some("channels") => {
+                let files = [r"C:\Songs\Night drive\Desk recording.wav", r"C:\Songs\Night drive\Live at the old cinema, full desk feed of the second evening.wav"];
+                self.dialog = Some(dialogs::Dialog::Channels(files.iter().zip([4, 18]).map(|(f, n)| (PathBuf::from(f), n)).collect()));
+            }
+            // The export goes beside the temporary files.
+            Some("rendering") => {
+                self.open_render_dialog();
+                if let Some(dialogs::Dialog::Render(form)) = &self.dialog {
+                    let form = form.clone();
+                    self.dialog = Some(dialogs::Dialog::Rendering(self.render_to(std::env::temp_dir().join("wren-ui-test.wav"), &form)));
+                }
+            }
+            Some("about") => self.dialog = Some(dialogs::Dialog::About),
+            Some("whats-new") => {
+                self.dialog = super::whats_new::WhatsNew::after_update(Some("0.8.0".into())).map(dialogs::Dialog::WhatsNew)
+            }
+            Some("whats-new-menu") => {
+                self.dialog = Some(dialogs::Dialog::WhatsNew(super::whats_new::WhatsNew::this_version()))
+            }
+            Some("update") => {
+                self.check_for_updates(ctx);
+                self.dialog = Some(dialogs::Dialog::Update);
+            }
+            Some("update-offer" | "update-download" | "update-ready" | "update-failed") => {
+                self.show_update(show.unwrap_or_default());
+            }
+            Some("shortcuts") => self.dialog = Some(dialogs::Dialog::Shortcuts(Default::default())),
+            Some("automation") => {
+                let first = self.session.project.tracks.first().map(|t| t.id);
+                super::automation::toggle(self, first, &ld_core::automation::AutoTarget::Volume);
+            }
+            Some("song") => {
+                self.screen = super::practice::Screen::Practice;
+                if let Some(file) = self.session.project.media.first().map(|m| m.path.clone()) {
+                    self.open_song_file(file);
+                }
+            }
+            Some("practice") => self.screen = super::practice::Screen::Practice,
+            Some("practice-quote") => {
+                self.screen = super::practice::Screen::Practice;
+                // `WREN_QUOTE=n` picks the quote, `WREN_QUOTE_EFFECT=n` the
+                // effect, `WREN_QUOTE_AGE=t` how many seconds into it it
+                // is frozen, and `WREN_QUOTE_BEAT=t` how long after a beat.
+                let number = |name: &str, or: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+                let index = (number("WREN_QUOTE", 0.0) as usize).min(super::goal::QUOTES.len() - 1);
+                let effect = super::goal::Effect::ALL[(number("WREN_QUOTE_EFFECT", 0.0) as usize).min(2)];
+                let t = number("WREN_QUOTE_AGE", 5.0) as f32;
+                self.practice.goal.held = Some(super::goal::Scene { index, effect, t });
+                let age = number("WREN_QUOTE_BEAT", -1.0) as f32;
+                self.practice.goal.held_beat = (age >= 0.0).then_some(super::goal::Beat { age, first: number("WREN_QUOTE_FIRST", 1.0) > 0.0, count: 4 });
+            }
+            // The click runs with the Speed Trainer stepping each bar, at
+            // volume 0, so nothing is heard and nothing is saved.
+            Some("practice-running") => {
+                self.screen = super::practice::Screen::Practice;
+                self.practice.silent = true;
+                let trainer = &mut self.settings.practice.trainer;
+                trainer.enabled = true;
+                (trainer.start_bpm, trainer.target_bpm, trainer.step_bpm, trainer.every) = (80.0, 120.0, 5.0, 1);
+                trainer.unit = ld_engine::practice::StepUnit::Bars;
+                self.toggle_practice();
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs the script until it has to wait for the next frame.
+    fn drive_script(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+        let Some(mut script) = self.script.take() else { return };
+        if self.loader.pending() > 0 || self.stretcher.busy() > 0 || self.plugins.scan_progress().is_some() || self.devices.poll() {
+            self.script = Some(script);
+            return;
+        }
+        if let Some(path) = script.taking.clone() {
+            let Some(image) = script.image.lock().expect("screenshot lock").take() else {
+                self.script = Some(script);
+                return;
+            };
+            match write_png(&path, &image) {
+                Ok(()) => println!("saved {}", path.display()),
+                Err(e) => eprintln!("screenshot failed: {e}"),
+            }
+            script.taking = None;
+        }
+        if !script.events.is_empty() || script.wait > 0 {
+            script.wait = script.wait.saturating_sub(1);
+            self.script = Some(script);
+            return;
+        }
+        let Some(line) = script.lines.pop_front() else {
+            if let Some((message, ..)) = &self.status {
+                println!("status line: {message}");
+            }
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        };
+        let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
+        script.wait = 20;
+        let numbers: Vec<f32> = rest.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        match (word, numbers.as_slice()) {
+            ("show", _) => self.show_named(Some(rest), ctx),
+            ("theme", _) => {
+                let look = if rest == "light" { crate::settings::Appearance::Light } else { crate::settings::Appearance::Dark };
+                super::theme::choose(ctx, look);
+            }
+            ("size", &[x, y]) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(x, y)));
+                script.wait = 40;
+            }
+            ("wait", &[frames, ..]) => script.wait = frames as u32,
+            ("open", _) => self.load_project(Path::new(rest)),
+            ("say", _) => self.info(rest),
+            ("fail", _) => self.report_error(rest),
+            ("screen", _) => {
+                let practice = rest == "practice";
+                self.screen = if practice { super::practice::Screen::Practice } else { super::practice::Screen::Arrange };
+            }
+            ("close", _) => {
+                self.dialog = None;
+                self.fx_window = None;
+                self.piano = None;
+                self.properties = None;
+                self.status = None;
+            }
+            ("shot", _) => {
+                script.taking = Some(rest.into());
+                let slot = script.image.clone();
+                let repaint = ctx.clone();
+                ctx.request_screenshot(move |image| {
+                    *slot.lock().expect("screenshot lock") = Some(image);
+                    repaint.request_repaint();
+                });
+            }
+            _ => script.input(word, rest, &numbers),
+        }
+        self.script = Some(script);
+    }
+}
+
+/// Steps read from the file `--script` names, one to a line:
+/// `show NAME`, `screen arrange|practice`, `theme dark|light`, `size W H`, `open FILE`, `close`,
+/// `say TEXT`, `fail TEXT` (a message), `wait FRAMES`, `shot FILE`, `move X Y`,
+/// `click|rclick|dclick X Y [ctrl|shift|alt]`, `down X Y`, `up X Y`, `drag X Y X Y [ctrl|shift|alt]`,
+/// `scroll X Y DX DY [ctrl]`, `key ctrl+Z`, `type TEXT`.
+pub(super) struct Script {
+    lines: VecDeque<String>,
+    /// What each of the next frames gets as input.
+    events: VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
+    wait: u32,
+    taking: Option<PathBuf>,
+    image: Arc<Mutex<Option<Arc<ColorImage>>>>,
+}
+
+impl Script {
+    pub fn from_args() -> Option<Script> {
+        let args: Vec<String> = std::env::args().collect();
+        let file = args.get(args.iter().position(|a| a == "--script")? + 1)?;
+        let text = std::fs::read_to_string(file).inspect_err(|e| eprintln!("{file}: {e}")).ok()?;
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+        Some(Script { lines, events: VecDeque::new(), wait: 60, taking: None, image: Default::default() })
+    }
+
+    /// Replaces the real mouse and keyboard with the script's.
+    pub fn feed(&mut self, input: &mut egui::RawInput) {
+        use egui::Event::{Ime, Key, ModifiersChanged, MouseMoved, MouseWheel, PointerButton, PointerGone, PointerMoved, Text};
+        input.events.retain(|e| {
+            !matches!(
+                e,
+                PointerMoved(_) | MouseMoved(_) | PointerButton { .. } | PointerGone | MouseWheel { .. } | Key { .. } | Text(_) | Ime(_) | ModifiersChanged(_)
+            )
+        });
+        input.focused = true;
+        if let Some((modifiers, events)) = self.events.pop_front() {
+            input.events.push(egui::Event::ModifiersChanged(modifiers));
+            input.events.extend(events);
+            if self.events.is_empty() {
+                input.events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            }
+        }
+    }
+
+    fn input(&mut self, word: &str, rest: &str, numbers: &[f32]) {
+        use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+        let held = |name: &str| rest.to_lowercase().split([' ', '+']).any(|w| w == name);
+        let modifiers = Modifiers { alt: held("alt"), ctrl: held("ctrl"), shift: held("shift"), mac_cmd: false, command: held("ctrl") };
+        let press = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers };
+        let mut steps: Vec<Vec<Event>> = Vec::new();
+        match (word, numbers) {
+            ("move", &[x, y]) => steps.push(vec![Event::PointerMoved(pos2(x, y))]),
+            ("click" | "rclick" | "dclick" | "down" | "up", &[x, y]) => {
+                let button = if word == "rclick" { PointerButton::Secondary } else { PointerButton::Primary };
+                let pos = pos2(x, y);
+                steps.push(vec![Event::PointerMoved(pos)]);
+                steps.push(vec![]);
+                for _ in 0..if word == "dclick" { 2 } else { 1 } {
+                    if word != "up" {
+                        steps.push(vec![press(pos, button, true)]);
+                    }
+                    if word != "down" {
+                        steps.push(vec![press(pos, button, false)]);
+                    }
+                }
+            }
+            ("drag", &[x, y, to_x, to_y]) => {
+                let (from, to) = (pos2(x, y), pos2(to_x, to_y));
+                steps.push(vec![Event::PointerMoved(from)]);
+                steps.push(vec![press(from, PointerButton::Primary, true)]);
+                for step in 1..=10 {
+                    steps.push(vec![Event::PointerMoved(from + (to - from) * (step as f32 / 10.0))]);
+                }
+                steps.push(vec![press(to, PointerButton::Primary, false)]);
+            }
+            ("scroll", &[x, y, dx, dy]) => {
+                steps.push(vec![Event::PointerMoved(pos2(x, y))]);
+                steps.push(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(dx, dy),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers,
+                }]);
+                self.wait = 30;
+            }
+            ("type", _) => steps.push(vec![Event::Text(rest.to_string())]),
+            ("key", _) => match rest.rsplit('+').next().and_then(egui::Key::from_name) {
+                Some(key) => {
+                    for pressed in [true, false] {
+                        steps.push(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+                    }
+                }
+                None => eprintln!("script: no key {rest}"),
+            },
+            _ => eprintln!("script: cannot read: {word} {rest}"),
+        }
+        self.events.extend(steps.into_iter().map(|events| (modifiers, events)));
     }
 }
 

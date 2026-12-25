@@ -533,10 +533,12 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
 
         paint_lanes(app, ui, lanes);
         paint_ruler(app, ui, ruler);
-        paint_cursors(app, ui, ruler.union(lanes));
 
         tracks::show(app, ui, panel);
         tracks::header(app, ui, Rect::from_min_max(area.min, Pos2::new(split_x, lanes.top())));
+        // Over the panel's edge, so that both show whole at the song's start.
+        automation::paint_points(app, ui, lanes);
+        paint_cursors(app, ui, ruler.union(lanes));
         horizontal_scrollbar(app, ui);
         vertical_scrollbar(app, ui);
 
@@ -767,13 +769,15 @@ fn ruler_input(app: &mut App, ui: &mut Ui, rect: Rect) {
     }
 
     let hovered_time = response.hover_pos().map(|p| app.view.time(p.x).max(0.0));
+    // The one whose name the pointer is on, or else one whose place is near.
     let near_marker: Option<MarkerId> = response.hover_pos().and_then(|p| {
-        app.session
-            .project
-            .markers
-            .iter()
-            .find(|m| (app.view.x(m.position) - p.x).abs() <= GRAB * 1.5)
-            .map(|m| m.id)
+        let flags = marker_flags(app, ui.painter(), rect);
+        let named = flags.iter().find(|f| f.rect.contains(p));
+        if named.is_some_and(|f| f.words.as_ref().is_none_or(|w| w.elided)) {
+            let name = app.session.project.markers.iter().find(|m| Some(m.id) == named.map(|f| f.marker)).map(|m| m.name.clone());
+            response.clone().on_hover_text_at_pointer(name.unwrap_or_default());
+        }
+        named.or_else(|| flags.iter().find(|f| (f.rect.left() - p.x).abs() <= GRAB * 1.5)).map(|f| f.marker)
     });
     // The menu keeps the target of the click that opened it.
     let memory = Id::unique("ruler-menu-target");
@@ -796,9 +800,8 @@ fn ruler_input(app: &mut App, ui: &mut Ui, rect: Rect) {
                 ui.close();
             }
         }
-        if ui.button(app.keys.hint("Toggle loop playback", Action::Loop)).clicked() {
+        if controls::menu_item(ui, "Loop playback on or off", &app.keys.text(Action::Loop), true) {
             app.toggle_loop();
-            ui.close();
         }
         if ui.button("Clear loop selection").clicked() {
             app.session.begin("Clear loop");
@@ -930,14 +933,8 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
 }
 
 fn lane_menu(app: &mut App, ui: &mut Ui) {
-    let item = |ui: &mut Ui, text: &str| {
-        let clicked = ui.button(text).clicked();
-        if clicked {
-            ui.close();
-        }
-        clicked
-    };
-    let hint = |app: &App, words, action| app.keys.hint(words, action);
+    let item = |ui: &mut Ui, text: &str| controls::menu_item(ui, text, "", true);
+    let with_key = |app: &App, ui: &mut Ui, text: &str, action| controls::menu_item(ui, text, &app.keys.text(action), true);
     if let Some((track, lane, clip)) = app.menu_take {
         take_menu(app, ui, track, lane, clip);
         return;
@@ -947,16 +944,16 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         return;
     }
     if let Some(clip) = app.menu_clip.filter(|&c| app.session.project.clip(c).is_some()) {
-        if item(ui, &hint(app, "Split at cursor", Action::Split)) {
-            app.session.split_at_cursor();
+        if with_key(app, ui, "Split at cursor", Action::Split) {
+            app.split_at_cursor();
         }
-        if item(ui, &hint(app, "Duplicate", Action::Duplicate)) {
+        if with_key(app, ui, "Duplicate", Action::Duplicate) {
             app.session.duplicate_selection();
         }
-        if item(ui, "Copy (Ctrl+C)") {
+        if controls::menu_item(ui, "Copy", "Ctrl+C", true) {
             app.copy(&ui.ctx().clone());
         }
-        if item(ui, &hint(app, "Delete", Action::Delete)) {
+        if with_key(app, ui, "Delete", Action::Delete) {
             app.session.delete_selection();
         }
         ui.separator();
@@ -978,20 +975,20 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         } else {
             ui.menu_button("Speed and pitch", |ui| speed_menu(app, ui, clip));
         }
-        if item(ui, &hint(app, "Item properties", Action::Properties)) {
+        if with_key(app, ui, "Item properties...", Action::Properties) {
             app.properties = Some(clip);
         }
     } else {
-        if item(ui, "Insert audio file...") {
+        if with_key(app, ui, "Import audio files...", Action::Import) {
             app.pick_and_import();
         }
         if item(ui, "Insert MIDI item") {
             app.insert_midi_item();
         }
-        if item(ui, &hint(app, "Add track", Action::NewTrack)) {
+        if with_key(app, ui, "Add track", Action::NewTrack) {
             app.session.add_track();
         }
-        if item(ui, "Paste at cursor (Ctrl+V)") {
+        if controls::menu_item(ui, "Paste at cursor", "Ctrl+V", app.session.can_paste()) {
             app.session.paste();
         }
         ui.separator();
@@ -1377,13 +1374,43 @@ fn paint_ruler(app: &App, ui: &Ui, rect: Rect) {
         }
     }
 
-    for marker in &project.markers {
-        let x = app.view.x(marker.position);
-        let galley = painter.layout_no_wrap(marker.name.clone(), theme::medium(11.0), t.mark_text);
-        let flag = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(galley.size().x + 16.0, 17.0));
-        painter.rect_filled(flag, CornerRadius::same(8), t.mark);
-        painter.galley(flag.center() - galley.size() / 2.0, galley, t.mark_text);
+    for flag in marker_flags(app, &painter, rect) {
+        painter.rect_filled(flag.rect, CornerRadius::same(8), t.mark);
+        if let Some(words) = flag.words {
+            painter.galley(flag.rect.center() - words.size() / 2.0, words, t.mark_text);
+        }
     }
+}
+
+/// A marker's name on the ruler.
+struct Flag {
+    marker: MarkerId,
+    rect: Rect,
+    /// The name, shortened to the room before the next marker. None where not
+    /// even a letter fits.
+    words: Option<std::sync::Arc<egui::Galley>>,
+}
+
+/// The markers' flags on screen, from the left. Each ends before the next one
+/// begins, so that no two names run into each other.
+fn marker_flags(app: &App, painter: &egui::Painter, ruler: Rect) -> Vec<Flag> {
+    const GAP: f32 = 2.0;
+    const SIDES: f32 = 16.0;
+    let mut places: Vec<(f32, &ld_core::Marker)> = app.session.project.markers.iter().map(|m| (app.view.x(m.position), m)).collect();
+    places.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut flags = Vec::new();
+    for (i, (x, marker)) in places.iter().enumerate() {
+        let room = places.get(i + 1).map_or(f32::INFINITY, |next| next.0 - x - GAP);
+        if *x > ruler.right() || x + room < ruler.left() {
+            continue;
+        }
+        let words = (room >= SIDES + 14.0)
+            .then(|| controls::one_line(painter, &marker.name, theme::medium(11.0), theme::c().mark_text, room - SIDES));
+        let width = words.as_ref().map_or(room.clamp(4.0, 12.0), |w| w.size().x + SIDES);
+        let rect = Rect::from_min_size(Pos2::new(*x, ruler.top() + 3.0), Vec2::new(width, 17.0));
+        flags.push(Flag { marker: marker.id, rect, words });
+    }
+    flags
 }
 
 /// `color` as it is drawn on a muted track: most of it gone.
@@ -1707,13 +1734,9 @@ fn paint_clip(
     let text_x = painter.clip_rect().left().max(bounds.left()) + 12.0;
     let title = Rect::from_min_max(Pos2::new(text_x, bounds.top()), Pos2::new(bounds.right() - 8.0, bounds.top() + header));
     if title.is_positive() {
-        painter.with_clip_rect(title.intersect(painter.clip_rect())).text(
-            Pos2::new(text_x, bounds.top() + header * 0.5 + 2.0),
-            Align2::LEFT_CENTER,
-            label,
-            theme::medium(11.5),
-            ink,
-        );
+        let words = controls::one_line(painter, &label, theme::medium(11.5), ink, title.width());
+        let top = bounds.top() + header * 0.5 + 2.0 - words.size().y / 2.0;
+        painter.with_clip_rect(title.intersect(painter.clip_rect())).galley(Pos2::new(text_x, top), words, ink);
     }
 
     if lit > 0.0 {
@@ -1768,14 +1791,15 @@ pub(super) fn pitch_text(pitch: f64) -> String {
 /// round head on the ruler's rail.
 fn paint_cursors(app: &App, ui: &Ui, rect: Rect) {
     let t = theme::c();
-    let painter = ui.painter_at(rect);
+    const HEAD: f32 = 6.0;
+    let painter = ui.painter_at(Rect::from_min_max(rect.min - Vec2::new(HEAD, 0.0), rect.max));
     let line = |time: f64, color: Color32, leads: bool| {
         let x = app.view.x(time);
-        if rect.x_range().expand(6.0).contains(x) {
+        if (rect.left() - 0.5..=rect.right() + HEAD).contains(&x) {
             let top = rect.top() + 40.5;
             painter.vline(x, top..=rect.bottom(), Stroke::new(if leads { 2.0 } else { 1.0 }, color));
             if leads {
-                painter.circle_filled(Pos2::new(x, top), 6.0, color);
+                painter.circle_filled(Pos2::new(x, top), HEAD, color);
             }
         }
     };

@@ -7,7 +7,7 @@
 //! file is the screen for it.
 
 use super::controls::{self, Btn, Icon};
-use super::practice::{field_row, section_title};
+use super::practice::{field_row, fitting, section_title};
 use super::{Action, App, dialogs, theme};
 use crate::loader::{Purpose, Request};
 use eframe::egui::{
@@ -38,7 +38,7 @@ pub(super) struct SongUi {
     /// A loop being dragged out, not kept until the pointer is let go.
     drag: Option<Drag>,
     /// A loop's name being typed.
-    renaming: Option<(usize, String)>,
+    pub(super) renaming: Option<(usize, String)>,
     /// The Speed Trainer's run while Play loop lasts.
     pub trainer: Option<super::song_trainer::Run>,
     /// Where the waveform was drawn last, so tests can drag on it.
@@ -348,7 +348,7 @@ fn header(app: &mut App, ui: &mut Ui, locked: bool) {
         if song.is_some() || others {
             side.add_space(4.0);
             let button = side
-                .add_enabled(!locked, Btn::quiet("Songs").icon(Icon::Down))
+                .add_enabled(!locked, Btn::quiet("Songs").icon_after(Icon::Down))
                 .on_hover_text("Your practice songs, each in a project of its own");
             songs_menu(app, &button, song.is_some());
         }
@@ -369,9 +369,15 @@ fn header(app: &mut App, ui: &mut Ui, locked: bool) {
         ui.allocate_ui(Vec2::new(room, height), |ui| {
             ui.set_max_width(room);
             let title = song.as_ref().map_or("Song", |(name, _)| name.as_str());
-            let purpose = match &song {
-                Some((_, duration)) => format!("{} long. Loop the hard part and play it slower, in the same pitch", clock(*duration)),
-                None => idea.unwrap_or_else(|| "Loop the hard part and play it slower, in the same pitch".to_string()),
+            const PURPOSE: &str = "Loop the hard part and play it slower, in the same pitch";
+            let purpose = match (&song, &idea) {
+                (Some((_, duration)), _) => {
+                    let short = format!("{} long", clock(*duration));
+                    let full = format!("{short}. {PURPOSE}");
+                    fitting(ui, &[&full, &short], 12.0, room).to_string()
+                }
+                (None, Some(idea)) => idea.clone(),
+                (None, None) => PURPOSE.to_string(),
             };
             section_title(ui, title, &purpose);
         });
@@ -573,6 +579,9 @@ fn read_clock(text: &str) -> Option<f64> {
     }
 }
 
+/// Buttons in a row of chips are as tall as the chips.
+const CHIP: f32 = 26.0;
+
 /// The loops of the song: pick one, name it, add another, and the exact times.
 fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
     let Some(song) = &app.session.project.song else { return };
@@ -587,10 +596,13 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
         for (i, name) in names.iter().enumerate() {
             if app.practice.song.renaming.as_ref().is_some_and(|(r, _)| *r == i) {
                 let Some((_, text)) = app.practice.song.renaming.as_mut() else { continue };
-                let edit = ui.add(egui::TextEdit::singleline(text).desired_width(110.0));
-                edit.request_focus();
-                if edit.lost_focus() {
-                    rename = Some((i, ui.input(|input| input.key_pressed(egui::Key::Escape))));
+                ui.spacing_mut().interact_size.y = CHIP;
+                let edit = ui.add(egui::TextEdit::singleline(text).desired_width(110.0).margin(egui::Margin::symmetric(12, 0)).align(egui::Align2::LEFT_CENTER));
+                let cancel = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                if edit.lost_focus() || cancel {
+                    rename = Some((i, cancel));
+                } else if !edit.has_focus() {
+                    edit.request_focus();
                 }
             } else {
                 let response = ui.add_enabled_ui(!locked, |ui| controls::chip_response(ui, i == current, name, 0.0)).inner;
@@ -604,7 +616,7 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
             }
         }
         let full = names.len() >= MAX_SONG_LOOPS;
-        let add = ui.add_enabled(!locked && !full, Btn::quiet("New loop").icon(Icon::Plus));
+        let add = ui.add_enabled(!locked && !full, Btn::quiet("New loop").icon(Icon::Plus).height(CHIP));
         if add.on_hover_text("Keeps this loop and starts another from it").clicked() {
             app.change_song("Add loop", |p| {
                 p.add_song_loop();
@@ -612,10 +624,10 @@ fn loops(app: &mut App, ui: &mut Ui, locked: bool) {
         }
         let renaming = app.practice.song.renaming.is_some();
         let name = &names[current];
-        if ui.add_enabled(!locked && !renaming, Btn::quiet("Rename")).on_hover_text(format!("Rename \"{name}\"")).clicked() {
+        if ui.add_enabled(!locked && !renaming, Btn::quiet("Rename").height(CHIP)).on_hover_text(format!("Rename \"{name}\"")).clicked() {
             app.practice.song.renaming = Some((current, name.clone()));
         }
-        let delete = Btn::quiet("Delete loop");
+        let delete = Btn::quiet("Delete loop").height(CHIP);
         let hint = app.keys.hint(&format!("Delete \"{name}\". Undo brings it back"), Action::Undo);
         if ui.add_enabled(!locked && names.len() > 1, delete).on_hover_text(hint).on_disabled_hover_text("A song keeps at least one loop").clicked() {
             app.change_song("Delete loop", |p| p.remove_song_loop(current));
@@ -665,7 +677,8 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
     let percent = (training.unwrap_or(song.speed) * 100.0).round();
     let mut chosen = None;
     field_row(ui, "Speed", |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        // The buttons stand closer in a small window, so that all of them fit.
+        ui.spacing_mut().item_spacing.x = if ui.available_width() < 460.0 { 3.0 } else { 6.0 };
         ui.add_enabled_ui(!locked && training.is_none(), |ui| {
             for quick in QUICK_SPEEDS {
                 let on = (percent - f64::from(quick)).abs() < 0.5;
@@ -688,6 +701,8 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
         });
         ui.add_space(4.0);
         let note = if training.is_some() { "set by the Speed Trainer" } else { "the pitch stays the same" };
+        // Left out where there is no room for it.
+        let note = fitting(ui, &[note, ""], 13.0, ui.available_width());
         ui.label(RichText::new(note).color(theme::c().dim));
     });
     if let Some(value) = chosen.filter(|v| (v - percent).abs() >= 0.5) {
@@ -737,7 +752,7 @@ fn transport(app: &mut App, ui: &mut Ui) {
             Ready::Trouble(why) => (why.clone(), theme::c().red_text),
             Ready::Ready => (status_line(app, recording), theme::c().dim),
         };
-        ui.add(egui::Label::new(RichText::new(&words).color(color)).truncate()).on_hover_text(words);
+        ui.add(egui::Label::new(RichText::new(&words).color(color)).truncate());
     });
 }
 

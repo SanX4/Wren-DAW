@@ -27,6 +27,9 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         .default_pos([300.0, 120.0])
         .show(ctx, |ui| {
             controls::title(ui, &title, 212.0 + 24.0 + 440.0, &mut open);
+            // An instrument has more settings than a small window has room
+            // for: they scroll, under a title that stays in view.
+            let room = (ctx.content_rect().height() - AROUND_SETTINGS).max(120.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 24.0;
                 ui.allocate_ui(Vec2::new(212.0, 300.0), |ui| {
@@ -35,8 +38,9 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                         chain_list(app, ui, target);
                     });
                 });
-                ui.allocate_ui(Vec2::new(440.0, 300.0), |ui| {
-                    ui.vertical(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(440.0, room), Layout::top_down(Align::Min), |ui| {
+                    let list = egui::ScrollArea::vertical().id_salt(("fx-settings", app.fx_selected)).max_height(room);
+                    list.auto_shrink([false, true]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                         parameters(app, ui, target);
                     });
@@ -47,6 +51,10 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         app.fx_window = None;
     }
 }
+
+/// The height of the effects window's title and margins, with a little of the
+/// screen left free.
+const AROUND_SETTINGS: f32 = 110.0;
 
 enum Action {
     Remove(FxId),
@@ -177,7 +185,7 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     ui.set_min_width(240.0);
     let scanning = app.plugins.scan_progress().map(|(done, total, _)| (done, total));
     if let Some((done, total)) = scanning {
-        ui.label(RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::c().violet_text));
+        controls::menu_words(ui, RichText::new(format!("Scanning {}/{total}...", (done + 1).min(total))).color(theme::c().violet_text));
     }
     let found: Vec<(String, String, String)> = app
         .plugins
@@ -187,7 +195,7 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         .map(|p| (p.kind.clone(), p.name.clone(), p.vendor.clone()))
         .collect();
     if found.is_empty() && scanning.is_none() {
-        ui.label(RichText::new("No VST3 or CLAP effects found.").color(theme::c().dim));
+        controls::menu_note(ui, "No VST3 or CLAP effects found.");
     }
     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
         let mut maker = None;
@@ -195,7 +203,7 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
             if maker != Some(vendor) {
                 maker = Some(vendor);
                 let shown = if vendor.is_empty() { "Unknown maker" } else { vendor };
-                ui.label(RichText::new(shown).size(11.0).color(theme::c().dim));
+                controls::menu_words(ui, RichText::new(shown).size(11.0).color(theme::c().dim));
             }
             // A plugin installed in both formats says which is which.
             let twin = found.iter().any(|(k, n, v)| k != kind && n == name && v == vendor);
@@ -280,7 +288,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
         }
         _ => {
             let owner = app.session.project.fx_owner(id).flatten();
-            sidechain(app, ui, owner, id);
+            sidechain(app, ui, owner, id, 0.0);
             if app.plugins.has_sidechain_input(id) == Some(false) {
                 ui.label(RichText::new("It has no sidechain input, so the key is not heard.").color(theme::c().warn));
             }
@@ -351,6 +359,10 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     };
     ui.heading(spec.name);
     ui.add_space(4.0);
+    // How wide the names of the settings are.
+    let name_font = egui::TextStyle::Body.resolve(ui.style());
+    let width = |name: &str| ui.painter().layout_no_wrap(name.to_string(), name_font.clone(), theme::c().dim).size().x;
+    let column = spec.params.iter().map(|p| width(p.name)).fold(0.0, f32::max);
     let values = spec.resolve_params(&slot.params);
     // Ready-made sounds: picking one sets every setting; changing any after
     // makes it the user's own.
@@ -358,17 +370,24 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     if !sounds.is_empty() {
         let current = sounds.iter().position(|s| s.is(spec, &values));
         let mut picked = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            controls::name(ui, "Sound");
-            for (i, sound) in sounds.iter().enumerate() {
-                if controls::chip_response(ui, current == Some(i), sound.name, 0.0).clicked() {
-                    picked = Some(i);
+        ui.horizontal_top(|ui| {
+            // In line with the settings below, on as many lines as it takes.
+            ui.allocate_ui_with_layout(egui::vec2(column, 26.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_size(egui::vec2(column, 26.0));
+                controls::name(ui, "Sound");
+            });
+            ui.add_space(COLUMN_GAP - ui.spacing().item_spacing.x);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for (i, sound) in sounds.iter().enumerate() {
+                    if controls::chip_response(ui, current == Some(i), sound.name, 0.0).clicked() {
+                        picked = Some(i);
+                    }
                 }
-            }
-            if current.is_none() {
-                ui.label(RichText::new("Custom").color(theme::c().dim));
-            }
+                if current.is_none() {
+                    ui.label(RichText::new("Custom").color(theme::c().dim));
+                }
+            });
         });
         ui.add_space(6.0);
         if let Some(i) = picked {
@@ -376,10 +395,10 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         }
     }
     if slot.kind == SAMPLER {
-        choose_sample = sample_row(ui, sample.as_ref());
+        choose_sample = sample_row(ui, sample.as_ref(), column);
     }
     let values = spec.resolve_params(&slot.params);
-    egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
+    egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([COLUMN_GAP, 8.0]).show(ui, |ui| {
         for (param, current) in spec.params.iter().zip(values) {
             let (automated, shown) = lanes.iter().find(|l| l.0 == param.id).map_or((None, false), |l| (l.1, l.2));
             controls::name(ui, param.name);
@@ -406,7 +425,7 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     let id = slot.id;
     if spec.keyed {
         ui.add_space(8.0);
-        sidechain(app, ui, target, id);
+        sidechain(app, ui, target, id, column);
     }
     if let Some(lane) = toggle {
         automation::toggle(app, target, &lane);
@@ -418,6 +437,9 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         }
     }
 }
+
+/// Between the name of a setting and its control.
+const COLUMN_GAP: f32 = 14.0;
 
 const SAMPLER: &str = "sampler";
 
@@ -440,33 +462,38 @@ fn sample_file(app: &App, id: FxId) -> Option<SampleFile> {
     })
 }
 
-/// The sampler's sound: its file, and a button to choose another. True when
-/// the button is pressed.
-fn sample_row(ui: &mut Ui, sample: Option<&SampleFile>) -> bool {
+/// The sampler's sound: its file, and a button to choose another. `column` is
+/// how wide the names of the settings below are. True when the button is pressed.
+fn sample_row(ui: &mut Ui, sample: Option<&SampleFile>, column: f32) -> bool {
     let mut choose = false;
-    ui.horizontal(|ui| {
-        controls::name(ui, "Sound file");
-        match sample {
-            Some(file) => {
-                ui.label(RichText::new(&file.name).strong());
-                let note = if file.lost {
+    let row = Vec2::new(ui.available_width(), 34.0);
+    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+        let name = ui.scope(|ui| controls::name(ui, "Sound file")).response.rect.width();
+        ui.add_space((column - name).max(0.0) + COLUMN_GAP - ui.spacing().item_spacing.x);
+        // The button keeps its place at the end, and a long name gives way.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let label = if sample.is_some() { "Change..." } else { "Choose..." };
+            choose = ui
+                .add(Btn::soft(label).height(30.0))
+                .on_hover_text("A sound up to a minute long. Wren copies it into the project folder.")
+                .clicked();
+            let note = sample.map(|file| {
+                if file.lost {
                     "not found".to_string()
                 } else if file.loading {
                     "reading...".to_string()
                 } else {
                     format!("{:.1} s", file.seconds)
-                };
+                }
+            });
+            if let Some(note) = note {
                 ui.label(RichText::new(note).color(theme::c().dim));
             }
-            None => {
-                ui.label(RichText::new("None yet").color(theme::c().dim));
-            }
-        }
-        let label = if sample.is_some() { "Change..." } else { "Choose..." };
-        choose = ui
-            .add(Btn::soft(label))
-            .on_hover_text("A sound up to a minute long. Wren copies it into the project folder.")
-            .clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| match sample {
+                Some(file) => ui.add(egui::Label::new(controls::strong(&file.name)).truncate()),
+                None => ui.label(RichText::new("None yet").color(theme::c().dim)),
+            });
+        });
     });
     ui.label(
         RichText::new("Plays the file at its own pitch on the Root note. Turn off Follow keys for drums.")
@@ -478,8 +505,9 @@ fn sample_row(ui: &mut Ui, sample: Option<&SampleFile>) -> bool {
 }
 
 /// Picks the track whose sound drives an effect. `owner` is the track the
-/// effect is on, `None` for the master.
-fn sidechain(app: &mut App, ui: &mut Ui, owner: Option<TrackId>, id: FxId) {
+/// effect is on, `None` for the master. `column` is how wide the names of the
+/// settings above are.
+fn sidechain(app: &mut App, ui: &mut Ui, owner: Option<TrackId>, id: FxId, column: f32) {
     let project = &app.session.project;
     let Some(current) = project.fx_slot(id).map(|s| s.sidechain) else { return };
     let allowed = |t: TrackId| current == Some(t) || owner.is_none_or(|owner| project.can_route(t, owner));
@@ -492,7 +520,9 @@ fn sidechain(app: &mut App, ui: &mut Ui, owner: Option<TrackId>, id: FxId) {
     let shown = current.and_then(|t| project.track(t)).map_or_else(|| "None".to_string(), |t| t.name.clone());
     let mut chosen = None;
     ui.horizontal(|ui| {
-        controls::name(ui, "Sidechain");
+        // Its list stands in line with the settings above it.
+        let named = ui.scope(|ui| controls::name(ui, "Sidechain")).response.rect.width();
+        ui.add_space((column - named).max(0.0) + COLUMN_GAP - ui.spacing().item_spacing.x);
         controls::combo(("sidechain", id)).selected_text(shown).width(180.0).show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "None").clicked() {
                 chosen = Some(None);
@@ -550,7 +580,7 @@ fn control(ui: &mut Ui, param: &ParamSpec, current: f32) -> Option<f32> {
                 ui.add_space(4.0);
                 let speed = (param.max - param.min) / 400.0;
                 let figure = egui::DragValue::new(&mut value).range(param.min..=param.max).speed(speed);
-                ui.add_sized([84.0, 28.0], figure.fixed_decimals(decimals).suffix(suffix));
+                ui.add_sized([92.0, 28.0], figure.fixed_decimals(decimals).suffix(suffix));
             });
         }
     }

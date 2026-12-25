@@ -366,8 +366,7 @@ pub(super) fn missing_files(app: &mut App, ctx: &egui::Context, mut form: Missin
                             let place = path.display().to_string();
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(file_name(path)).truncate());
-                                ui.add(egui::Label::new(RichText::new(&place).size(12.0).color(theme::c().dim)).truncate())
-                                    .on_hover_text(&place);
+                                controls::path(ui, &place, 12.0, theme::c().dim);
                             });
                         });
                     });

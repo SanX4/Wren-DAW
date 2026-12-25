@@ -218,6 +218,8 @@ pub struct App {
     smallest_size_scale: Option<f32>,
     #[cfg(feature = "ui-test")]
     screenshot: Option<screenshot::Shot>,
+    #[cfg(feature = "ui-test")]
+    script: Option<screenshot::Script>,
 }
 
 impl App {
@@ -242,6 +244,7 @@ impl App {
         #[cfg(feature = "ui-test")]
         {
             app.screenshot = screenshot::Shot::from_args();
+            app.script = screenshot::Script::from_args();
         }
         if let Some(error) = app.audio.error.clone() {
             app.report_error(format!("No sound: {error}. See Options > Audio settings."));
@@ -258,7 +261,7 @@ impl App {
         app.presence = open_file().and_then(|file| install::Presence::new(&file).ok());
         let updated = app.settle_update();
         #[cfg(feature = "ui-test")]
-        let check = app.screenshot.is_none();
+        let check = app.screenshot.is_none() && app.script.is_none();
         #[cfg(not(feature = "ui-test"))]
         let check = true;
         if check {
@@ -384,6 +387,8 @@ impl App {
             smallest_size_scale: None,
             #[cfg(feature = "ui-test")]
             screenshot: None,
+            #[cfg(feature = "ui-test")]
+            script: None,
         }
     }
 
@@ -567,7 +572,12 @@ impl App {
                 Ok(media) => media,
                 Err(e) => {
                     self.take_read(&request.purpose);
-                    self.report_error(format!("{}: {e}", request.path.display()));
+                    // The files a project has lost are listed in a window of
+                    // their own when it is opened.
+                    let listed = self.check_files || matches!(self.dialog, Some(dialogs::Dialog::Missing(_)));
+                    if !(listed && matches!(request.purpose, Purpose::Project) && !request.path.exists()) {
+                        self.report_error(format!("{}: {e}", request.path.display()));
+                    }
                     self.failed.insert(request.path, e);
                     continue;
                 }
@@ -840,7 +850,7 @@ impl App {
             .map(|t| (t.id, t.name.clone(), t.input, t.has_instrument()))
             .collect();
         if armed.is_empty() {
-            self.report_error("Arm a track (its R button) before recording.");
+            self.report_error("Arm a track before recording: click the dot beside its name.");
             return;
         }
         // Record idea, which names its file, and the song on the Practice
@@ -1404,6 +1414,10 @@ impl App {
         if self.dialog.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
+        // An open menu is what Escape closes, and nothing else.
+        if egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            return;
+        }
         let practising = self.screen == practice::Screen::Practice;
         // Delete, copy and paste go to the piano roll after a click in it.
         let piano = !practising && piano::handle_keys(self, ctx);
@@ -1478,8 +1492,8 @@ impl App {
             }
             Action::GoToEnd => self.seek(self.session.project.content_end()),
             Action::Split => {
-                if self.recording_from.is_none() && self.session.split_at_cursor() == 0 {
-                    self.info("Put the cursor inside a clip on the selected track to split it.");
+                if self.recording_from.is_none() {
+                    self.split_at_cursor();
                 }
             }
             Action::Delete => self.session.delete_selection(),
@@ -1497,6 +1511,13 @@ impl App {
             Action::Click | Action::TempoUp | Action::TempoDown | Action::Tap | Action::SongPlay => {
                 practice::shortcut(self, action, ctx);
             }
+        }
+    }
+
+    /// Splits at the cursor, or says why nothing could be split.
+    fn split_at_cursor(&mut self) {
+        if self.session.split_at_cursor() == 0 {
+            self.info("Put the cursor inside an item on the selected track to split it.");
         }
     }
 
@@ -1726,6 +1747,9 @@ impl eframe::App for App {
         if let Some(shot) = &self.screenshot {
             shot.click(input);
         }
+        if let Some(script) = &mut self.script {
+            script.feed(input);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1754,7 +1778,6 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
         .is_some_and(|e| extensions.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
-/// A track name made safe to use in a file name.
 /// A path in `folder` for a WAV file called `name`, with a number after it if
 /// that name is taken.
 fn free_file(folder: &Path, name: &str) -> PathBuf {
@@ -1790,6 +1813,10 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
         .with_inner_size([1360.0, 820.0])
         .with_min_inner_size(SMALLEST_WINDOW)
         .with_drag_and_drop(true);
+    #[cfg(feature = "ui-test")]
+    if let Some(place) = screenshot::place() {
+        viewport = viewport.with_position(place).with_active(false);
+    }
     // The small cut of the logo, made for title bars and the taskbar.
     match eframe::icon_data::from_png_bytes(include_bytes!("../../assets/wren-window-icon.png")) {
         Ok(icon) => viewport = viewport.with_icon(icon),

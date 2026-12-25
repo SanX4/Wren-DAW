@@ -547,6 +547,11 @@ impl Session {
         self.clipboard.len()
     }
 
+    /// Whether anything has been copied.
+    pub fn can_paste(&self) -> bool {
+        !self.clipboard.is_empty()
+    }
+
     /// Pastes at the cursor, starting on the selected track.
     pub fn paste(&mut self) {
         if self.clipboard.is_empty() {

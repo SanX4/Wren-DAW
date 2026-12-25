@@ -96,7 +96,7 @@ pub(super) const ACTIONS: &[Info] = &[
     info(Action::Undo, "undo", "Undo", Everywhere, &["Ctrl+Z"]),
     info(Action::Redo, "redo", "Redo", Everywhere, &["Ctrl+Y", "Ctrl+Shift+Z"]),
     info(Action::Record, "record", "Record armed tracks", Everywhere, &["Ctrl+R"]),
-    info(Action::RecordIdea, "record-idea", "Record an idea: arm a track and record at once", Everywhere, &["Ctrl+Shift+R"]),
+    info(Action::RecordIdea, "record-idea", "Record idea", Everywhere, &["Ctrl+Shift+R"]),
     info(Action::NewTrack, "new-track", "New track", Everywhere, &["Ctrl+T"]),
     info(Action::Duplicate, "duplicate", "Duplicate selected items", Everywhere, &["Ctrl+D"]),
     info(Action::Mixer, "mixer", "Show or hide the mixer", Everywhere, &["Ctrl+M"]),
@@ -106,11 +106,11 @@ pub(super) const ACTIONS: &[Info] = &[
     info(Action::Loop, "loop", "Loop playback on or off", Arrange, &["R"]),
     info(Action::GoToStart, "go-to-start", "Go to start", Arrange, &["Home", "W"]),
     info(Action::GoToEnd, "go-to-end", "Go to end", Arrange, &["End"]),
-    info(Action::Split, "split", "Split items at the edit cursor", Arrange, &["S"]),
+    info(Action::Split, "split", "Split at cursor", Arrange, &["S"]),
     info(Action::Delete, "delete", "Delete selected items", Arrange, &["Delete", "Backspace"]),
     info(Action::SelectAll, "select-all", "Select all items", Arrange, &["Ctrl+A"]),
     info(Action::Marker, "marker", "Add marker", Arrange, &["M"]),
-    info(Action::Import, "import", "Insert audio files", Arrange, &["Insert", "Ctrl+I"]),
+    info(Action::Import, "import", "Import audio files", Arrange, &["Insert", "Ctrl+I"]),
     info(Action::Properties, "properties", "Item properties", Arrange, &["F2"]),
     info(Action::ZoomIn, "zoom-in", "Zoom in", Arrange, &["Plus", "Equals"]),
     info(Action::ZoomOut, "zoom-out", "Zoom out", Arrange, &["Minus"]),
@@ -474,13 +474,13 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
                             cell(ui, 220.0, egui::Label::new(info.label).truncate());
                             let keys = app.keys.all_text(action);
                             let shown = if form.waiting == Some(action) {
-                                RichText::new("press the new keys...").color(theme::c().violet_text)
+                                RichText::new("Press the new keys...").color(theme::c().violet_text)
                             } else if keys.is_empty() {
                                 RichText::new("none").color(theme::c().dim)
                             } else {
                                 RichText::new(&keys).font(theme::medium(13.0))
                             };
-                            cell(ui, 215.0, egui::Label::new(shown).truncate()).on_hover_text(keys.as_str());
+                            cell(ui, 215.0, egui::Label::new(shown).truncate());
                             if ui.add(Btn::soft("Change").height(26.0)).clicked() {
                                 form.waiting = Some(action);
                                 form.note.clear();
@@ -513,7 +513,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
         }
         ui.add_space(6.0);
         // Always there, so the window does not change height.
-        ui.add(egui::Label::new(RichText::new(&form.note).color(theme::c().warn)).truncate()).on_hover_text(&form.note);
+        ui.add(egui::Label::new(RichText::new(&form.note).color(theme::c().warn)).truncate());
         controls::footer(ui, |ui| {
             close = ui.add(Btn::main("Close")).clicked();
             let changed = !app.keys.changes().is_empty();

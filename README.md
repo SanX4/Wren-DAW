@@ -183,7 +183,7 @@ If you know REAPER, the way of working and many shortcuts will feel familiar.
 ## How to use it
 
 1. Choose **File > Open demo project** and press **Space** to hear a three-track song. **Ctrl+N** starts a project of your own.
-2. To play your guitar through an amp sim: **Options > Audio settings**, choose **ASIO** and your interface's driver. Press **Ctrl+T**, add your plugin with **FX**, then switch on **R**, pick the input with **In** and switch on **Mon**. Use headphones.
+2. To play your guitar through an amp sim: **Options > Audio settings**, choose **ASIO** and your interface's driver. Press **Ctrl+T**, add your plugin with **FX**, then arm the track with its dot, pick the input with **In** and switch on **Mon**. Use headphones.
 3. Press **Ctrl+P** for the practice room.
 
 The [guide](docs/GUIDE.md) covers recording, takes, punch-in, song practice, MIDI, automation and the shortcuts.

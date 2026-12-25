@@ -115,7 +115,7 @@ impl Silence {
             Silence::NoDevice => "No sound: no audio device is open. Choose one in Options > Audio settings.".into(),
             Silence::Stalled => "No sound: the driver has stopped. Press Apply in Options > Audio settings.".into(),
             Silence::Instrument => "This track plays an instrument, not the audio input. Pick another track to play your guitar.".into(),
-            Silence::NotArmed => "To hear your guitar, click this track's R button, then Mon. Use headphones.".into(),
+            Silence::NotArmed => "To hear your guitar, click the dot, then Mon. Use headphones.".into(),
             Silence::NoInput => "You can't hear your guitar: the input is not open. Check it in Options > Audio settings.".into(),
             Silence::Rates { input, output } => format!(
                 "You can't hear your guitar: the input runs at {} and the output at {}. Set both to the same \
@@ -170,13 +170,18 @@ impl Reported {
     }
 
     pub fn describe(&self) -> String {
-        let Some(input) = self.input else { return format!("Reported output delay: {:.1} ms", self.output) };
+        format!("Reported delay: {}", self.figures())
+    }
+
+    /// The parts of the delay, and their sum.
+    pub fn figures(&self) -> String {
+        let Some(input) = self.input else { return format!("{:.1} ms (output only)", self.output) };
         let waiting = if self.waiting > 0.0 {
             format!(" + {:.1} ms between the two devices", self.waiting)
         } else {
             String::new()
         };
-        format!("Reported delay: input {input:.1} ms + output {:.1} ms{waiting} = {:.1} ms", self.output, self.total())
+        format!("input {input:.1} ms + output {:.1} ms{waiting} = {:.1} ms", self.output, self.total())
     }
 }
 
@@ -253,6 +258,6 @@ mod tests {
         // Without an input, only the way out is known.
         let out = Reported::new((0.005, 0.0), 480, 144, 48_000, false);
         assert_eq!(out, Reported { input: None, output: 10.0, waiting: 0.0 });
-        assert_eq!(out.describe(), "Reported output delay: 10.0 ms");
+        assert_eq!(out.describe(), "Reported delay: 10.0 ms (output only)");
     }
 }

@@ -238,7 +238,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         let mut side = ui.new_child(UiBuilder::new().max_rect(right).layout(Layout::top_down(egui::Align::Min)).id_salt("practice-cards"));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut side, |ui| {
             ui.spacing_mut().item_spacing.y = GAP;
-            cards(app, ui, right.width() - MARGIN, &state);
+            // The scroll bar has its own room beside the cards.
+            let width = ui.available_width().min(right.width() - MARGIN);
+            cards(app, ui, width, &state);
         });
     });
     let beat = (state.running && state.beats > 0).then(|| Beat {
@@ -364,6 +366,12 @@ pub(super) fn section_title(ui: &mut Ui, title: &str, purpose: &str) {
         ui.add(egui::Label::new(RichText::new(title).font(theme::display(16.0)).color(theme::c().text)).truncate());
         ui.label(RichText::new(purpose).size(12.0).color(theme::c().dim));
     });
+}
+
+/// The first of `choices` that fits on one line, or the last of them.
+pub(super) fn fitting<'a>(ui: &Ui, choices: &[&'a str], size: f32, room: f32) -> &'a str {
+    let width = |text: &str| ui.painter().layout_no_wrap(text.to_string(), theme::regular(size), Color32::PLACEHOLDER).size().x;
+    choices.iter().find(|c| width(c) <= room).or(choices.last()).copied().unwrap_or_default()
 }
 
 /// The Italian name players use for a tempo.
@@ -582,7 +590,10 @@ fn draw_metronome(app: &App, ui: &Ui, rect: Rect, state: &PracticeState, now: f6
     let scale = rect.height() / LEAST;
     let foot = rect.center_bottom();
     let whole = Rect::from_min_max(foot - Vec2::new(LEAST * 0.33, LEAST), foot + Vec2::new(LEAST * 0.33, 0.0));
-    let painter = ui.painter().with_clip_rect(whole.expand(60.0));
+    let mut painter = ui.painter().clone();
+    // The clip shrinks with the drawing, so it is not the island's own, which
+    // would then cut the top off.
+    painter.set_clip_rect(whole.expand(60.0));
     let first = painter.add(egui::Shape::Noop);
     metronome::draw(&painter, whole, pose);
     let last = painter.add(egui::Shape::Noop);

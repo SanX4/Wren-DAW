@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 800;
+const WINDOW: Vec2 = Vec2::new(1360.0, 820.0);
+/// The smallest window Wren allows.
+const SMALLEST: Vec2 = Vec2::new(900.0, 560.0);
 /// A point on the clip that is clear of its handles and edges.
 const BODY: f32 = 0.6;
 /// A point just under the top edge: item volume and fade handles.
@@ -34,6 +37,8 @@ struct Harness {
     loudest: f32,
     /// What the last frame told screen readers, once that is switched on.
     access: Option<egui::accesskit::TreeUpdate>,
+    /// How large the window is.
+    window: Vec2,
 }
 
 impl Harness {
@@ -58,7 +63,7 @@ impl Harness {
         app.audio.insert(file, LoadedMedia::new(AudioData::new(vec![tone], RATE), RATE));
         app.session = Session::open(project, None);
 
-        let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None };
+        let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW };
         harness.settle();
         (harness, first, second, clip)
     }
@@ -67,7 +72,7 @@ impl Harness {
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.window)),
             time: Some(self.time),
             focused: true,
             events,
@@ -1110,7 +1115,7 @@ fn the_smallest_window_size_follows_the_scale_of_the_screen() {
     fn on_screen(h: &mut Harness, scale: f32, maximized: bool) -> Option<Vec2> {
         h.time += 1.0 / 60.0;
         let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
             time: Some(h.time),
             ..RawInput::default()
         };
@@ -1144,7 +1149,7 @@ fn closing_the_window_with_unsaved_changes_is_held_back() {
     fn request_close(h: &mut Harness) -> bool {
         h.time += 1.0 / 60.0;
         let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360.0, 820.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
             time: Some(h.time),
             ..RawInput::default()
         };
@@ -1611,7 +1616,7 @@ fn saved_shortcuts_are_used_from_the_start() {
     let ctx = egui::Context::default();
     let (controller, processor) = engine(RATE);
     let app = App::with_audio(&ctx, settings, Audio::detached(controller));
-    let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None };
+    let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW };
     h.settle();
     let tracks = h.app.session.project.tracks.len();
     h.ctrl(Key::T);
@@ -1702,7 +1707,7 @@ fn frame_time() {
         app.audio.insert(file, LoadedMedia::new(AudioData::new(noise.clone(), RATE), RATE));
         app.session = Session::open(project, None);
         app.show_mixer = mixer;
-        let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None };
+        let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW };
         h.settle();
         h.app.view.zoom = 1500.0 / 60.0;
         h.key(Key::Space);
@@ -2957,4 +2962,194 @@ fn a_sampler_takes_a_short_sound_into_the_project_and_turns_a_long_one_down() {
     assert_eq!(h.app.session.undo_label(), Some("Choose sampler sound"));
     h.app.session.undo();
     assert_eq!(h.app.session.project.fx_slot(sampler).unwrap().sample, None);
+}
+
+/// Opens a menu of the top bar and clicks one of its lines, described as its
+/// words and then its key.
+fn choose(h: &mut Harness, menu: &str, line: &str) {
+    h.settle();
+    let menu = *h.widgets(menu).iter().min_by(|a, b| a.y.total_cmp(&b.y)).expect("the menu's name");
+    h.click(menu);
+    h.settle();
+    h.click(h.below(line, menu));
+    h.settle();
+}
+
+#[test]
+fn a_split_that_finds_nothing_says_why_from_every_place_it_is_offered() {
+    let (mut h, first, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.session.selected_track = Some(first);
+    let said = |h: &Harness| h.app.status.as_ref().is_some_and(|s| s.0.contains("to split it"));
+
+    h.app.session.cursor = 0.5;
+    choose(&mut h, "Edit", "Split at cursor S");
+    assert!(said(&h), "the Edit menu: {:?}", h.app.status);
+
+    h.app.status = None;
+    h.app.session.selection.clear();
+    let at = h.at(3.0, 0, BODY);
+    h.right_click(at);
+    h.app.session.cursor = 0.5;
+    h.settle();
+    h.click(h.below("Split at cursor S", at));
+    h.settle();
+    assert!(said(&h), "an item's own menu: {:?}", h.app.status);
+    assert_eq!(h.clips_on(0).len(), 1);
+}
+
+#[test]
+fn a_marker_can_be_deleted_by_a_right_click_anywhere_on_its_name() {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    let id = h.app.session.project.add_marker(1.0, "A marker with a long name");
+    h.app.session.project.add_marker(6.0, "Next");
+    h.settle();
+    let on_name = Pos2::new(h.app.view.x(1.0) + 60.0, h.app.view.lanes().top() - 38.0);
+    h.right_click(on_name);
+    h.click(h.below("Delete marker", on_name));
+    h.settle();
+    assert!(h.app.session.project.markers.iter().all(|m| m.id != id), "the one clicked is gone");
+    assert_eq!(h.app.session.project.markers.len(), 1, "and only that one");
+}
+
+#[test]
+fn paste_is_offered_only_once_something_is_copied() {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.settle();
+    let usable = |h: &Harness| {
+        let update = h.access.as_ref().unwrap();
+        let (_, line) = update.nodes.iter().find(|(_, n)| n.label() == Some("Paste Ctrl+V")).expect("the menu's line");
+        !line.is_disabled()
+    };
+    let edit = h.widgets("Edit")[0];
+    h.click(edit);
+    h.settle();
+    assert!(!usable(&h));
+    // The menu is still open.
+    h.app.session.select_all();
+    assert_eq!(h.app.session.copy_selection(), 1);
+    h.settle();
+    assert!(usable(&h));
+}
+
+#[test]
+fn opening_a_project_with_lost_files_tells_of_them_once() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, ..) = Harness::new();
+    let mut project = Project::default();
+    let track = project.add_track("");
+    let lost = folder.0.join("lost.wav");
+    let media = project.add_media(lost.clone(), 1.0, 1, RATE);
+    project.add_audio_clip(track, media, 0.0);
+    let file = folder.0.join("song.wren");
+    ld_core::persist::save(&project, &file).unwrap();
+    h.app.load_project(&file);
+    wait_until(&mut h, "looking for the file", |h| h.app.failed.contains_key(&lost));
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Missing(_))), "the window lists them");
+    let error = h.app.status.as_ref().filter(|s| s.2);
+    assert!(error.is_none(), "no second, raw message: {error:?}");
+}
+
+#[test]
+fn every_control_can_be_reached_in_the_smallest_window() {
+    let mut h = practising();
+    h.ctx.enable_accesskit();
+    h.window = SMALLEST;
+    h.app.session.project.tracks[0].name = "A track".to_string();
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    for name in ["Record idea", "Songs", "Speed Trainer for the song", "100%", "Loop 1", "Volume"] {
+        for at in h.widgets(name) {
+            assert!(at.x < SMALLEST.x - 20.0, "{name:?} is outside the window, at {at:?}");
+        }
+    }
+    let switch = h.widgets("Speed Trainer for the song");
+    assert_eq!(switch.len(), 1);
+
+    let window = Rect::from_min_size(Pos2::ZERO, SMALLEST);
+    h.app.open_audio_settings();
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    for name in ["Audio settings", "Apply", "Cancel"] {
+        assert!(h.widgets(name).iter().any(|at| window.shrink(12.0).contains(*at)), "{name:?}: {:?}", h.widgets(name));
+    }
+}
+
+#[test]
+fn a_tracks_menu_opens_from_its_name_too() {
+    let (mut h, first, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.session.project.track_mut(first).unwrap().name = "Guitar left".to_string();
+    h.settle();
+    let name = h.widgets("Guitar left")[0];
+    h.right_click(name);
+    h.settle();
+    assert_eq!(h.widgets("Insert track below").len(), 1);
+}
+
+#[test]
+fn renaming_a_loop_ends_with_enter_and_with_escape() {
+    let mut h = practising();
+    h.ctx.enable_accesskit();
+    h.settle();
+    let name = |h: &Harness| h.app.session.project.song.as_ref().unwrap().loops[0].name.clone();
+    let before = name(&h);
+    for (key, after) in [(Key::Escape, before.clone()), (Key::Enter, format!("{before} two"))] {
+        let button = h.widgets("Rename")[0];
+        h.click(button);
+        h.settle();
+        assert!(h.app.practice.song.renaming.is_some());
+        h.frame(vec![Event::Text(" two".to_string())]);
+        h.key(key);
+        h.settle();
+        assert!(h.app.practice.song.renaming.is_none(), "{key:?} ends it");
+        assert_eq!(name(&h), after, "{key:?}");
+    }
+}
+
+#[test]
+fn a_long_effect_scrolls_in_the_smallest_window() {
+    let (mut h, first, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.window = SMALLEST;
+    let synth = h.app.session.set_instrument(first, "synth", None).unwrap();
+    h.app.fx_window = Some(Some(first));
+    h.app.fx_selected = Some(synth);
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    let over = h.widgets("Decay")[0];
+    h.frame(vec![Event::PointerMoved(over)]);
+    h.frame(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -2000.0),
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    }]);
+    for _ in 0..60 {
+        h.frame(Vec::new());
+    }
+    let last = h.widgets("Reset to defaults");
+    assert!(last.iter().any(|at| at.y < SMALLEST.y - 20.0), "the last button is out of reach at {last:?}");
+}
+
+#[test]
+fn escape_closes_an_open_menu_and_leaves_the_loop() {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.session.set_loop(2.0, 8.0);
+    h.right_click(h.at(7.0, 1, BODY));
+    h.settle();
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key(Key::Escape);
+    h.settle();
+    assert!(!egui::Popup::is_any_open(&h.ctx), "the menu closes");
+    assert!(h.app.session.project.loop_region.is_some(), "the loop stays");
+    h.key(Key::Escape);
+    assert!(h.app.session.project.loop_region.is_none(), "the next press clears it");
 }
