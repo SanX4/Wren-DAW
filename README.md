@@ -18,6 +18,7 @@
   <a href="https://github.com/SanX4/Wren-DAW/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/SanX4/Wren-DAW?style=flat-square&label=release&color=5b47d6"></a>
   <a href="https://github.com/SanX4/Wren-DAW/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/SanX4/Wren-DAW/total?style=flat-square&color=5b47d6"></a>
   <a href="https://github.com/SanX4/Wren-DAW/actions/workflows/checks.yml"><img alt="Checks" src="https://img.shields.io/github/actions/workflow/status/SanX4/Wren-DAW/checks.yml?style=flat-square&label=checks"></a>
+  <a href="https://rustyard.store/apps/wren/"><img alt="Listed on Rustyard" src="https://rustyard.store/badge.svg"></a>
 </p>
 
 <p align="center">
