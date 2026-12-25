@@ -149,7 +149,7 @@
   <tr>
     <td width="33%" valign="top">
       <h4>✂️ Timeline</h4>
-      Drag and drop import · move, copy, trim, split and slip · fades and item volume · snap to grid · loop selection · markers · any number of tracks · stretch or pitch-shift an item
+      Drag and drop import · move, copy, trim, split and slip · select with a box · one fader move for several tracks · fades and item volume · snap to grid · loop selection · markers · any number of tracks · stretch or pitch-shift an item
     </td>
     <td width="33%" valign="top">
       <h4>🎚️ Mixing</h4>
