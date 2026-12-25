@@ -5,13 +5,14 @@
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
 //!     |automation|song|piano|properties|appearance|reopen|unsaved|missing|whats-new|whats-new-menu] [--theme dark|light] [--size "900,560"]
-//! [--import file] [--click "x,y x,y"] [--play] [--wait seconds] [--set "number=value"] [--save]`
+//! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
 //! `--set` changes settings of the first plugin, once it runs, the way its
 //! window does.
 //! The clicks are made inside this window, half a second apart, as if by the
-//! mouse; the real mouse is ignored meanwhile. The first can land before a
+//! mouse; the real mouse is ignored meanwhile. `x,y>x,y` drags from one point
+//! to the other, and `--hold` keeps the last drag held for the picture. The first can land before a
 //! dialog is ready for it: put a click on an empty spot of the dialog ahead of
 //! the one that matters. `--wait` keeps the window running
 //! before the picture is taken, and `--save` then saves the project.
@@ -32,7 +33,9 @@ pub(super) struct Shot {
     show: Option<String>,
     theme: Option<String>,
     size: Option<Pos2>,
-    clicks: Vec<Pos2>,
+    /// Where each begins and ends: the same place for a click.
+    clicks: Vec<(Pos2, Pos2)>,
+    hold: bool,
     changes: Vec<(String, f32)>,
     import: Option<PathBuf>,
     play: bool,
@@ -52,6 +55,10 @@ impl Shot {
             let (x, y) = text.split_once(',')?;
             Some(Pos2::new(x.parse().ok()?, y.parse().ok()?))
         };
+        let click = |text: &str| match text.split_once('>') {
+            Some((from, to)) => Some((point(from)?, point(to)?)),
+            None => point(text).map(|p| (p, p)),
+        };
         let change = |text: &str| {
             let (setting, value) = text.split_once('=')?;
             Some((setting.to_string(), value.parse().ok()?))
@@ -63,7 +70,8 @@ impl Shot {
             theme: value("--theme"),
             size: value("--size").and_then(|s| point(&s)),
             import: value("--import").map(PathBuf::from),
-            clicks: value("--click").map_or_else(Vec::new, |c| c.split_whitespace().filter_map(point).collect()),
+            clicks: value("--click").map_or_else(Vec::new, |c| c.split_whitespace().filter_map(click).collect()),
+            hold: args.iter().any(|a| a == "--hold"),
             play: args.iter().any(|a| a == "--play"),
             save: args.iter().any(|a| a == "--save"),
             wait: Duration::from_secs_f64(value("--wait").and_then(|w| w.parse().ok()).unwrap_or(0.0)),
@@ -81,8 +89,10 @@ impl Shot {
             input.events.retain(|e| !matches!(e, PointerMoved(_) | MouseMoved(_) | PointerButton { .. } | PointerGone | MouseWheel { .. }));
         }
         let Some(since) = self.frames.checked_sub(FIRST_CLICK) else { return };
-        let Some(&pos) = self.clicks.get((since / BETWEEN_CLICKS) as usize) else { return };
-        let button = |pressed| egui::Event::PointerButton {
+        let index = (since / BETWEEN_CLICKS) as usize;
+        let Some(&(pos, to)) = self.clicks.get(index) else { return };
+        let held = self.hold && index + 1 == self.clicks.len();
+        let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
@@ -90,8 +100,12 @@ impl Shot {
         };
         match since % BETWEEN_CLICKS {
             0 => input.events.push(egui::Event::PointerMoved(pos)),
-            10 => input.events.push(button(true)),
-            12 => input.events.push(button(false)),
+            10 => input.events.push(button(pos, true)),
+            12 if pos == to => input.events.push(button(pos, false)),
+            step @ 12..=20 if pos != to => {
+                input.events.push(egui::Event::PointerMoved(pos + (to - pos) * ((step - 11) as f32 / 9.0)));
+            }
+            22 if pos != to && !held => input.events.push(button(to, false)),
             _ => {}
         }
     }

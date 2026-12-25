@@ -72,6 +72,12 @@
   new speed to be ready before it moves on. A project with a practice song is
   saved in a newer file format, which earlier versions of Wren refuse to
   open.
+- Stopping and pausing go back to where playing started. There is no pause that
+  leaves the playhead where the song was.
+- Tracks selected together share the volume fader in the track list only. Pan,
+  mute, solo, arming, the mixer's faders and the **Track** menu work on one track.
+  A group whose fader was let go at the bottom keeps no balance to come back to,
+  except with undo.
 - Only one track is dragged at a time. A closed folder does not show the items
   of the tracks inside it. The mixer lists every track, closed folders' too.
 - Automation is drawn with the mouse. Moving a fader or knob while playing does

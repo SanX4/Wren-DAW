@@ -654,6 +654,13 @@ pub fn slider(ui: &mut Ui, value: &mut f32, range: RangeInclusive<f32>, log: boo
     response
 }
 
+/// The box drawn while dragging across items or tracks to select them.
+pub fn select_box(painter: &egui::Painter, area: Rect) {
+    let corner = CornerRadius::same(6);
+    painter.rect_filled(area, corner, c().violet.gamma_multiply(0.14));
+    painter.rect_stroke(area, corner, Stroke::new(1.0, c().violet), StrokeKind::Inside);
+}
+
 /// A volume fader, lying or standing by the shape of `size`. Double-click
 /// returns to 0 dB, where it also settles when close.
 pub fn fader(ui: &mut Ui, db: &mut f32, size: Vec2, color: Color32) -> Response {

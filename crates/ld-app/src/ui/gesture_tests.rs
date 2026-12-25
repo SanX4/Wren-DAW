@@ -355,8 +355,9 @@ fn tracks_are_dragged_into_a_folder_which_closes_over_them() {
     let panel_left = h.app.view.lanes_rect().left() - super::arrange::PANEL_WIDTH;
     let height = h.app.view.track_height;
 
-    // A track's header dragged onto the middle of a folder goes into it.
-    let grab = Pos2::new(panel_left + 120.0, h.app.view.row_top(0) + height - 6.0);
+    // A track dragged by its name, or the dot before it, onto the middle of a
+    // folder goes into it.
+    let grab = Pos2::new(panel_left + 27.0, h.app.view.row_top(0) + 24.0);
     let onto = Pos2::new(panel_left + 120.0, h.app.view.row_top(1) + height * 0.5);
     h.drag(grab, onto);
     let project = &h.app.session.project;
@@ -581,14 +582,263 @@ fn space_plays_the_project_through_the_engine_and_stops() {
     assert!(!h.app.playing);
     close(h.app.position(), 2.5, 1.0e-9);
 
-    // Enter pauses and leaves the cursor where playback was.
+    // Enter pauses, which goes back to where playing started as well.
     h.key(Key::Space);
     for _ in 0..30 {
         h.frame(Vec::new());
     }
+    assert!(h.app.position() > 2.9);
     h.key(Key::Enter);
     assert!(!h.app.playing);
-    assert!(h.app.session.cursor > 2.9);
+    close(h.app.session.cursor, 2.5, 1.0e-9);
+    h.key(Key::Enter);
+    assert!(h.app.playing);
+    let position = h.app.position();
+    assert!((2.5..2.8).contains(&position), "played from the same place again, not from {position}");
+}
+
+/// Runs `frames` frames, a sixtieth of a second each.
+fn run(h: &mut Harness, frames: usize) {
+    for _ in 0..frames {
+        h.frame(Vec::new());
+    }
+}
+
+#[test]
+fn pausing_goes_back_to_where_playing_started_or_was_sent_since() {
+    let (mut h, ..) = Harness::new();
+    // Round a loop too, from before it.
+    h.app.session.set_loop(3.0, 3.5);
+    h.app.session.project.loop_enabled = true;
+    h.app.session.cursor = 2.75;
+    h.app.play();
+    run(&mut h, 90);
+    assert!((3.0..3.6).contains(&h.app.position()), "round the loop: {}", h.app.position());
+    h.key(Key::Enter);
+    close(h.app.session.cursor, 2.75, 1.0e-9);
+
+    // A click in the timeline while playing starts from there anew.
+    h.app.session.project.loop_enabled = false;
+    h.app.play();
+    run(&mut h, 20);
+    h.click(h.at(5.0, 1, BODY));
+    run(&mut h, 20);
+    h.key(Key::Enter);
+    close(h.app.session.cursor, 5.0, 1.0e-9);
+
+    // A right-click places the edit cursor but does not move the song.
+    h.app.play();
+    run(&mut h, 20);
+    h.right_click(h.at(7.0, 1, BODY));
+    h.key(Key::Escape);
+    if h.app.playing {
+        h.key(Key::Space);
+    }
+    close(h.app.session.cursor, 5.0, 1.0e-9);
+
+    // Recording goes back to where it was started from, too.
+    h.app.session.cursor = 1.5;
+    h.app.play();
+    h.app.recording_from = Some(1.5);
+    run(&mut h, 60);
+    h.key(Key::Enter);
+    assert!(!h.app.playing && h.app.recording_from.is_none());
+    close(h.app.session.cursor, 1.5, 1.0e-9);
+}
+
+#[test]
+fn pausing_brings_the_playhead_back_into_view_if_the_view_follows() {
+    for follow in [true, false] {
+        let (mut h, ..) = Harness::new();
+        h.app.follow = follow;
+        h.app.session.cursor = 1.0;
+        h.app.play();
+        run(&mut h, 5);
+        h.app.view.scroll = 30.0;
+        h.app.view.zoom = 400.0;
+        // As it is once the song has gone on a few pages.
+        let seen = |h: &Harness| h.app.view.lanes().x_range().contains(h.app.view.x(1.0));
+        h.app.toggle_play();
+        h.settle();
+        assert_eq!(seen(&h), follow);
+    }
+}
+
+/// Adds a short item to track `track` at `start`.
+fn add_item(h: &mut Harness, track: TrackId, start: f64) -> ClipId {
+    let media = h.app.session.project.media[0].id;
+    let clip = h.app.session.project.add_audio_clip(track, media, start).unwrap();
+    h.app.session.project.trim_clip_end(clip, start + 1.0);
+    h.app.session.checkpoint();
+    h.settle();
+    clip
+}
+
+#[test]
+fn a_box_from_empty_space_selects_items_which_then_move_together() {
+    let (mut h, first, second, clip) = Harness::new();
+    let near = add_item(&mut h, second, 3.0);
+    let far = add_item(&mut h, second, 9.0);
+    let notes = h.app.session.project.add_midi_clip(second, 5.0).unwrap();
+    h.app.session.project.trim_clip_end(notes, 6.0);
+    h.settle();
+    let steps = h.app.session.undo_label().map(str::to_string);
+    h.app.session.cursor = 0.5;
+
+    // From the empty top left, down to the second track: what it touches.
+    h.drag(h.at(1.0, 0, 0.3), h.at(5.5, 1, BODY));
+    assert_eq!(h.app.session.selection, [clip, near, notes].into());
+    assert_eq!(h.app.session.selected_track, Some(first), "the topmost one with an item");
+    assert_eq!(h.app.session.project.loop_region, None, "the loop is marked in the ruler only");
+    assert_eq!(h.app.session.undo_label().map(str::to_string), steps, "selecting is not an undo step");
+    close(h.app.session.cursor, 0.5, 1.0e-9);
+
+    // Dragging any of them moves them all, as one step.
+    h.drag(h.at(3.5, 1, BODY), h.at(5.5, 1, BODY));
+    let starts = |h: &Harness| [clip, near, notes, far].map(|c| h.clip(c).start);
+    assert_eq!(starts(&h), [4.0, 5.0, 7.0, 9.0]);
+    assert_eq!(h.app.session.undo_label(), Some("Move items"));
+    // Left as far as the first can go: the spacing stays.
+    h.drag(h.at(5.5, 1, BODY), h.at(0.1, 1, BODY));
+    assert_eq!(starts(&h), [0.0, 1.0, 3.0, 9.0]);
+    h.ctrl(Key::Z);
+    h.ctrl(Key::Z);
+    assert_eq!(starts(&h), [2.0, 3.0, 5.0, 9.0]);
+
+    // Ctrl keeps what was selected, and a box over nothing selects nothing.
+    h.drag_with(h.at(12.0, 1, 0.9), h.at(9.5, 1, 0.2), Modifiers::COMMAND);
+    assert_eq!(h.app.session.selection, [clip, near, notes, far].into());
+    h.drag(h.at(12.0, 0, BODY), h.at(14.0, 1, BODY));
+    assert!(h.app.session.selection.is_empty());
+}
+
+#[test]
+fn escape_calls_off_a_selection_being_drawn() {
+    let (mut h, first, second, clip) = Harness::new();
+    let near = add_item(&mut h, second, 3.0);
+    h.app.session.set_loop(1.0, 2.0);
+    h.app.session.selection = [near].into();
+    let start = |h: &mut Harness, from: Pos2, to: Pos2| {
+        h.time += 1.0;
+        h.frame(vec![Event::PointerMoved(from)]);
+        h.frame(vec![Harness::button(from, PointerButton::Primary, true, Modifiers::NONE)]);
+        for step in 1..=4 {
+            h.frame(vec![Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))]);
+        }
+    };
+    let (from, to) = (h.at(1.0, 0, 0.3), h.at(3.5, 0, BODY));
+    start(&mut h, from, to);
+    assert_eq!(h.app.session.selection, [clip].into());
+    h.key(Key::Escape);
+    assert_eq!(h.app.session.selection, [near].into());
+    assert!(h.app.session.project.loop_region.is_some(), "the loop is left alone");
+    h.frame(vec![Event::PointerMoved(h.at(3.0, 0, BODY))]);
+    h.frame(vec![Harness::button(to, PointerButton::Primary, false, Modifiers::NONE)]);
+    h.settle();
+    assert_eq!(h.app.session.selection, [near].into());
+
+    h.app.session.select_track(second, false);
+    let (from, to) = (head(&h, 0), head(&h, 1));
+    start(&mut h, from, to);
+    assert_eq!(h.app.session.selected_tracks(), [first, second].into());
+    h.key(Key::Escape);
+    assert_eq!(h.app.session.selected_tracks(), [second].into());
+    assert!(h.app.session.project.loop_region.is_some());
+}
+
+/// An empty part of the header of track `row`.
+fn head(h: &Harness, row: usize) -> Pos2 {
+    let left = h.app.view.lanes_rect().left() - super::arrange::PANEL_WIDTH;
+    Pos2::new(left + 120.0, h.app.view.row_top(row) + h.app.view.track_height - 6.0)
+}
+
+/// The fader of track `row` in the track panel, as part of its length.
+fn fader_at(h: &Harness, row: usize, part: f32) -> Pos2 {
+    let left = h.app.view.lanes_rect().left() - super::arrange::PANEL_WIDTH;
+    let top = h.app.view.row_top(row) + h.app.view.track_height * 0.5 + 16.0;
+    Pos2::new(left + 30.0 + part * 90.0, top)
+}
+
+#[test]
+fn a_drag_across_track_headers_selects_tracks_whose_faders_move_together() {
+    let (mut h, first, second, _) = Harness::new();
+    let third = h.app.session.project.add_track("C");
+    let fourth = h.app.session.project.add_track("D");
+    for (id, db) in [(first, 0.0), (second, -6.0), (third, -12.0), (fourth, -3.0)] {
+        h.app.session.project.track_mut(id).unwrap().volume_db = db;
+    }
+    h.app.session.checkpoint();
+    h.settle();
+    let order: Vec<TrackId> = h.app.session.project.tracks.iter().map(|t| t.id).collect();
+    let volumes = |h: &Harness| -> Vec<f32> { h.app.session.project.tracks.iter().map(|t| t.volume_db).collect() };
+    let before = volumes(&h);
+
+    h.drag(head(&h, 0), head(&h, 2));
+    assert_eq!(h.app.session.selected_tracks(), [first, second, third].into());
+    assert_eq!(h.app.session.selected_track, Some(first), "where the drag began");
+    assert_eq!(h.app.session.project.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), order, "none is moved");
+
+    // One fader moves the three, and the fourth stays.
+    h.drag(fader_at(&h, 1, 0.5), fader_at(&h, 1, 0.3));
+    let after = volumes(&h);
+    let by = after[1] - before[1];
+    assert!(by < -3.0, "turned down by {by}");
+    for i in [0, 2] {
+        close(f64::from(after[i] - before[i]), f64::from(by), 1.0e-3);
+    }
+    assert_eq!(after[3], before[3]);
+    assert_eq!(h.app.session.undo_label(), Some("Volume of several tracks"));
+    h.ctrl(Key::Z);
+    assert_eq!(volumes(&h), before, "one undo step");
+    assert_eq!(h.app.session.selected_tracks().len(), 3, "still selected");
+
+    // The fader of a track that is not selected moves only itself.
+    h.drag(fader_at(&h, 3, 0.5), fader_at(&h, 3, 0.3));
+    assert_eq!(volumes(&h)[..3], before[..3]);
+    assert_ne!(volumes(&h)[3], before[3]);
+
+    // A click selects one again; Ctrl and Shift add.
+    h.click(head(&h, 1));
+    assert_eq!(h.app.session.selected_tracks(), [second].into());
+    h.click_with(head(&h, 3), Modifiers::COMMAND);
+    assert_eq!(h.app.session.selected_tracks(), [second, fourth].into());
+    h.click(head(&h, 0));
+    h.click_with(head(&h, 2), Modifiers::SHIFT);
+    assert_eq!(h.app.session.selected_tracks(), [first, second, third].into());
+
+    // From below the tracks upwards works too, and a click there ends it.
+    let below = Pos2::new(head(&h, 0).x, h.app.view.row_bottom(3) + 20.0);
+    h.drag(below, head(&h, 2));
+    assert_eq!(h.app.session.selected_tracks(), [third, fourth].into());
+    assert_eq!(h.app.session.selected_track, Some(fourth));
+    h.click(below);
+    assert_eq!(h.app.session.selected_tracks(), [fourth].into());
+}
+
+#[test]
+fn a_mixer_fader_moves_only_its_own_track() {
+    let (mut h, first, second, _) = Harness::new();
+    h.app.session.select_tracks([first, second].into(), Some(first));
+    h.ctx.enable_accesskit();
+    h.settle();
+    let lanes_bottom = h.app.view.lanes().bottom();
+    let faders: Vec<Pos2> = h
+        .access
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Volume"))
+        .filter_map(|(_, n)| n.bounds())
+        .map(|b| Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+        .filter(|p| p.y > lanes_bottom)
+        .collect();
+    assert_eq!(faders.len(), 3, "the master and two tracks");
+    let track = faders.iter().copied().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    h.drag(track, track + Vec2::new(0.0, 30.0));
+    let project = &h.app.session.project;
+    assert_eq!(project.track(first).unwrap().volume_db, 0.0);
+    assert!(project.track(second).unwrap().volume_db < 0.0);
 }
 
 #[test]

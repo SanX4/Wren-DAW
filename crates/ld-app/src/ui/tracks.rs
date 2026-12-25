@@ -4,11 +4,22 @@ use super::controls::{self, Bit, Btn, Icon, Tone};
 use super::{Action, App, automation, hearing, theme};
 use eframe::egui::{self, Align, CornerRadius, Id, Key, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use ld_core::{InputRouting, TRACK_COLORS, TrackId};
+use std::collections::BTreeSet;
 
 /// How far each folder level indents a track's controls.
 const INDENT: f32 = 12.0;
 /// A head keeps this far from the panel's sides.
 const SIDE: f32 = 8.0;
+
+/// A drag across the panel, selecting the tracks it passes.
+pub(super) struct Sweep {
+    /// Where it began: across the screen, and how far down the list.
+    from: Pos2,
+    /// The tracks already selected, which stay so (with Ctrl).
+    kept: BTreeSet<TrackId>,
+    /// What was selected before, and which track led, for Esc.
+    before: (BTreeSet<TrackId>, Option<TrackId>),
+}
 
 /// The corner above the panel.
 pub(super) fn header(app: &mut App, ui: &mut Ui, rect: Rect) {
@@ -36,6 +47,16 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, panel: Rect) {
     ui.painter_at(panel).rect_filled(panel, CornerRadius::ZERO, theme::c().island);
     let ids: Vec<TrackId> = app.session.project.tracks.iter().map(|t| t.id).collect();
     let (row_height, take_height) = (app.view.track_height, app.view.take_height());
+    if !ui.input(|i| i.pointer.any_down()) {
+        app.volume_hold = None;
+    }
+    // Below the tracks, and behind the lanes' headers. Registered first, so
+    // the tracks take the mouse before it.
+    let behind = ui.interact(panel, Id::unique("track-panel"), Sense::click_and_drag());
+    if behind.clicked() {
+        app.session.select_tracks(BTreeSet::new(), None);
+    }
+    start_sweep(app, ui, &behind);
     for (index, id) in ids.into_iter().enumerate() {
         if app.view.is_hidden(index) {
             continue;
@@ -70,6 +91,66 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, panel: Rect) {
         }
     }
     track_dragging(app, ui, panel);
+    sweeping(app, ui, panel);
+}
+
+/// Begins selecting tracks when `response`, an empty part of the panel, is
+/// dragged.
+fn start_sweep(app: &mut App, ui: &Ui, response: &egui::Response) {
+    if !response.drag_started_by(egui::PointerButton::Primary) {
+        return;
+    }
+    let (origin, adds) = ui.input(|i| (i.pointer.press_origin(), i.modifiers.command));
+    let Some(origin) = origin else { return };
+    let before = app.session.selected_tracks();
+    app.track_sweep = Some(Sweep {
+        from: Pos2::new(origin.x, app.view.list_y(origin.y)),
+        kept: if adds { before.clone() } else { BTreeSet::new() },
+        before: (before, app.session.selected_track),
+    });
+}
+
+/// Selects the tracks between where the drag began and the pointer.
+fn sweeping(app: &mut App, ui: &Ui, panel: Rect) {
+    let Some(sweep) = &app.track_sweep else { return };
+    let (pointer, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+    let (Some(pointer), true) = (pointer, down) else {
+        app.track_sweep = None;
+        return;
+    };
+    let area = Rect::from_two_pos(Pos2::new(sweep.from.x, app.view.screen_y(sweep.from.y)), pointer);
+    let mut passed: Vec<TrackId> = Vec::new();
+    for (index, track) in app.session.project.tracks.iter().enumerate() {
+        let row = app.view.row_top(index)..app.view.row_bottom(index);
+        if !app.view.is_hidden(index) && row.start <= area.bottom() && row.end > area.top() {
+            passed.push(track.id);
+        }
+    }
+    // The track the drag began on leads.
+    let first = if pointer.y >= area.center().y { passed.first() } else { passed.last() }.copied();
+    let tracks = passed.into_iter().chain(sweep.kept.iter().copied()).collect();
+    app.session.select_tracks(tracks, first);
+    controls::select_box(&ui.painter_at(panel), area.intersect(panel.shrink2(Vec2::new(2.0, 0.0))));
+    if app.view.scroll_past_edge(pointer.y) {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Calls off a drag across the panel and brings back the selection from before.
+pub(super) fn cancel_sweep(app: &mut App) -> bool {
+    let Some(sweep) = app.track_sweep.take() else { return false };
+    app.session.select_tracks(sweep.before.0, sweep.before.1);
+    true
+}
+
+/// A click on a track's header: Ctrl adds or removes it, Shift selects up to it.
+fn click_track(app: &mut App, ui: &Ui, id: TrackId) {
+    let modifiers = ui.input(|i| i.modifiers);
+    if modifiers.shift {
+        app.session.select_tracks_to(id);
+    } else {
+        app.session.select_track(id, modifiers.command);
+    }
 }
 
 /// Where a track dragged by its header would go: into which folder (`None`
@@ -200,13 +281,12 @@ fn track_row(app: &mut App, ui: &mut Ui, id: TrackId, index: usize, row: Rect, p
     let visible = row.intersect(panel);
     // Registered first, so the widgets drawn on top take clicks before it.
     let background = ui.interact(visible, Id::unique(("track-row", id)), Sense::click_and_drag());
-    if background.clicked() || background.secondary_clicked() {
+    if background.clicked() {
+        click_track(app, ui, id);
+    } else if background.secondary_clicked() {
         app.session.selected_track = Some(id);
     }
-    if background.drag_started_by(egui::PointerButton::Primary) {
-        app.session.selected_track = Some(id);
-        app.track_drag = Some(id);
-    }
+    start_sweep(app, ui, &background);
     controls::context_menu(&background, |ui| track_menu(app, ui, id));
 
     let Some(track) = app.session.project.track(id) else { return };
@@ -217,7 +297,7 @@ fn track_row(app: &mut App, ui: &mut Ui, id: TrackId, index: usize, row: Rect, p
         Pos2::new(row.left() + SIDE + depth as f32 * INDENT, row.top() + 2.0),
         Pos2::new(row.right() - SIDE, row.bottom() - 2.0),
     );
-    let selected = app.session.selected_track == Some(id);
+    let selected = app.session.is_track_selected(id);
     let on = theme::fade(ui.ctx(), background.id.with("on"), selected);
     let hover = theme::fade(ui.ctx(), background.id.with("hover"), background.hovered());
     let painter = ui.painter_at(visible);
@@ -326,22 +406,29 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
     }
     let inside = app.session.project.tracks.iter().filter(|t| app.session.project.is_inside(t.id, id)).count();
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        let mut dot = None;
         if folder {
             if folder_arrow(ui, collapsed, inside, color) {
                 app.session.project.set_collapsed(id, !collapsed);
             }
         } else {
-            let (dot, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
-            ui.painter().circle_filled(Pos2::new(dot.left() + 4.5, dot.center().y), 4.5, color);
+            let (place, handle) = ui.allocate_exact_size(Vec2::new(14.0, 22.0), Sense::click_and_drag());
+            ui.painter().circle_filled(Pos2::new(place.left() + 4.5, place.center().y), 4.5, color);
+            dot = Some(handle);
         }
         let label = egui::Label::new(RichText::new(&name).font(theme::semibold(13.0)))
             .truncate()
             .selectable(false)
             .sense(Sense::click_and_drag());
         let hint = if folder { "A folder: the tracks under it play into it. Double-click to rename." } else { "Double-click to rename. Drag to move the track." };
-        let response = ui.add(label).on_hover_text(hint);
+        let mut response = ui.add(label);
+        // The dot is a handle too, as a short name is a small thing to grab.
+        if let Some(dot) = dot {
+            response = response.union(dot);
+        }
+        let response = response.on_hover_text(hint).on_hover_cursor(egui::CursorIcon::Grab);
         if response.clicked() {
-            app.session.selected_track = Some(id);
+            click_track(app, ui, id);
         }
         if response.double_clicked() {
             app.renaming = Some((id, name.clone()));
@@ -516,7 +603,29 @@ fn level_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
         ui.painter().text(place.right_center(), egui::Align2::RIGHT_CENTER, db.trim_end_matches(" dB"), theme::regular(11.5), theme::c().dim);
     }
     let width = (ui.available_width() - 2.0).max(30.0);
-    controls::fader(ui, &mut track.volume_db, Vec2::new(width, 22.0), color);
+    let mut volume = track.volume_db;
+    let mut response = controls::fader(ui, &mut volume, Vec2::new(width, 22.0), color);
+    let selected = app.session.selected_tracks();
+    let together = selected.len() > 1 && selected.contains(&id);
+    if together {
+        response = response.on_hover_text(format!("Moves the {} selected tracks together", selected.len()));
+    }
+    if !response.changed() {
+        return;
+    }
+    if !together {
+        if let Some(track) = app.session.project.track_mut(id) {
+            track.volume_db = volume;
+        }
+        return;
+    }
+    if app.volume_hold.as_ref().is_none_or(|(held, _)| *held != id) {
+        app.session.begin("Volume of several tracks");
+        app.volume_hold = Some((id, app.session.project.volume_group(id, &selected)));
+    }
+    if let Some((_, from)) = &app.volume_hold {
+        app.session.project.move_volumes(id, volume, from);
+    }
 }
 
 fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {

@@ -85,3 +85,14 @@ with no Recycle Bin is refused up front.
 The sampler's file is copied in and named like any imported audio, so collecting, finding missing
 files and clean-up treat it the same way, with nothing to learn. The sound is held whole in memory,
 so it is limited to a minute.
+
+## 18. Tracks are selected and turned down together in the track list
+The track list and the mixer both have faders. The track list is beside the items, so dragging across
+it works like dragging across them, and its rows are next to each other where mixer strips can be
+off-screen. The mixer stays the place to set one track without letting go of the rest. Volumes move
+by the same number of decibels, not to the same level, as a balance is what a mix is.
+
+## 19. Pause goes back to where playing started
+Practising a part means hearing it again from the same place, so every way of stopping goes back
+there. A separate pause that stays where it is was dropped: two kinds of stop, told apart only by
+which key was pressed, are hard to predict.

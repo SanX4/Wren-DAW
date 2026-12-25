@@ -7,6 +7,26 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- **Select items with a box.** Drag from an empty part of the timeline: every
+  recording, audio file and MIDI item the box touches is selected. Drag one of
+  them and they all move together, keeping their spacing, as one undo step.
+  **Ctrl** adds to what is selected, and **Esc** calls the box off.
+- **The volume of several tracks at once.** Drag across the track headers on the
+  left to select tracks, or click them with **Ctrl** or **Shift**. The fader of
+  one then moves them all by the same number of decibels, so the balance between
+  them stays. The mixer's faders still move one track each.
+
+### Changed
+
+- **Pause goes back to where playing started**, and the next play starts from
+  there again. A click in the timeline while playing sets a new starting point.
+- **The loop is marked in the ruler only.** Dragging in an empty lane used to
+  mark it too, and now selects items.
+- **A track is moved by its name**, or the dot before it. Dragging another empty
+  part of its header now selects tracks.
+
 ### Fixed
 
 - **The delay figure no longer jumps to a huge number and stays there.** A driver

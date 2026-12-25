@@ -11,7 +11,7 @@ use ld_core::time::format_clock;
 use ld_core::{AutoTarget, Clip, ClipId, MarkerId, Project, TrackId};
 use ld_dsp::util::db_to_gain;
 use ld_engine::LoadedMedia;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub const PANEL_WIDTH: f32 = 296.0;
 const RULER_HEIGHT: f32 = 48.0;
@@ -183,6 +183,32 @@ impl View {
         }
     }
 
+    /// How far down the list a screen height is, wherever it is scrolled to.
+    pub fn list_y(&self, y: f32) -> f32 {
+        y - self.lanes.top() + self.scroll_y
+    }
+
+    /// The screen height of a place in the list.
+    pub fn screen_y(&self, list_y: f32) -> f32 {
+        list_y + self.lanes.top() - self.scroll_y
+    }
+
+    /// Scrolls the tracks while the pointer is dragged past the top or bottom
+    /// of the lanes. True while it does.
+    pub fn scroll_past_edge(&mut self, y: f32) -> bool {
+        let beyond = (y - self.lanes.bottom()).max(0.0) - (self.lanes.top() - y).max(0.0);
+        self.scroll_y += beyond.clamp(-80.0, 80.0) * 0.2;
+        beyond != 0.0
+    }
+
+    /// Scrolls sideways to `time` if it is out of view.
+    pub fn reveal(&mut self, time: f64) {
+        let visible = self.visible_seconds();
+        if self.lanes.is_positive() && !(self.scroll..=self.scroll + visible).contains(&time) {
+            self.scroll = (time - visible * (1.0 - FOLLOW_EDGE)).max(0.0);
+        }
+    }
+
     /// Top of a track's own row on screen.
     pub fn row_top(&self, index: usize) -> f32 {
         self.lanes.top() + self.row_offset(index) - self.scroll_y
@@ -344,6 +370,16 @@ pub enum Drag {
     /// Moves the audio inside a clip that stays where it is.
     Slip { clip: ClipId, anchor_time: f64, from_offset: f64 },
     Select { anchor: f64 },
+    /// Draws a box from empty space, selecting the items it touches.
+    Box {
+        /// Where it began: the time, and how far down the list.
+        from: (f64, f32),
+        to: Pos2,
+        /// What was selected before: `kept` stays so (with Ctrl), and Esc
+        /// brings all of `before` back.
+        kept: BTreeSet<ClipId>,
+        before: BTreeSet<ClipId>,
+    },
     /// Swipes across a take lane, comping in what it passes over. `before` is
     /// the comp as it was, so each step of the swipe starts from it.
     Comp { track: TrackId, lane: usize, anchor: f64, to: f64, before: Vec<Clip> },
@@ -393,6 +429,32 @@ fn clip_rect(view: &View, row: usize, clip: &Clip) -> Rect {
         Pos2::new(view.x(clip.start), top + 2.0),
         Pos2::new(view.x(clip.end()).max(view.x(clip.start) + 1.0), top + view.track_height - 2.0),
     )
+}
+
+/// The box being drawn, on screen.
+fn box_rect(view: &View, from: (f64, f32), to: Pos2) -> Rect {
+    Rect::from_two_pos(Pos2::new(view.x(from.0), view.screen_y(from.1)), to)
+}
+
+/// The items a box touches. Those hidden in a closed folder are left out.
+fn items_in(view: &View, project: &Project, area: Rect) -> BTreeSet<ClipId> {
+    let rows = project.tracks.iter().enumerate().filter(|(row, _)| !view.is_hidden(*row));
+    rows.flat_map(|(row, track)| track.clips.iter().map(move |clip| (row, clip)))
+        .filter(|(row, clip)| clip_rect(view, *row, clip).intersects(area))
+        .map(|(_, clip)| clip.id)
+        .collect()
+}
+
+/// Calls off a box being drawn and brings back the selection from before it.
+pub(super) fn cancel_box(app: &mut App) -> bool {
+    if !matches!(app.drag, Some(Drag::Box { .. })) {
+        return false;
+    }
+    if let Some(Drag::Box { before, .. }) = app.drag.take() {
+        app.session.selection = before;
+        app.session.prune_selection();
+    }
+    true
 }
 
 /// The topmost clip under the pointer, with the zone hit.
@@ -773,6 +835,13 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
         }
     }
     if response.drag_stopped() {
+        if matches!(app.drag, Some(Drag::Box { .. })) {
+            // Copied items are pasted from the selected track down, so that is
+            // the topmost one with a selected item.
+            let selection = &app.session.selection;
+            let top = app.session.project.tracks.iter().find(|t| t.clips.iter().any(|c| selection.contains(&c.id)));
+            app.session.selected_track = top.map(|t| t.id).or(app.session.selected_track);
+        }
         app.drag = None;
     }
     if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -1030,10 +1099,9 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
         return;
     }
     let Some((clip, zone)) = hit_test(&app.view, &app.session.project, origin) else {
-        let anchor = app.snapped(anchor_time, modifiers.shift);
-        app.session.selection.clear();
-        app.session.begin("Set loop");
-        app.drag = Some(Drag::Select { anchor });
+        let before = app.session.selection.clone();
+        let kept = if modifiers.command { before.clone() } else { BTreeSet::new() };
+        app.drag = Some(Drag::Box { from: (anchor_time, app.view.list_y(origin.y)), to: origin, kept, before });
         return;
     };
     if !app.session.selection.contains(&clip) {
@@ -1074,7 +1142,7 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
             if modifiers.command {
                 // Ctrl+drag leaves the originals and moves copies.
                 app.session.begin("Copy items");
-                let mut copies = std::collections::BTreeSet::new();
+                let mut copies = BTreeSet::new();
                 for id in app.session.selection.clone() {
                     let Some((row, index)) = app.session.project.locate_clip(id) else { continue };
                     let template = app.session.project.tracks[row].clips[index].clone();
@@ -1115,6 +1183,10 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         app.view.looking_away = true;
         ui.ctx().request_repaint();
     }
+    if matches!(app.drag, Some(Drag::Box { .. })) && app.view.scroll_past_edge(pointer.y) {
+        clamp_scroll(app);
+        ui.ctx().request_repaint();
+    }
 
     let time = app.view.time(pointer.x);
     let snapped = app.snapped(time, free);
@@ -1124,6 +1196,14 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         return;
     }
     let Some(mut drag) = app.drag.take() else { return };
+    if let Drag::Box { from, to, kept, .. } = &mut drag {
+        *to = pointer;
+        let mut chosen = items_in(&app.view, &app.session.project, box_rect(&app.view, *from, pointer));
+        chosen.extend(kept.iter());
+        app.session.selection = chosen;
+        app.drag = Some(drag);
+        return;
+    }
     if let Drag::Comp { track, lane, anchor, to, before } = &mut drag {
         // Each step starts again from the comp as it was, so swiping back undoes.
         if let Some(t) = app.session.project.track_mut(*track) {
@@ -1194,7 +1274,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
             }
         }
         Drag::Select { anchor } => app.session.set_loop(*anchor, snapped),
-        Drag::Comp { .. } | Drag::Point { .. } => {}
+        Drag::Box { .. } | Drag::Comp { .. } | Drag::Point { .. } => {}
     }
     app.drag = Some(drag);
 }
@@ -1414,6 +1494,9 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
     }
 
     automation::paint(app, &painter, rect);
+    if let Some(Drag::Box { from, to, .. }) = &app.drag {
+        controls::select_box(&painter, box_rect(view, *from, *to));
+    }
 
     if project.content_end() == 0.0 && app.recording_from.is_none() {
         let (import, record) = (app.keys.text(Action::Import), app.keys.text(Action::Record));

@@ -61,6 +61,10 @@ pub struct Session {
     restored_knobs: Vec<FxId>,
     pub selection: BTreeSet<ClipId>,
     pub selected_track: Option<TrackId>,
+    /// Tracks selected together, `selected_track` among them. It counts only
+    /// while that is so: selecting a track outside it ends it. Empty when only
+    /// one track is selected.
+    track_group: BTreeSet<TrackId>,
     /// The edit cursor, in seconds. Playback starts here.
     pub cursor: f64,
     clipboard: Vec<ClipboardItem>,
@@ -272,6 +276,7 @@ impl Session {
         if self.selected_track.is_some_and(|t| project.track(t).is_none()) {
             self.selected_track = project.tracks.first().map(|t| t.id);
         }
+        self.settle_track_group();
     }
 
     /// Chooses, for files with more than two channels, between mixing them all
@@ -383,6 +388,68 @@ impl Session {
 
     pub fn select_all(&mut self) {
         self.selection = self.project.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+    }
+
+    /// Every selected track: usually one.
+    pub fn selected_tracks(&self) -> BTreeSet<TrackId> {
+        match self.selected_track {
+            Some(track) if self.track_group.contains(&track) => self.track_group.clone(),
+            track => track.into_iter().collect(),
+        }
+    }
+
+    pub fn is_track_selected(&self, id: TrackId) -> bool {
+        let grouped = || self.selected_track.is_some_and(|t| self.track_group.contains(&t)) && self.track_group.contains(&id);
+        self.selected_track == Some(id) || grouped()
+    }
+
+    /// Selects `tracks` together. `first` leads, if it is one of them: what
+    /// works on one track, such as a paste, uses that one. With no tracks, the
+    /// one that led stays selected by itself.
+    pub fn select_tracks(&mut self, tracks: BTreeSet<TrackId>, first: Option<TrackId>) {
+        let lead = first.filter(|t| tracks.contains(t)).or_else(|| {
+            let still = self.selected_track.filter(|t| tracks.contains(t));
+            still.or_else(|| self.project.tracks.iter().map(|t| t.id).find(|t| tracks.contains(t)))
+        });
+        self.selected_track = lead.or(self.selected_track);
+        self.track_group = tracks;
+        self.settle_track_group();
+    }
+
+    /// Click selects one track; with `toggle` (Ctrl) it adds or removes. One
+    /// always stays selected.
+    pub fn select_track(&mut self, id: TrackId, toggle: bool) {
+        let mut tracks = if toggle { self.selected_tracks() } else { BTreeSet::new() };
+        if tracks.len() > 1 && tracks.contains(&id) {
+            tracks.remove(&id);
+            self.select_tracks(tracks, None);
+        } else {
+            tracks.insert(id);
+            self.select_tracks(tracks, Some(id));
+        }
+    }
+
+    /// Shift+click: selects from the track that leads to `id`. Tracks hidden
+    /// in a closed folder are left out.
+    pub fn select_tracks_to(&mut self, id: TrackId) {
+        let project = &self.project;
+        let Some(to) = project.track_index(id) else { return };
+        let from = self.selected_track.and_then(|t| project.track_index(t)).unwrap_or(to);
+        let between = &project.tracks[from.min(to)..=from.max(to)];
+        let tracks = between.iter().map(|t| t.id).filter(|&t| !project.is_hidden(t)).collect();
+        self.select_tracks(tracks, None);
+    }
+
+    /// Ends the group when what leads is outside it or alone in it.
+    pub fn settle_track_group(&mut self) {
+        if self.track_group.is_empty() {
+            return;
+        }
+        let project = &self.project;
+        self.track_group.retain(|&id| project.track(id).is_some());
+        if self.track_group.len() < 2 || self.selected_track.is_none_or(|t| !self.track_group.contains(&t)) {
+            self.track_group.clear();
+        }
     }
 
     // ---- editing --------------------------------------------------------
@@ -1324,6 +1391,39 @@ mod tests {
         s.undo();
         let media = &s.project.media[0];
         assert_eq!((media.path.to_str(), media.duration, media.channels), (Some("a.wav"), 4.0, 1));
+    }
+
+    #[test]
+    fn tracks_are_selected_together_until_another_is_selected() {
+        let mut s = Session::new();
+        let a = s.project.tracks[0].id;
+        let (b, c, d) = (s.project.add_track("b"), s.project.add_track("c"), s.project.add_track("d"));
+        let chosen = |s: &Session| s.selected_tracks().into_iter().collect::<Vec<_>>();
+        s.select_track(c, true);
+        assert_eq!((chosen(&s), s.selected_track), (vec![a, c], Some(c)), "Ctrl adds");
+        s.select_track(c, true);
+        assert_eq!((chosen(&s), s.selected_track), (vec![a], Some(a)), "and takes away");
+        s.select_track(a, true);
+        assert_eq!(chosen(&s), [a], "one always stays");
+        s.select_tracks_to(c);
+        assert_eq!((chosen(&s), s.selected_track), (vec![a, b, c], Some(a)));
+        assert!(s.is_track_selected(b) && !s.is_track_selected(d));
+
+        // Clicking an item on one of them leaves them selected; anything that
+        // selects a track outside them does not, even if it comes back later.
+        s.selected_track = Some(b);
+        assert_eq!(chosen(&s), [a, b, c]);
+        s.selected_track = Some(d);
+        assert_eq!(chosen(&s), [d]);
+        s.settle_track_group();
+        s.selected_track = Some(b);
+        assert_eq!(chosen(&s), [b]);
+
+        s.select_tracks([a, b, c].into(), Some(b));
+        s.delete_track(a);
+        assert_eq!(chosen(&s), [b, c]);
+        s.select_track(b, false);
+        assert_eq!(chosen(&s), [b]);
     }
 
     #[test]

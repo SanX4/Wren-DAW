@@ -2,6 +2,8 @@
 
 - [Hear something in one minute](#hear-something-in-one-minute)
 - [Make your own song](#make-your-own-song)
+- [Select and move several items at once](#select-and-move-several-items-at-once)
+- [Change the volume of several tracks at once](#change-the-volume-of-several-tracks-at-once)
 - [Keep a song's audio with the song](#keep-a-songs-audio-with-the-song)
 - [Play your guitar through an amp sim](#play-your-guitar-through-an-amp-sim)
 - [Line up your recordings](#line-up-your-recordings)
@@ -22,7 +24,9 @@
 
 1. Choose **File > Open demo project**. Wren makes a three-track song in
    `Documents\Wren\Demo` (in its `Projects` folder if it is the portable edition).
-2. Press **Space** to play and stop.
+2. Press **Space** to play and stop. Stopping goes back to where playing started,
+   so **Space** again plays the same part. Click in the timeline to start from
+   somewhere else, also while it plays.
 3. Click **FX** on a track to change its effects.
 
 ## Make your own song
@@ -34,6 +38,38 @@
 4. Drag items to move them and drag their edges to trim them. Drag a top corner for
    a fade. Press **S** to split at the edit cursor.
 5. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
+
+## Select and move several items at once
+
+1. Hold the left mouse button on an empty part of the timeline and drag. Every
+   item the box touches is selected: recordings, audio files and MIDI items, on
+   any number of tracks.
+2. Drag any one of them left or right. They all move, and the spacing between
+   them stays. One **Ctrl+Z** takes the whole move back.
+
+- Drag with **Ctrl** held to add to what is selected, or **Ctrl+click** an item to
+  add it or take it out. **Ctrl+A** selects everything.
+- Click an empty part of the timeline to select nothing.
+- **Esc** while you draw the box brings back what was selected before.
+- In a track's take lanes, dragging picks the parts of takes that play instead.
+
+## Change the volume of several tracks at once
+
+1. In the track list on the left, hold the left mouse button on an empty part of
+   a track's header, or below the tracks, and drag up or down across the tracks
+   you want.
+   **Ctrl+click** adds or removes one, and **Shift+click** selects up to one.
+2. Drag the volume fader of any of them, in the track list. The others change by
+   the same number of decibels, so the balance between them stays.
+3. Click one track to select only that one.
+
+- They all stop when the loudest reaches the top of its fader.
+- Pulling one all the way down silences them all. Move it back up before you let
+  go, or press **Ctrl+Z**, and the balance is back.
+- A track that was all the way down already stays silent.
+- With a folder and tracks inside it selected, nothing changes twice: the
+  folder's fader moves for them.
+- The mixer's faders move only their own track, for setting one by itself.
 
 ## Keep a song's audio with the song
 
@@ -215,7 +251,7 @@ works on audio tracks: turn it off to record notes on an instrument track.
 ## Group tracks in folders
 
 1. Right-click a track and choose **Folder > Put in a new folder**. Or drag a
-   track's header (an empty part of it, or its name) onto a folder track.
+   track by its name, or the dot before it, onto a folder track.
 2. The tracks in a folder are indented under it and play into it, so the
    folder's fader and effects work on all of them, like a bus.
 3. The arrow beside a folder's name closes it to hide its tracks. Drag a track
@@ -327,7 +363,7 @@ are. These are the keys Wren starts with:
 
 | Keys | Action |
 |---|---|
-| Space / Enter | Play or stop / pause |
+| Space / Enter | Play, or stop and go back to where it started |
 | Ctrl+R | Record armed tracks |
 | Ctrl+Shift+R | Record an idea: arm a track and record at once |
 | R | Loop playback on or off |

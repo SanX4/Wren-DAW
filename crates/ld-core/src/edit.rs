@@ -2,7 +2,7 @@
 //! the timeline, inside their source, and fades never exceed the clip.
 
 use crate::model::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 impl Project {
@@ -434,6 +434,57 @@ impl Project {
         from != to && self.track(from).is_some() && self.track(to).is_some() && !self.reaches(to, from)
     }
 
+    /// The tracks a track plays through on its way to the master, nearest first.
+    fn plays_through(&self, id: TrackId) -> Vec<TrackId> {
+        let mut through = Vec::new();
+        let mut at = id;
+        while let Some(next) = self.track(at).and_then(|t| t.output).filter(|n| !through.contains(n)) {
+            through.push(next);
+            at = next;
+        }
+        through
+    }
+
+    /// The tracks whose volume changes when the fader of `held` is moved with
+    /// `chosen` selected, and their volumes now. A track that plays into
+    /// another of them is left out, as it gets the change there: a folder and
+    /// what is in it would otherwise change twice.
+    pub fn volume_group(&self, held: TrackId, chosen: &BTreeSet<TrackId>) -> Vec<(TrackId, f32)> {
+        let above = self.plays_through(held);
+        let wanted = |id: TrackId| id == held || (chosen.contains(&id) && !above.contains(&id));
+        self.tracks
+            .iter()
+            .filter(|t| wanted(t.id) && !self.plays_through(t.id).into_iter().any(wanted))
+            .map(|t| (t.id, t.volume_db))
+            .collect()
+    }
+
+    /// Moves the fader of `held` to `to` dB and the other tracks of `from` by
+    /// the same number of dB, so the balance between them stays. `from` holds
+    /// the volumes when the fader was taken hold of, from [`Project::volume_group`],
+    /// so a fader pulled down and up again in one go brings the balance back.
+    ///
+    /// They all stop when the loudest reaches the top. With the held one at
+    /// the bottom all are silent. A track that was silent stays so, unless the
+    /// held one was silent too.
+    pub fn move_volumes(&mut self, held: TrackId, to: f32, from: &[(TrackId, f32)]) {
+        let silent = |db: f32| db <= MIN_VOLUME_DB;
+        let Some(&(_, start)) = from.iter().find(|(id, _)| *id == held) else { return };
+        let loudest = from.iter().map(|f| f.1).filter(|&db| !silent(db)).fold(MIN_VOLUME_DB, f32::max);
+        for &(id, was) in from {
+            let now = match (silent(to), silent(start), silent(was)) {
+                (true, ..) => MIN_VOLUME_DB,
+                // From silence there is no balance to keep.
+                (false, true, true) => to,
+                (false, true, false) | (false, false, true) => was,
+                (false, false, false) => was + (to - start).min(MAX_VOLUME_DB - loudest),
+            };
+            if let Some(track) = self.track_mut(id) {
+                track.volume_db = now.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB);
+            }
+        }
+    }
+
     /// Plays a track into another track, or into the master with `None`.
     /// False, and nothing changes, if that would make a loop.
     pub fn set_track_output(&mut self, id: TrackId, output: Option<TrackId>) -> bool {
@@ -583,6 +634,46 @@ mod tests {
         let m = p.add_media("take.wav".into(), 10.0, 2, 48_000);
         let c = p.add_audio_clip(t, m, 2.0).unwrap();
         (p, t, c)
+    }
+
+    #[test]
+    fn volumes_moved_together_keep_their_balance() {
+        let mut p = Project::default();
+        let ids: Vec<TrackId> = [0.0, -6.0, -20.0, MIN_VOLUME_DB].into_iter().map(|db| {
+            let id = p.add_track("");
+            p.track_mut(id).unwrap().volume_db = db;
+            id
+        }).collect();
+        let from = p.volume_group(ids[1], &ids.iter().copied().collect());
+        let volumes = |p: &Project| p.tracks.iter().map(|t| t.volume_db).collect::<Vec<_>>();
+        p.move_volumes(ids[1], -10.0, &from);
+        assert_eq!(volumes(&p), [-4.0, -10.0, -24.0, MIN_VOLUME_DB], "a silent track stays silent");
+        p.move_volumes(ids[1], MAX_VOLUME_DB, &from);
+        assert_eq!(volumes(&p), [12.0, 6.0, -8.0, MIN_VOLUME_DB], "all stop when the loudest is at the top");
+        p.move_volumes(ids[1], -80.0, &from);
+        assert_eq!(volumes(&p)[2], MIN_VOLUME_DB);
+        p.move_volumes(ids[1], MIN_VOLUME_DB, &from);
+        assert_eq!(volumes(&p), [MIN_VOLUME_DB; 4]);
+        p.move_volumes(ids[1], -6.0, &from);
+        assert_eq!(volumes(&p), [0.0, -6.0, -20.0, MIN_VOLUME_DB], "back up in one go brings the balance back");
+
+        // From silence, only what is silent comes up.
+        let from = p.volume_group(ids[3], &ids.iter().copied().collect());
+        p.move_volumes(ids[3], -12.0, &from);
+        assert_eq!(volumes(&p), [0.0, -6.0, -20.0, -12.0]);
+    }
+
+    #[test]
+    fn a_folder_and_what_is_in_it_do_not_change_twice() {
+        let mut p = Project::default();
+        let (bus, a, b, other) = (p.add_track("bus"), p.add_track("a"), p.add_track("b"), p.add_track("other"));
+        assert!(p.set_track_output(a, Some(bus)) && p.set_track_output(b, Some(bus)));
+        let all = [bus, a, b, other].into();
+        let group = |held| p.volume_group(held, &all).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(group(bus), [bus, other]);
+        assert_eq!(group(other), [bus, other], "the two in it change through it");
+        assert_eq!(group(a), [a, b, other], "with one of them held, they move and the folder does not");
+        assert_eq!(p.volume_group(a, &BTreeSet::new()).len(), 1);
     }
 
     #[test]

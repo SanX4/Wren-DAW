@@ -144,6 +144,11 @@ pub struct App {
     menu_auto: Option<automation::LaneKey>,
     /// A track being dragged by its header in the track panel.
     track_drag: Option<TrackId>,
+    /// A drag across the track panel, selecting the tracks it passes.
+    track_sweep: Option<tracks::Sweep>,
+    /// The fader held in the track panel with several tracks selected, and
+    /// what the volumes were when it was taken hold of.
+    volume_hold: Option<(TrackId, Vec<(TrackId, f32)>)>,
     snap: bool,
     grid: Grid,
     follow: bool,
@@ -184,6 +189,9 @@ pub struct App {
 
     /// The user's intent; the engine only stops when told to.
     playing: bool,
+    /// Where stopping goes back to while playing: where playing started, or
+    /// where the user has sent it since.
+    started_from: Option<f64>,
     /// Timeline position where the current recording began.
     recording_from: Option<f64>,
     /// Punch-in is on: recording replaces only the part marked in the ruler.
@@ -331,6 +339,8 @@ impl App {
             menu_take: None,
             menu_auto: None,
             track_drag: None,
+            track_sweep: None,
+            volume_hold: None,
             snap: true,
             grid: Grid::Beat,
             follow: true,
@@ -357,6 +367,7 @@ impl App {
             check_files: false,
             save_when_song_read: false,
             playing: false,
+            started_from: None,
             recording_from: None,
             punch: false,
             punching: None,
@@ -412,6 +423,9 @@ impl App {
         self.piano = None;
         self.renaming = None;
         self.drag = None;
+        self.track_drag = None;
+        self.track_sweep = None;
+        self.volume_hold = None;
         self.view = arrange::View::default();
         self.check_files = true;
         if let Some(controller) = &mut self.audio.controller {
@@ -704,9 +718,12 @@ impl App {
         };
         controller.seek(self.session.cursor);
         self.playing = controller.play();
+        self.started_from = self.playing.then_some(self.session.cursor);
         self.view.resume_following();
     }
 
+    /// Stops playing or recording and goes back to where it started, so that
+    /// the next play is of the same part.
     fn stop(&mut self) {
         if self.recording_from.is_some() {
             self.stop_recording();
@@ -714,26 +731,31 @@ impl App {
             controller.stop();
         }
         self.playing = false;
+        if let Some(from) = self.started_from.take() {
+            self.session.cursor = from;
+        }
     }
 
+    /// Play, or stop as the user asks for it: the view goes back with the
+    /// playhead if it was following. After a recording it stays on the take.
     fn toggle_play(&mut self) {
-        if self.playing { self.stop() } else { self.play() }
-    }
-
-    /// Stops and leaves the cursor where playback was.
-    fn pause(&mut self) {
-        if self.playing {
-            let position = self.position();
-            self.stop();
-            self.session.cursor = position;
-        } else {
+        if !self.playing {
             self.play();
+            return;
+        }
+        let recording = self.recording_from.is_some();
+        self.stop();
+        if self.follow && !recording {
+            self.view.reveal(self.session.cursor);
         }
     }
 
     /// Moves the edit cursor, and the playhead with it while playing.
     fn seek(&mut self, seconds: f64) {
         self.session.cursor = seconds.max(0.0);
+        if self.playing {
+            self.started_from = Some(self.session.cursor);
+        }
         self.view.resume_following();
         if self.recording_from.is_none() {
             if let Some(controller) = &mut self.audio.controller {
@@ -916,6 +938,9 @@ impl App {
                     .map(|r| (r.start, r.end));
                 self.punching = punch.map(|(from, to)| Punch { from, to, running: false });
                 self.playing = true;
+                if !was_playing {
+                    self.started_from = Some(cursor);
+                }
                 self.recording_from = Some(from);
                 self.recording_audio = with_audio;
                 let looped = self.recording_loop.filter(|&(_, end)| from < end);
@@ -1391,7 +1416,10 @@ impl App {
 
         // The rest cannot be changed.
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.session.project.loop_region.is_some() {
+            // A selection being drawn is called off first.
+            if arrange::cancel_box(self) || tracks::cancel_sweep(self) {
+                // Nothing else is cleared by the same press.
+            } else if self.session.project.loop_region.is_some() {
                 self.session.begin("Clear loop");
                 self.session.project.loop_region = None;
                 self.session.project.loop_enabled = false;
@@ -1442,7 +1470,7 @@ impl App {
                 self.switch_screen(next, ctx, false);
             }
             Action::PlayStop => self.toggle_play(),
-            Action::Pause => self.pause(),
+            Action::Pause => self.toggle_play(),
             Action::Loop => self.toggle_loop(),
             Action::GoToStart => {
                 self.seek(0.0);
@@ -1565,6 +1593,7 @@ impl App {
         self.update_meters(elapsed);
 
         self.sync_practice();
+        self.session.settle_track_group();
         toolbar::menu_bar(self, ui);
         match self.screen {
             practice::Screen::Arrange => {
