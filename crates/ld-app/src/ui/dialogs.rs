@@ -140,6 +140,14 @@ pub(super) struct AudioForm {
     panel_error: Option<String>,
 }
 
+/// A save that would replace what another program has written.
+pub(super) struct ChangedOnDisk {
+    pub(super) path: PathBuf,
+    /// What to do once the project is saved, when saving was a step towards
+    /// something else.
+    pub(super) then: Option<Pending>,
+}
+
 pub(super) enum Dialog {
     Unsaved(Pending),
     /// Naming a new project, or one saved for the first time.
@@ -167,6 +175,8 @@ pub(super) enum Dialog {
     Shortcuts(shortcuts::Form),
     /// Copying audio into the project folder, before saving.
     Collecting(files::CollectJob),
+    /// Another program has changed the project's file: whether to replace it.
+    Changed(ChangedOnDisk),
     /// Files the project cannot find.
     Missing(files::MissingForm),
     /// Audio in the project's folder that nothing needs.
@@ -260,10 +270,21 @@ impl App {
         self.store_project(path)
     }
 
+    /// Writes the project to `path`, unless another program has changed the
+    /// file there since: then it asks first.
     pub(super) fn store_project(&mut self, path: PathBuf) -> bool {
+        if self.on_disk.changed(&path) {
+            self.dialog = Some(Dialog::Changed(ChangedOnDisk { path, then: None }));
+            return false;
+        }
+        self.store_project_anyway(path)
+    }
+
+    fn store_project_anyway(&mut self, path: PathBuf) -> bool {
         match persist::save(&self.session.project, &path) {
             Ok(()) => {
                 self.info(format!("Saved {}", path.display()));
+                self.on_disk.saved(&path);
                 self.session.mark_saved(path);
                 if let Some(autosave) = &mut self.autosave {
                     autosave.discard();
@@ -516,6 +537,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Channels(files) => channels(app, ctx, files),
         Dialog::Shortcuts(form) => shortcuts::show(app, ctx, form),
         Dialog::Collecting(job) => files::collecting(app, ctx, job),
+        Dialog::Changed(question) => changed_on_disk(app, ctx, question),
         Dialog::Missing(form) => files::missing_files(app, ctx, form),
         Dialog::CleanUp(form) => super::clean_up::show(app, ctx, form),
     };
@@ -799,6 +821,7 @@ fn unsaved(app: &mut App, ctx: &egui::Context, action: Pending) -> Option<Dialog
                 match &mut next {
                     Some(Dialog::Collecting(job)) => job.then = Some(action),
                     Some(Dialog::NewProject(form)) => form.carry_on_with(action),
+                    Some(Dialog::Changed(question)) => question.then = Some(action),
                     _ => {}
                 }
                 return next;
@@ -807,6 +830,64 @@ fn unsaved(app: &mut App, ctx: &egui::Context, action: Pending) -> Option<Dialog
             app.dialog.take()
         }
     }
+}
+
+/// The first of `name 2`, `name 3` and so on that is free beside `file`.
+fn next_version(file: &Path) -> PathBuf {
+    let stem = file.file_stem().map_or_else(|| home::UNTITLED.into(), |s| s.to_string_lossy());
+    let numbered = (2..).map(|n| file.with_file_name(format!("{stem} {n}.{PROJECT_EXTENSION}")));
+    numbered.into_iter().find(|f| f.symlink_metadata().is_err()).unwrap_or_else(|| file.to_path_buf())
+}
+
+/// The project's file is not as it was read. Escape changes nothing.
+fn changed_on_disk(app: &mut App, ctx: &egui::Context, question: ChangedOnDisk) -> Option<Dialog> {
+    #[derive(Clone, Copy)]
+    enum Choice {
+        Version,
+        Replace,
+        Cancel,
+    }
+    let version = next_version(&question.path);
+    let named = |path: &Path| path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let modal = controls::modal(Id::unique("changed-on-disk")).show(ctx, |ui| {
+        ui.set_width(440.0);
+        ui.heading("The project was changed elsewhere");
+        ui.label(RichText::new("Another program, or another Wren window, has saved it since you opened it.").color(theme::c().dim));
+        ui.add_space(8.0);
+        egui::Grid::new("changed-grid").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+            name(ui, "Save as a new version");
+            ui.add(egui::Label::new(format!("Yours becomes {}. Both stay", named(&version))).truncate());
+            ui.end_row();
+            name(ui, "Replace it");
+            ui.label("The other change is lost");
+            ui.end_row();
+        });
+        let mut choice = None;
+        controls::footer(ui, |ui| {
+            if ui.add(Btn::main("Save as a new version")).clicked() {
+                choice = Some(Choice::Version);
+            }
+            if ui.add(Btn::soft("Replace it")).clicked() {
+                choice = Some(Choice::Replace);
+            }
+            if ui.add(Btn::quiet("Cancel")).clicked() {
+                choice = Some(Choice::Cancel);
+            }
+        });
+        choice
+    });
+    let path = match modal.inner.or(modal.should_close().then_some(Choice::Cancel)) {
+        None => return Some(Dialog::Changed(question)),
+        Some(Choice::Cancel) => return None,
+        Some(Choice::Version) => version,
+        Some(Choice::Replace) => question.path,
+    };
+    if app.store_project_anyway(path) {
+        if let Some(action) = question.then {
+            app.perform(action, ctx);
+        }
+    }
+    app.dialog.take()
 }
 
 fn render_form(app: &mut App, ctx: &egui::Context, mut form: RenderForm) -> Option<Dialog> {

@@ -2,6 +2,8 @@
 //! and check the audio device.
 
 use anyhow::{Context, Result, bail};
+use ld_app::ai::{self, Assistant, catalog, export, mcp};
+use ld_app::install::AssistantMark;
 use ld_app::settings::Settings;
 use ld_core::{Project, persist};
 use ld_engine::device::{
@@ -31,6 +33,13 @@ Wren command line
                                 --input then also opens the input (microphone
                                 or instrument) for a moment; nothing is saved
                                 or played back
+
+For AI assistants and scripts (see docs/AI-DESIGN.md):
+
+  wren-cli mcp                  connects an AI assistant, which starts this
+                                itself and speaks MCP on standard input
+  wren-cli do <list.json|->     does what the file asks, and answers in JSON
+  wren-cli ops [name]           lists what can be asked for, or explains one
 ";
 
 fn option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>> {
@@ -288,6 +297,95 @@ fn check_input(mut io: AudioIo, mut controller: Controller) -> Result<()> {
     Ok(())
 }
 
+/// The folder this program is in, with the editor beside it.
+fn programs() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
+}
+
+/// Keeps what this program starts from holding on to the assistant's end of
+/// the connection, which would then never close.
+#[cfg(windows)]
+fn keep_connection_to_ourselves() {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+    let handles = [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()];
+    for handle in handles.into_iter().filter(|h| !h.is_null()) {
+        // SAFETY: the handles are this program's own and open. A failure
+        // leaves them as they were.
+        let _ = unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_connection_to_ourselves() {}
+
+fn mcp_command() -> Result<()> {
+    keep_connection_to_ourselves();
+    let _mark = AssistantMark::new(&programs());
+    mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), Assistant::new())?;
+    Ok(())
+}
+
+/// Does one request from a file. The exit code is 1 if it was refused.
+fn do_command(args: &[String]) -> Result<i32> {
+    let bytes = match args.first().map(String::as_str) {
+        None => bail!("do needs a file, or - to read standard input"),
+        Some("-") => {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut bytes)?;
+            bytes
+        }
+        Some(file) => std::fs::read(file).with_context(|| format!("cannot read {file}"))?,
+    };
+    let text = String::from_utf8(bytes).context("the list must be saved as UTF-8")?;
+    let request = serde_json::from_str(text.trim_start_matches('\u{feff}')).context("the list is not JSON")?;
+    let mut assistant = Assistant::new();
+    let mut answer = Assistant::tool_of(&request).and_then(|tool| assistant.run(tool, &request, true));
+    // The export would end with this program, so wait for it.
+    let job = answer.as_ref().ok().and_then(|a| a.get("job")?.as_i64());
+    while let (Some(job), Ok(now)) = (job, &answer) {
+        if now.get("state").is_some_and(|s| s != "running") {
+            break;
+        }
+        if let Some(percent) = now.get("percent") {
+            eprint!("\r{} {percent}%   ", now["doing"].as_str().unwrap_or_default());
+        }
+        answer = assistant.jobs().status(job, Duration::from_millis(500));
+    }
+    if job.is_some() {
+        eprintln!();
+    }
+    let (answer, worked) = match answer {
+        Ok(answer) => {
+            let worked = !answer.get("state").is_some_and(|s| s == "failed");
+            (answer, worked)
+        }
+        Err(e) => (e.to_json(), false),
+    };
+    match answer {
+        serde_json::Value::String(text) => println!("{text}"),
+        answer => println!("{}", serde_json::to_string_pretty(&answer)?),
+    }
+    Ok(if worked { 0 } else { 1 })
+}
+
+fn ops_command(args: &[String]) -> Result<()> {
+    let Some(name) = args.first() else {
+        for tool in catalog::Tool::ALL {
+            println!("{}: {}", tool.name(), tool.title());
+            catalog::OPS.iter().filter(|o| o.tool == tool).for_each(|o| println!("  {}", o.line()));
+            println!();
+        }
+        println!("What may be left out is in brackets. wren-cli ops <name> explains one.");
+        return Ok(());
+    };
+    match Assistant::new().run(catalog::Tool::Help, &serde_json::json!({ "do": "help.operation", "name": name }), true) {
+        Ok(found) => println!("{}", serde_json::to_string_pretty(&found["operations"])?),
+        Err(e) => bail!("{}", e.message),
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // A copy of this program is run to look inside each plugin file.
     if let Some(code) = scan::run_child_if_asked(std::env::args_os().skip(1)) {
@@ -317,6 +415,15 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("check-audio") => check_audio(&args[1..]),
+        Some("mcp") => mcp_command(),
+        Some("do") => std::process::exit(do_command(&args[1..])?),
+        Some("ops") => ops_command(&args[1..]),
+        // The next two are run by this program itself.
+        Some(export::JOB) => std::process::exit(export::run_job(&programs())),
+        Some("open-wren") => {
+            let project = args.get(1).context("open-wren needs a project")?;
+            Ok(ai::open_wren(&programs(), Path::new(project))?)
+        }
         _ => {
             print!("{USAGE}");
             Ok(())

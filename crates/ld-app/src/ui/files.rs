@@ -119,6 +119,10 @@ impl App {
         // Anything the user did while copying is still its own undo step.
         self.session.move_media(&result.copies);
         if !self.store_project(job.save_to.clone()) {
+            // It may have asked what to do about a change on disk.
+            if let Some(Dialog::Changed(question)) = &mut self.dialog {
+                question.then = job.then.take();
+            }
             return;
         }
         let copied = count(result.copies.len(), "file");

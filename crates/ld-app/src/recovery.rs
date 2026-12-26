@@ -257,6 +257,21 @@ pub fn find_orphans(folder: &Path, root: Option<&Path>) -> Vec<Orphan> {
     orphans
 }
 
+/// The projects that copies in `folder` belong to, of those that
+/// [`find_orphans`] would offer. Only looks: it holds no lock and makes no file.
+pub fn left_behind(folder: &Path, root: Option<&Path>) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let copies = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == COPY));
+    copies
+        .filter(|copy| match File::options().write(true).open(copy.with_extension(LOCK)) {
+            Ok(lock) => !matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)),
+            Err(_) => true,
+        })
+        .filter_map(|copy| persist::load_recovery(&copy).ok()?.original)
+        .map(|original| root.map_or_else(|| original.clone(), |root| crate::settings::path_to_use(root, &original)))
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -297,9 +312,11 @@ pub(crate) mod tests {
         let mut slot = Slot::new(&dir.0, None);
         slot.write(&project(90.0), Some(Path::new("C:\\songs\\a.wren")), &[]).unwrap();
         assert!(find_orphans(&dir.0, None).is_empty(), "its owner is still running");
+        assert!(left_behind(&dir.0, None).is_empty());
 
         // A program that ends without warning leaves the file and drops the lock.
         drop(slot);
+        assert_eq!(left_behind(&dir.0, None), [Path::new("C:\\songs\\a.wren")]);
         let mut found = find_orphans(&dir.0, None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].copy.project.tempo_bpm, 90.0);

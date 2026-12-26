@@ -4,7 +4,7 @@
 //! `wren project.wren --screenshot out.png
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
-//!     |automation|song|piano|properties|appearance|reopen|unsaved|missing|whats-new|whats-new-menu
+//!     |automation|song|piano|properties|appearance|reopen|unsaved|changed|missing|whats-new|whats-new-menu
 //!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
@@ -257,6 +257,10 @@ impl App {
             Some("appearance") => self.dialog = Some(dialogs::Dialog::Appearance),
             Some("reopen") => self.dialog = Some(dialogs::Dialog::Reopen(PathBuf::from(r"C:\Songs\Night drive\Night drive.wren"))),
             Some("unsaved") => self.dialog = Some(dialogs::Dialog::Unsaved(dialogs::Pending::New)),
+            Some("changed") => {
+                let path = PathBuf::from(r"C:\Songs\Night drive\Saves\Night drive.wren");
+                self.dialog = Some(dialogs::Dialog::Changed(dialogs::ChangedOnDisk { path, then: None }));
+            }
             Some("new") => self.name_new_project(),
             // With a name that cannot be used.
             Some("new-bad") => {

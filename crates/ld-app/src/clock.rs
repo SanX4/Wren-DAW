@@ -61,6 +61,13 @@ pub fn date_of(time: std::time::SystemTime) -> String {
     format!("{:04}-{:02}-{:02}", day.year, day.month, day.day)
 }
 
+/// When a file was last changed, as `2026-12-01 14:05` (in UTC).
+pub fn date_and_time(time: std::time::SystemTime) -> String {
+    let seconds = time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let s = from_unix(seconds);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", s.year, s.month, s.day, s.hour, s.minute)
+}
+
 /// UTC from seconds since 1970 (Howard Hinnant's civil-from-days).
 fn from_unix(seconds: u64) -> Stamp {
     let days = (seconds / 86_400) as i64;

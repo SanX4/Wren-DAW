@@ -15,8 +15,15 @@
   holds the window while it does, one plugin after another. Plugins in their own
   processes load in the background.
 - Each plugin in its own process uses a little more CPU than inside Wren. A
-  plugin set to **Run inside Wren** closes Wren if it crashes. `wren-cli` runs
-  plugins inside itself.
+  plugin set to **Run inside Wren** closes Wren if it crashes. `wren-cli render`
+  runs plugins inside itself.
+- An AI assistant works only on a project that is closed in Wren. It can set up a
+  song to practise, tempo, markers and loops, and export; it cannot add tracks,
+  mix, use plugins, play or record. It can undo only its own changes, and only
+  until it disconnects; after that there is the copy made before the first one.
+  Its answers about an open project are of how it was last saved.
+- While a project is open in Wren, its folder cannot be renamed or moved in
+  Windows. Wren itself can rename it.
 - A crash of Wren can lose the last second or two of changes, and up to 30
   seconds of settings that a plugin changes without reporting it.
 - Wren removes files only when you ask, with **Clean up project folder**, and only

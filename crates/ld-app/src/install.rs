@@ -437,6 +437,58 @@ impl Ready {
     }
 }
 
+/// Held by a `wren-cli` that an AI assistant is connected to, for as long as it
+/// runs: its file cannot be replaced meanwhile. Unlike [`Presence`] it is not a
+/// file, as an assistant may be shown its own copy of the user's folders.
+#[cfg(windows)]
+pub struct AssistantMark {
+    _mutex: windows::core::Owned<windows::Win32::Foundation::HANDLE>,
+}
+
+#[cfg(windows)]
+fn assistant_mark_name(programs: &Path) -> windows::core::HSTRING {
+    let folder = programs.canonicalize().unwrap_or_else(|_| programs.to_path_buf());
+    let sum = crate::on_disk::hash(folder.to_string_lossy().to_lowercase().as_bytes());
+    windows::core::HSTRING::from(format!("Local\\WrenAssistant-{sum:016x}"))
+}
+
+#[cfg(windows)]
+impl AssistantMark {
+    /// For the programs in this folder.
+    pub fn new(programs: &Path) -> Option<Self> {
+        use windows::Win32::System::Threading::CreateMutexW;
+        // SAFETY: the name outlives the call, and the handle is ours to close.
+        let mutex = unsafe { CreateMutexW(None, false, &assistant_mark_name(programs)).map(|h| windows::core::Owned::new(h)) };
+        Some(Self { _mutex: mutex.ok()? })
+    }
+
+    /// Whether any program holds one for this folder.
+    pub fn is_held(programs: &Path) -> bool {
+        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+        // SAFETY: as above.
+        unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &assistant_mark_name(programs)).map(|h| windows::core::Owned::new(h)) }.is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub struct AssistantMark;
+
+#[cfg(not(windows))]
+impl AssistantMark {
+    pub fn new(_: &Path) -> Option<Self> {
+        Some(Self)
+    }
+
+    pub fn is_held(_: &Path) -> bool {
+        false
+    }
+}
+
+/// Whether an AI assistant is using the `wren-cli` beside this program.
+pub fn assistant_connected() -> bool {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(AssistantMark::is_held)).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,6 +606,20 @@ mod tests {
         assert!(!first.alone() && !second.alone());
         drop(second);
         assert!(first.alone());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_connected_assistant_is_noticed_only_in_its_own_folder() {
+        let (here, elsewhere) = (TempDir::new(), TempDir::new());
+        assert!(!AssistantMark::is_held(&here.0));
+        let first = AssistantMark::new(&here.0).unwrap();
+        let second = AssistantMark::new(&here.0).unwrap();
+        assert!(AssistantMark::is_held(&here.0) && !AssistantMark::is_held(&elsewhere.0));
+        drop(first);
+        assert!(AssistantMark::is_held(&here.0), "two assistants can be connected");
+        drop(second);
+        assert!(!AssistantMark::is_held(&here.0));
     }
 
     #[test]

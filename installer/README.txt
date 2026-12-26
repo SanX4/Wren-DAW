@@ -33,7 +33,8 @@ KNOW BEFORE YOU START
   the next time it starts. A crash can lose what you did since the last copy.
 
 wren-cli.exe is the command-line tool (render, plugins, demo, devices,
-check-audio).
+check-audio). It also lets an AI assistant make practice loops and exports:
+see "Let an AI assistant help" in the guide on the web page below.
 
 More help: https://github.com/SanX4/Wren-DAW
 

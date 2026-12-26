@@ -176,6 +176,10 @@
   </tr>
 </table>
 
+**Works with AI assistants.** Ask Claude, or another assistant that supports MCP, to loop the solo of a
+song at 70 percent or to export a project, and it does it through `wren-cli`, on your computer.
+[How to connect one](docs/GUIDE.md#let-an-ai-assistant-help).
+
 If you know REAPER, the way of working and many shortcuts will feel familiar.
 
 <a id="how-to-use-it"></a>
@@ -232,6 +236,7 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 - MIDI's sustain pedal, pitch bend and controllers are played but cannot be drawn in the piano roll. No VST2.
 - The sampler plays one sound across the keys, with no key zones, and your own synth sounds cannot be saved yet.
 - Automation is drawn with the mouse; moving a fader does not record it.
+- An AI assistant works only on projects that are closed in Wren, and cannot mix or record.
 
 The [full list](docs/LIMITATIONS.md) says exactly where the edges are.
 

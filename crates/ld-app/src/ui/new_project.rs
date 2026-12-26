@@ -144,7 +144,10 @@ impl App {
             return Err("Stop recording first.".to_string());
         }
         let Some(file) = self.session.path.clone() else { return Err("Save the project first.".to_string()) };
+        // A folder cannot be renamed while a file in it is held open.
+        self.on_disk.let_go();
         let done = home::rename(&file, name)?;
+        self.on_disk.renamed(&done.file);
         if let Some((from, to)) = &done.folder {
             // What is read already need not be read again.
             for media in &self.session.project.media {

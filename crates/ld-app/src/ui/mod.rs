@@ -37,6 +37,7 @@ mod whats_new;
 
 use crate::clock;
 use crate::loader::{Loader, Purpose, Request};
+use crate::on_disk::{OnDisk, fingerprint};
 use crate::stretcher::Stretcher;
 use crate::session::Session;
 use crate::settings::{IdeaSetup, Settings, documents_dir, open_file, portable_root, recovery_dir};
@@ -102,6 +103,8 @@ struct Level {
 
 pub struct App {
     session: Session,
+    /// The open project's file: marked as open, and as it was last read.
+    on_disk: OnDisk,
     audio: Audio,
     /// Restarts an ASIO driver has asked for lately.
     restarts: Restarts,
@@ -315,6 +318,7 @@ impl App {
         let keys = Keymap::new(&settings.shortcuts);
         App {
             session: Session::new(),
+            on_disk: OnDisk::default(),
             audio,
             restarts: Restarts::default(),
             plugins: PluginHost::new(Default::default()),
@@ -439,10 +443,13 @@ impl App {
     }
 
     fn load_project(&mut self, path: &Path) {
+        // Before it is read: a change made in between is then noticed.
+        let seen = fingerprint(path);
         match persist::load(path) {
             Ok(project) => {
                 // Recordings are placed next to the project, so keep it absolute.
                 let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+                self.on_disk.opened(&path, seen);
                 self.replace_session(Session::open(project, Some(path)));
                 self.remember_project();
             }
@@ -1600,6 +1607,7 @@ impl App {
             }
         }
 
+        self.on_disk.follow(self.session.path.as_deref());
         self.watch_audio();
         self.receive_loaded();
         self.load_missing_media();

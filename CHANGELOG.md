@@ -7,6 +7,24 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- **AI assistants can work with Wren**, for songs to practise and for exports. Ask
+  one that supports MCP, such as Claude Code or Claude Desktop, to loop a part of a
+  song at 70 percent, to export a project as an MP3 or to say what is in a project
+  and whether a file is missing. It works on projects that are closed in Wren, keeps
+  a copy of one before its first change, and can undo. See
+  [the guide](docs/GUIDE.md#let-an-ai-assistant-help). Nothing is connected until you
+  add Wren to the assistant yourself.
+- `wren-cli do` does the same from a file, for scripts, and `wren-cli ops` lists what
+  can be asked for.
+
+### Fixed
+
+- **Saving no longer wipes out a change made elsewhere.** If another program, or a
+  second Wren window, has changed the project since you opened it, Wren asks whether
+  to save yours as a new version or to replace the other.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

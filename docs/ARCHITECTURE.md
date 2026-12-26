@@ -621,6 +621,39 @@ only gets the link to the download page.
 Every window holds a shared lock on `open.lock`, so an update waits while another
 one is open. `ui/updates.rs` has the window and the note in the menu bar.
 
+A `wren-cli mcp` holds a named mutex for the folder it is in
+(`install::AssistantMark`), and an update waits for that too. It is not a file, because
+an assistant from a Windows app package may see its own copy of `%APPDATA%`.
+
+## AI assistants
+
+`ld-app/src/ai/` holds what an assistant can do, with no window code. `wren-cli mcp` and
+`wren-cli do` are two ways into `Assistant::run`.
+
+- `catalog.rs` lists every operation: inputs with their ranges, errors and an example.
+  The MCP tools, `wren-cli ops`, the help and the checks on what comes in are made from
+  it. A test compares it with [AI-OPERATIONS.md](AI-OPERATIONS.md) and with the guide
+  the assistant reads, [AI-GUIDE.md](AI-GUIDE.md), which is built into the program.
+- `closed.rs` is the only place that writes a project. It marks the file as open, looks
+  for a recovery copy, compares the revision, runs the changes on a copy, backs the file
+  up unless the last to write it was this same run, looks once more whether it changed, and saves. Undo steps are a
+  `History` for each project and are dropped if anything else changed the file.
+- `export.rs` starts another `wren-cli` for each export, since plugins must be loaded on
+  a program's first thread and one that crashes takes only that copy with it. The copy
+  stops when its input closes, so it never outlives the assistant.
+- `mcp.rs` is a function from one line of JSON to another. It answers the protocol of
+  2026-07-28 and the older ones that begin with `initialize`.
+
+To add an operation: a row in `OPS`, an arm in the `match` that its tool uses, a **1** in
+AI-OPERATIONS.md, a recipe in the guide if it needs one, and a test in `ai/tests.rs`.
+
+### One project, two programs
+
+`on_disk.rs` keeps two programs from undoing each other's work. While a project is open,
+`OpenMark` holds a hidden file beside it, `.<name>.wren.open`, which Windows removes
+however the program ends. Before each save the window compares the file's `fingerprint`
+with the one from when it read or wrote it, and asks if they differ.
+
 ## Copies of one plugin
 
 A pitch shifter's place in its cycle depends on how long its instance has run, so

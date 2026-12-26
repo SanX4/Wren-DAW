@@ -62,6 +62,8 @@ impl App {
             Some("Stop recording first.")
         } else if self.presence.as_ref().is_some_and(|p| !p.alone()) {
             Some("Another Wren window is open. Close it first.")
+        } else if install::assistant_connected() {
+            Some("An AI assistant is connected to Wren. Close the assistant first.")
         } else {
             None
         }

@@ -1196,6 +1196,99 @@ fn ctrl_s_writes_the_project_and_reopening_restores_it() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// A saved project open in the window, which another program then changes.
+fn changed_elsewhere(folder: &std::path::Path) -> (Harness, PathBuf, String) {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    let file = folder.join("Night drive.wren");
+    h.app.session.path = Some(file.clone());
+    h.ctrl(Key::S);
+    h.app.load_project(&file);
+    h.close_missing_files();
+    h.ctrl(Key::T);
+    let mut other = ld_core::persist::load(&file).unwrap();
+    other.set_tempo(93.0);
+    ld_core::persist::save(&other, &file).unwrap();
+    let theirs = std::fs::read_to_string(&file).unwrap();
+    h.ctrl(Key::S);
+    (h, file, theirs)
+}
+
+fn tempo_in(file: &std::path::Path) -> f64 {
+    ld_core::persist::load(file).unwrap().tempo_bpm
+}
+
+#[test]
+fn saving_over_another_programs_change_asks_first() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, file, theirs) = changed_elsewhere(&folder.0);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Changed(_))));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs, "nothing is written yet");
+    assert!(h.app.session.is_dirty());
+
+    // Escape leaves both as they are, and the next save asks again.
+    h.key(Key::Escape);
+    assert!(h.app.dialog.is_none() && h.app.session.is_dirty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    h.ctrl(Key::S);
+
+    // A new version keeps both.
+    h.click(h.widgets("Save as a new version")[1]);
+    let version = folder.0.join("Night drive 2.wren");
+    assert!(h.app.dialog.is_none() && !h.app.session.is_dirty());
+    assert_eq!(h.app.session.path.as_deref(), Some(version.as_path()));
+    assert_eq!((tempo_in(&file), tempo_in(&version)), (93.0, 120.0));
+
+    // From here on it is an ordinary save again.
+    h.ctrl(Key::T);
+    h.ctrl(Key::S);
+    assert!(h.app.dialog.is_none() && !h.app.session.is_dirty());
+}
+
+#[test]
+fn another_programs_change_can_be_replaced_and_the_save_carries_on() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, file, theirs) = changed_elsewhere(&folder.0);
+    h.key(Key::Escape);
+
+    // From the question about unsaved changes, which then goes on.
+    h.ctrl(Key::N);
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Unsaved(_))));
+    h.click(h.widgets("Save")[0]);
+    h.settle();
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::Changed(_))));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    h.click(h.widgets("Replace it")[1]);
+    assert_eq!(tempo_in(&file), 120.0);
+    assert!(matches!(h.app.dialog, Some(dialogs::Dialog::NewProject(_))), "and now the new project");
+}
+
+#[test]
+fn an_open_project_is_marked_and_can_still_be_renamed() {
+    use crate::on_disk::OpenMark;
+    let folder = crate::recovery::tests::TempDir::new();
+    let (mut h, ..) = Harness::new();
+    let file = ld_core::home::create(&folder.0.join("Song")).unwrap();
+    ld_core::persist::save(&Project::default(), &file).unwrap();
+    h.app.load_project(&file);
+    h.settle();
+    assert!(OpenMark::is_held(&file));
+
+    h.app.rename_project("Other song").unwrap();
+    h.settle();
+    let renamed = folder.0.join("Other song").join("Saves").join("Other song.wren");
+    assert_eq!(h.app.session.path.as_deref(), Some(renamed.as_path()));
+    assert!(OpenMark::is_held(&renamed));
+    h.ctrl(Key::T);
+    h.ctrl(Key::S);
+    assert!(h.app.dialog.is_none() && !h.app.session.is_dirty(), "a rename is not a change");
+
+    h.app.replace_session(Session::new());
+    h.settle();
+    assert!(!OpenMark::is_held(&renamed));
+}
+
 #[test]
 fn the_last_project_is_offered_at_the_next_start() {
     let folder = std::env::temp_dir().join(format!("wren-reopen-{}", std::process::id()));

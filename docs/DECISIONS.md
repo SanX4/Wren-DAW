@@ -96,3 +96,14 @@ by the same number of decibels, not to the same level, as a balance is what a mi
 Practising a part means hearing it again from the same place, so every way of stopping goes back
 there. A separate pause that stays where it is was dropped: two kinds of stop, told apart only by
 which key was pressed, are hard to predict.
+
+## 20. AI assistants go through the command-line tool, on closed projects
+An assistant starts `wren-cli mcp` and speaks MCP with it. That needs no new program, library or
+network port, and the user decides by adding it. It writes a project only through Wren's own code, never
+while a window has it open, because two programs writing one file is how work gets lost. Working in the
+open window is a later step ([AI-DESIGN.md](AI-DESIGN.md)).
+
+## 21. Five tools, grouped by risk
+A tool for every operation would fill an assistant's memory before it began. Each tool holds the
+operations that could do about the same harm, so a user can always allow looking and be asked about the
+rest. `ai/catalog.rs` lists every operation once, and the tools, the help and the checks come from it.

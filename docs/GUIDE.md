@@ -17,6 +17,7 @@
 - [Change volume, pan or an effect over time](#change-volume-pan-or-an-effect-over-time)
 - [Practise](#practise)
 - [Loop and slow down a song](#loop-and-slow-down-a-song)
+- [Let an AI assistant help](#let-an-ai-assistant-help)
 - [Shortcuts](#shortcuts)
 - [Get new versions](#get-new-versions)
 
@@ -355,6 +356,50 @@ puts a new file in this project.
 The song plays on a track of its own, as one item, from the start of the
 timeline, and the timeline's loop is set to the loop you picked.
 
+## Let an AI assistant help
+
+An AI assistant that supports MCP, such as Claude Code or Claude Desktop, can do
+some of the work for you. For example:
+
+- "Make a practice project of this song, with the solo from 2:10 to 2:35 at 70
+  percent."
+- "Export my project as an MP3."
+- "What is in this project? Is any file missing?"
+
+**Connect it once.** The program is `wren-cli.exe`, in the folder that Wren is
+installed in. In Claude Code, with your own folder in place of this one:
+
+```powershell
+claude mcp add wren -- "C:\Wren\wren-cli.exe" mcp
+```
+
+In Claude Desktop, choose **Settings > Developer > Edit Config** and add this to
+the file, then start Claude Desktop again:
+
+```json
+{
+  "mcpServers": {
+    "wren": { "command": "C:\\Wren\\wren-cli.exe", "args": ["mcp"] }
+  }
+}
+```
+
+**Good to know**
+
+- Close the project in Wren first. While it is open there, the assistant can only
+  read it.
+- Before its first change to a project, the assistant's tools save a copy beside it,
+  called "... before AI" with the date, and another one if you worked on it in
+  between. **File > Open project** opens it.
+- It cannot hear. It sets what you ask for, and you listen.
+- It never replaces or deletes a file, and it cannot record or play.
+- It most likely sends the names of your songs, tracks and folders to the company
+  that makes it. The sound itself is not given to it.
+- Close the assistant before you update Wren.
+
+For scripts, `wren-cli do list.json` does the same from a file, and `wren-cli ops`
+lists what can be asked for.
+
 ## Shortcuts
 
 **Help > Shortcuts and mouse** shows them all, and **Options > Keyboard
@@ -396,8 +441,8 @@ a note appears beside the menus. **Help > Check for updates** asks at any time.
 
 - Your songs and settings stay as they are, in the installed and the portable
   copy.
-- Wren does not close for an update while it is recording, or while a second Wren
-  window is open.
+- Wren does not close for an update while it is recording, while a second Wren
+  window is open or while an AI assistant is connected to it.
 - A copy installed for everyone on the computer needs an administrator's
   permission, which Windows asks for.
 - If the download is damaged or a file is in use, nothing changes: you keep the
