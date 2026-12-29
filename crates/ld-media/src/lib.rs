@@ -9,6 +9,7 @@ mod flac;
 mod midi_file;
 mod mp4;
 mod open;
+mod opus;
 mod peaks;
 mod resample;
 mod stretch;
@@ -31,7 +32,7 @@ use std::fmt;
 /// File extensions offered in import dialogs and accepted by drag and drop.
 /// Standard MIDI files, which become MIDI items.
 pub const MIDI_EXTENSIONS: &[&str] = &["mid", "midi", "smf"];
-pub const IMPORT_EXTENSIONS: &[&str] = &["wav", "wave", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "mp4", "aac"];
+pub const IMPORT_EXTENSIONS: &[&str] = &["wav", "wave", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "mp4", "aac", "opus"];
 
 /// Decoded audio in memory: one `Vec` per channel, at most two channels.
 #[derive(Clone, Debug, PartialEq)]

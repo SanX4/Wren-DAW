@@ -54,6 +54,9 @@ pub struct Probe {
 
 /// Reads a file's header. An error means this is not audio Wren can play.
 pub fn probe(path: &Path) -> Result<Probe, MediaError> {
+    if crate::opus::is_opus(path) {
+        return crate::opus::probe(path);
+    }
     let format = open_format(path)?;
     let track = format
         .default_track(TrackType::Audio)
@@ -65,7 +68,8 @@ pub fn probe(path: &Path) -> Result<Probe, MediaError> {
         .ok_or_else(|| MediaError::Unsupported("unknown codec".into()))?;
     let sample_rate = parameters.sample_rate.filter(|&r| r > 0);
     let whole = track.num_frames.zip(sample_rate).map(|(frames, rate)| frames as f64 / f64::from(rate));
-    let duration = match crate::mp4::audio_edit(path) {
+    let edit = crate::mp4::audio_edit(path).filter(|edit| sample_rate.is_none_or(|rate| edit.applies_at(rate)));
+    let duration = match edit {
         Some(edit) => edit.length.or_else(|| whole.map(|whole| (whole - edit.start).max(0.0))),
         None => whole,
     };
@@ -85,6 +89,34 @@ fn open_format(path: &Path) -> Result<Box<dyn FormatReader>, MediaError> {
         .map_err(|e| MediaError::Unsupported(e.to_string()))
 }
 
+/// Splits interleaved frames of `count` channels into `channels`, which are
+/// emptied first and are one or two long: the first two channels, or all of
+/// them mixed to two. A float file can contain NaN or infinity, which would
+/// poison the mix, so those become silence.
+pub(crate) fn deinterleave(interleaved: &mut [f32], count: usize, mix: Option<&Downmix>, channels: &mut [Vec<f32>]) {
+    for sample in interleaved.iter_mut() {
+        if !sample.is_finite() {
+            *sample = 0.0;
+        }
+    }
+    let frames = interleaved.chunks_exact(count);
+    channels.iter_mut().for_each(Vec::clear);
+    match (mix, channels) {
+        (Some(mix), [left, right]) => {
+            for frame in frames {
+                let (l, r) = mix.frame(frame);
+                left.push(l);
+                right.push(r);
+            }
+        }
+        (_, channels) => {
+            for (index, channel) in channels.iter_mut().enumerate() {
+                channel.extend(frames.clone().map(|frame| frame[index]));
+            }
+        }
+    }
+}
+
 /// Decodes a file a piece at a time, as one or two channels of equal length,
 /// each piece with the file's sample rate. Returns that rate and how many
 /// channels the file has.
@@ -93,6 +125,9 @@ pub(crate) fn decode_pieces(
     mix_down: bool,
     take: &mut dyn FnMut(&[Vec<f32>], u32) -> Result<(), MediaError>,
 ) -> Result<(u32, u16), MediaError> {
+    if crate::opus::is_opus(path) {
+        return crate::opus::decode_pieces(path, mix_down, take);
+    }
     let mut format = open_format(path)?;
     let track = format
         .default_track(TrackType::Audio)
@@ -150,7 +185,7 @@ pub(crate) fn decode_pieces(
             file_channels = count;
             channels = vec![Vec::new(); count.min(2)];
             mix = (mix_down && count > 2).then(|| Downmix::new(decoded.spec().channels()));
-            if let Some(edit) = edit {
+            if let Some(edit) = edit.filter(|edit| edit.applies_at(sample_rate)) {
                 let rate = f64::from(sample_rate);
                 skip = (edit.start * rate).round() as usize;
                 left = edit.length.map_or(usize::MAX, |length| (length * rate).round() as usize);
@@ -159,28 +194,7 @@ pub(crate) fn decode_pieces(
             return Err(MediaError::Unsupported("the audio format changes part-way through".into()));
         }
         decoded.copy_to_vec_interleaved(&mut interleaved);
-        // A float file can contain NaN or infinity, which would poison the mix.
-        for sample in &mut interleaved {
-            if !sample.is_finite() {
-                *sample = 0.0;
-            }
-        }
-        let frames = interleaved.chunks_exact(count);
-        channels.iter_mut().for_each(Vec::clear);
-        match (&mix, channels.as_mut_slice()) {
-            (Some(mix), [left, right]) => {
-                for frame in frames {
-                    let (l, r) = mix.frame(frame);
-                    left.push(l);
-                    right.push(r);
-                }
-            }
-            _ => {
-                for (index, channel) in channels.iter_mut().enumerate() {
-                    channel.extend(frames.clone().map(|frame| frame[index]));
-                }
-            }
-        }
+        deinterleave(&mut interleaved, count, mix.as_ref(), &mut channels);
         let length = channels[0].len();
         let from = skip.min(length);
         let to = from + left.min(length - from);
@@ -249,6 +263,17 @@ mod tests {
         let start = audio.left()[..88].iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
         assert!(start > 0.05, "the tone starts at once, not after silence: {start}");
         assert_eq!(probe(&path).unwrap().duration, Some(0.25));
+    }
+
+    /// A raw `.aac` has no header that says how much silence the encoder put
+    /// in, and the amount differs between encoders, so it is played in full
+    /// and nothing is cut by guessing.
+    #[test]
+    fn a_raw_aac_is_played_in_full() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tone.aac");
+        let audio = decode_file(&path).unwrap();
+        assert_eq!((audio.frames() % 1024, audio.sample_rate()), (0, 44_100), "whole AAC frames, none cut: {}", audio.frames());
+        assert!(audio.frames() > 11_025);
     }
 
     #[test]
