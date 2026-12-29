@@ -4,19 +4,17 @@
   again. Wren does that once by itself, and if it stops again within five
   minutes it stays quiet until **Restart**. One that stops responding drops out
   for two seconds before Wren cuts it off. A change the plugin had no time to
-  report before it crashed, such as a preset loaded in the last tenth of a
-  second, is lost.
+  report before it crashed, such as a preset loaded in the last few hundredths
+  of a second, is lost.
 - Two copies of one plugin that has a pitch shifter, such as an amp sim with
   **Transpose** on, drift apart when one of them changes or misses audio, and
   panned left and right they then sound as if the guitar were moving. Wren
-  restarts such copies together, but not while something plays or records, and
-  not for a change made in a plugin window that is still open.
-- For an export, each plugin set to **Run inside Wren** loads a second time and
-  holds the window while it does, one plugin after another. Plugins in their own
-  processes load in the background.
+  restarts such copies together as soon as nothing plays or records.
+- An export holds the window only for a plugin that is set to **Run inside Wren**
+  and does not load in a process of its own.
 - Each plugin in its own process uses a little more CPU than inside Wren. A
-  plugin set to **Run inside Wren** closes Wren if it crashes. `wren-cli render`
-  runs plugins inside itself.
+  plugin set to **Run inside Wren** closes Wren if it crashes. With `--inside`,
+  `wren-cli render` ends if a plugin crashes.
 - An AI assistant works only on a project that is closed in Wren. It can set up a
   song to practise, tempo, markers and loops, and export; it cannot add tracks,
   mix, use plugins, play or record. It can undo only its own changes, and only
@@ -34,11 +32,10 @@
   cleaned up until it is saved.
   A project from before 0.7 keeps its one `audio` folder, and songs
   saved in one folder share it. There is no single-file package of a song.
-- Wren reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC and ALAC, and the sound of
-  an MP4. It does not read Opus, which some `.ogg` files hold. An AAC file that
-  is not in an M4A or MP4 starts with a few hundredths of a second of silence, as
-  does an M4A whose maker did not write how much to leave out in the file's edit
-  list. An item gets a crossfade only when it is dragged, trimmed, stretched or
+- Wren reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus, AAC and ALAC, and the sound
+  of an MP4, but not Opus inside an MP4 or WebM. An AAC file that is not in an M4A
+  or MP4 starts with a few hundredths of a second of silence, as does an M4A that
+  gives neither an edit list nor an `iTunSMPB` tag. An item gets a crossfade only when it is dragged, trimmed, stretched or
   pasted over another; one wholly inside another gets none, and MIDI items are
   not faded.
 - Wren is in English. Names in Latin, Greek and Cyrillic letters show properly;

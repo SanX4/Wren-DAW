@@ -7,6 +7,27 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- **Opus files** open, as `.opus` and inside `.ogg`.
+
+### Changed
+
+- **Exporting no longer holds the window** while plugins set to **Run inside Wren**
+  load. An export first tries each plugin in a process of its own.
+- **Copies of one plugin are lined up as soon as playing stops**, also after a change
+  made in a plugin window that is still open.
+- `wren-cli render` runs plugins in processes of their own; `--inside` runs them inside
+  the command.
+- A plugin in a process of its own uses no processor time while its window is closed
+  and nothing plays.
+
+### Fixed
+
+- **M4A files from iTunes start where they should.** The encoder's silence is left out
+  when the file gives it in an `iTunSMPB` tag, too.
+- A preset loaded just before a plugin crashes is kept more often.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added
