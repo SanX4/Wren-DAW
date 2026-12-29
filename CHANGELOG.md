@@ -7,6 +7,26 @@ release may change how things work.
 
 ## [Unreleased]
 
+### Added
+
+- **Items that overlap crossfade.** Drag or paste one over the end of another and
+  the first fades out as the second fades in. Pull them apart and the fades go.
+  **Options > Crossfade overlapping items** turns this off.
+- **Wren opens as you left it:** the window's size and whether it was maximized,
+  the heights of the mixer and the tracks, whether the mixer is shown, Snap and its
+  grid, and Follow playhead.
+
+### Changed
+
+- In a small window the mixer is shorter, so that two tracks stay in view above it.
+
+### Fixed
+
+- **M4A and MP4 audio starts where it should.** An AAC encoder adds a few
+  hundredths of a second of silence before and after the sound, and Wren played it.
+  It is now left out, as the file asks. In a song made with an earlier version, such
+  an item therefore sounds that much earlier.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

@@ -37,7 +37,9 @@
 2. Press **Ctrl+T** for a new track.
 3. Drag an audio file onto it, or press **Insert**.
 4. Drag items to move them and drag their edges to trim them. Drag a top corner for
-   a fade. Press **S** to split at the edit cursor.
+   a fade. Press **S** to split at the edit cursor. An item dragged or pasted over
+   the end of another crossfades with it; **Options > Crossfade overlapping items**
+   turns that off.
 5. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
 
 ## Select and move several items at once

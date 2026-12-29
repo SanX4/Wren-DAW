@@ -4,6 +4,7 @@ use super::controls::{self, Btn, Icon, Tone, menu_item as item};
 use super::{Action, App, dialogs, hearing, theme};
 use eframe::egui::{self, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2};
 use ld_core::time::format_clock;
+use std::time::Instant;
 use ld_core::time::Grid;
 use super::shortcuts::ACTIONS;
 use ld_core::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
@@ -174,7 +175,7 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                     app.copy(&ctx);
                 }
                 if item(ui, "Paste", "Ctrl+V", app.session.can_paste()) {
-                    app.session.paste();
+                    app.session.paste(app.settings.layout.crossfade);
                 }
                 if item(ui, "Duplicate", key(Action::Duplicate), selected) {
                     app.session.duplicate_selection();
@@ -263,6 +264,14 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 }
                 if controls::menu_line(ui, Some(app.snap), "Snap to grid", "", true).clicked() {
                     app.snap = !app.snap;
+                }
+                let crossfade = app.settings.layout.crossfade;
+                if controls::menu_line(ui, Some(crossfade), "Crossfade overlapping items", "", true)
+                    .on_hover_text("An item dragged or pasted over the end of another fades into it.")
+                    .clicked()
+                {
+                    app.settings.layout.crossfade = !crossfade;
+                    app.layout_changed = Some(Instant::now());
                 }
                 let copy = !app.settings.link_imports;
                 if controls::menu_line(ui, Some(copy), "Copy imported audio into the project folder", "", true)

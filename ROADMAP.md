@@ -7,9 +7,7 @@ Ordered by what a person using Wren would miss first. See
 
 ## 1. Trust it with real work
 
-- **Tidy a project's folders:** list and remove files the song no longer
-  plays, and copy a found file in when relinking.
-- **Test MP3, FLAC, OGG, AAC and ALAC import** with real files.
+- **Copy a found file into the project** when relinking.
 - **Round out ASIO.** Find the smallest buffer that does not crackle with amp
   plugins and measure the round trip with a loopback cable. Then, as needed:
   - open a driver's control panel when the driver is not running;
@@ -18,12 +16,9 @@ Ordered by what a person using Wren would miss first. See
     way to).
 - **Round out exclusive mode.** Measure its round trip with a loopback cable on a
   few interfaces, and reopen a device that was unplugged and plugged back in.
-- Remember window layout, snap, grid and mixer settings between runs.
 
 ## 2. Everyday editing
 
-- Automatic crossfades where items overlap.
-- Select several items by dragging a box.
 - Normalise and reverse items.
 - Time selection separate from the loop.
 
@@ -40,7 +35,8 @@ Ordered by what a person using Wren would miss first. See
 MIDI items, a piano roll, MIDI keyboard recording, `.mid` import, a built-in
 synth and VST3 and CLAP instruments work today. Next:
 
-- Sustain pedal, pitch bend and controllers, from a keyboard and in files.
+- Show the sustain pedal, pitch bend and controllers in the piano roll, and
+  draw them there.
 - Saving your own synth sounds, and key zones for the sampler.
 - Quantize, and drawing several notes in one drag.
 - Export MIDI items as `.mid` files.

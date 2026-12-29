@@ -12,6 +12,7 @@ use eframe::egui::{
     Vec2, ViewportCommand, ViewportEvent, ViewportId,
 };
 use ld_core::persist::PendingTake;
+use ld_core::time::Grid;
 use ld_core::{AutoTarget, ClipId, Project, TrackId};
 use ld_engine::{LoadedMedia, Processor, engine};
 use ld_media::AudioData;
@@ -47,6 +48,10 @@ impl Harness {
     /// Two tracks at 120 BPM. The first holds a clip from 2 s to 6 s, cut from
     /// an 8 s file.
     fn new() -> (Harness, TrackId, TrackId, ClipId) {
+        Harness::with_settings(Settings::default())
+    }
+
+    fn with_settings(settings: Settings) -> (Harness, TrackId, TrackId, ClipId) {
         let tone: Vec<f32> = (0..RATE * 8)
             .map(|i| 0.25 * (i as f32 * 220.0 * std::f32::consts::TAU / RATE as f32).sin())
             .collect();
@@ -61,7 +66,7 @@ impl Harness {
 
         let ctx = egui::Context::default();
         let (controller, processor) = engine(RATE);
-        let mut app = App::with_audio(&ctx, Settings::default(), Audio::detached(controller));
+        let mut app = App::with_audio(&ctx, settings, Audio::detached(controller));
         app.audio.insert(file, LoadedMedia::new(AudioData::new(vec![tone], RATE), RATE));
         app.session = Session::open(project, None);
 
@@ -237,6 +242,117 @@ fn dragging_an_item_moves_it_on_the_grid_as_one_undo_step() {
     assert_eq!(h.app.session.undo_label(), None, "the whole drag was a single step");
     h.ctrl(Key::Y);
     close(h.clip(clip).start, 4.0, 1.0e-9);
+}
+
+/// A second item on the first track, from 8 s to 12 s.
+fn second_item(h: &mut Harness, track: TrackId) -> ClipId {
+    let media = h.app.session.project.media[0].id;
+    let clip = h.app.session.project.add_audio_clip(track, media, 8.0).expect("clip");
+    h.app.session.project.trim_clip_end(clip, 12.0);
+    h.settle();
+    clip
+}
+
+#[test]
+fn an_item_dragged_over_another_crossfades_with_it_as_one_undo_step() {
+    let (mut h, first, _, a) = Harness::new();
+    let b = second_item(&mut h, first);
+    h.drag(h.at(9.0, 0, BODY), h.at(6.0, 0, BODY));
+    close(h.clip(b).start, 5.0, 1.0e-9);
+    close(h.clip(a).fade_out, 1.0, 1.0e-9);
+    close(h.clip(b).fade_in, 1.0, 1.0e-9);
+
+    h.ctrl(Key::Z);
+    close(h.clip(b).start, 8.0, 1.0e-9);
+    assert_eq!((h.clip(a).fade_out, h.clip(b).fade_in), (0.0, 0.0), "one step takes back the move and the fades");
+}
+
+#[test]
+fn a_pasted_item_crossfades_with_the_one_it_lands_on() {
+    let (mut h, first, _, a) = Harness::new();
+    h.app.session.selection = [a].into();
+    h.app.session.selected_track = Some(first);
+    h.app.session.copy_selection();
+    h.app.session.cursor = 5.0;
+    h.frame(vec![Event::Paste(String::new())]);
+    h.settle();
+    let clips = h.clips_on(0);
+    assert_eq!(clips.len(), 2);
+    close(clips[0].fade_out, 1.0, 1.0e-9);
+    close(clips[1].fade_in, 1.0, 1.0e-9);
+
+    h.ctrl(Key::Z);
+    assert_eq!(h.clips_on(0).len(), 1);
+    assert_eq!(h.clip(a).fade_out, 0.0, "one step takes back the paste and the fades");
+}
+
+#[test]
+fn crossfading_can_be_switched_off_in_the_options() {
+    let (mut h, first, _, a) = Harness::new();
+    let b = second_item(&mut h, first);
+    h.ctx.enable_accesskit();
+    h.settle();
+    h.click(h.widgets("Options")[0]);
+    h.settle();
+    h.click(h.widgets("Crossfade overlapping items")[0]);
+    h.settle();
+    h.drag(h.at(9.0, 0, BODY), h.at(6.0, 0, BODY));
+    close(h.clip(b).start, 5.0, 1.0e-9);
+    assert_eq!((h.clip(a).fade_out, h.clip(b).fade_in), (0.0, 0.0));
+    assert!(!h.app.settings.layout.crossfade, "and it is remembered");
+}
+
+#[test]
+fn how_the_window_was_left_is_how_the_next_one_starts() {
+    let (mut h, ..) = Harness::new();
+    h.app.snap = false;
+    h.app.grid = Grid::Bar;
+    h.app.follow = false;
+    h.app.show_mixer = false;
+    h.app.view.track_height = 120.0;
+    h.settle();
+
+    let ctx = egui::Context::default();
+    let (controller, _processor) = engine(RATE);
+    let next = App::with_audio(&ctx, h.app.settings.clone(), Audio::detached(controller));
+    assert_eq!((next.snap, next.grid, next.follow, next.show_mixer), (false, Grid::Bar, false, false));
+    assert_eq!(next.view.track_height, 120.0);
+}
+
+#[test]
+fn the_mixer_keeps_the_height_it_was_given() {
+    let mut settings = Settings::default();
+    settings.layout.mixer_height = 300.0;
+    let (mut h, ..) = Harness::with_settings(settings);
+    run(&mut h, 30);
+    assert_eq!(h.app.settings.layout.mixer_height, 300.0, "it does not creep from one start to the next");
+
+    let edge = Pos2::new(500.0, WINDOW.y - 300.0);
+    h.drag(edge, edge - Vec2::new(0.0, 60.0));
+    run(&mut h, 30);
+    close(f64::from(h.app.settings.layout.mixer_height), 360.0, 3.0);
+}
+
+#[test]
+fn the_smallest_window_shows_two_tracks_above_a_whole_mixer() {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.window = SMALLEST;
+    run(&mut h, 30);
+    // The transport starts some way above the middle of its "Record idea".
+    let (second_ends, transport) = (h.at(1.0, 1, 1.0).y, h.widgets("Record idea")[0].y - 36.0);
+    assert!(second_ends <= transport, "the second track ends at {second_ends}, the transport starts at {transport}");
+    for name in ["Sends", "FX", "Master"] {
+        let lowest = h.widgets(name).into_iter().map(|at| at.y).fold(0.0, f32::max);
+        assert!(lowest > SMALLEST.y / 2.0 && lowest < SMALLEST.y - 30.0, "{name:?} in the mixer, at {lowest}");
+    }
+    assert_eq!(h.app.settings.layout.mixer_height, 238.0, "a small window does not change what was chosen");
+
+    h.window = WINDOW;
+    run(&mut h, 30);
+    assert_eq!(h.app.settings.layout.mixer_height, 238.0);
+    let edge = h.widgets("Sends").into_iter().map(|at| at.y).fold(0.0, f32::max);
+    assert!(WINDOW.y - edge > 70.0, "and the mixer is as tall again: Sends at {edge}");
 }
 
 /// Where the take lanes are drawn: halfway down lane `lane` of track `row`.

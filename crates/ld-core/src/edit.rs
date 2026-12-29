@@ -228,6 +228,35 @@ impl Project {
         true
     }
 
+    /// After the items in `moved` were dragged or pasted, fades those that now
+    /// lie over the end or the start of another into each other, and takes away
+    /// the crossfades of those that have parted. `before` is the project as it
+    /// was. A fade as long as the overlap counts as a crossfade; any other was
+    /// made by hand and stays, as do the fades of two items that lie over each
+    /// other as they did before.
+    pub fn crossfade_overlaps(&mut self, before: &Project, moved: &[ClipId]) {
+        let (was, now) = (overlaps(before, moved), overlaps(self, moved));
+        let among = |pairs: &[(ClipId, ClipId, f64)], (first, second, length): (ClipId, ClipId, f64)| {
+            pairs.iter().any(|&(a, b, over)| (a, b) == (first, second) && (over - length).abs() < SAME_TIME)
+        };
+        for &(first, second, length) in was.iter().filter(|&&pair| !among(&now, pair)) {
+            let made = |id: ClipId, pick: fn(&Clip) -> f64| before.clip(id).is_some_and(|c| (pick(c) - length).abs() < SAME_TIME);
+            if !made(first, |c| c.fade_out) || !made(second, |c| c.fade_in) {
+                continue;
+            }
+            if self.clip(first).is_some_and(|c| (c.fade_out - length).abs() < SAME_TIME) {
+                self.set_clip_fades(first, None, Some(0.0));
+            }
+            if self.clip(second).is_some_and(|c| (c.fade_in - length).abs() < SAME_TIME) {
+                self.set_clip_fades(second, Some(0.0), None);
+            }
+        }
+        for &(first, second, length) in now.iter().filter(|&&pair| !among(&was, pair)) {
+            self.set_clip_fades(first, None, Some(length));
+            self.set_clip_fades(second, Some(length), None);
+        }
+    }
+
     /// Drags the left edge. The audio stays where it is on the timeline.
     pub fn trim_clip_start(&mut self, id: ClipId, new_start: f64) -> bool {
         let Some(clip) = self.clip_mut(id) else { return false };
@@ -624,6 +653,32 @@ pub(crate) fn clamp_fades(clip: &mut Clip) {
     clip.fade_out = clip.fade_out.clamp(0.0, (clip.length - clip.fade_in).max(0.0));
 }
 
+/// Times closer than this, in seconds, are the same.
+const SAME_TIME: f64 = 1e-6;
+
+/// Pairs of audio items on one track, at least one of them in `moved`, where the
+/// second starts inside the first and ends after it: the first, the second and
+/// how long they lie over each other.
+fn overlaps(project: &Project, moved: &[ClipId]) -> Vec<(ClipId, ClipId, f64)> {
+    let mut pairs = Vec::new();
+    for track in &project.tracks {
+        let audio = || track.clips.iter().filter(|c| !c.is_midi());
+        for first in audio() {
+            for second in audio() {
+                let over = first.end() - second.start;
+                if (moved.contains(&first.id) || moved.contains(&second.id))
+                    && first.start + SAME_TIME < second.start
+                    && over > SAME_TIME
+                    && second.end() > first.end() + SAME_TIME
+                {
+                    pairs.push((first.id, second.id, over));
+                }
+            }
+        }
+    }
+    pairs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -674,6 +729,96 @@ mod tests {
         assert_eq!(group(other), [bus, other], "the two in it change through it");
         assert_eq!(group(a), [a, b, other], "with one of them held, they move and the folder does not");
         assert_eq!(p.volume_group(a, &BTreeSet::new()).len(), 1);
+    }
+
+    /// Two items of 10 s each on one track, the second starting at `second`
+    /// after a move from well past the first.
+    fn moved_together(second: f64) -> (Project, Project, ClipId, ClipId) {
+        let (mut p, t, a) = fixture();
+        let media = p.add_media("other.wav".into(), 10.0, 2, 48_000);
+        let b = p.add_audio_clip(t, media, 30.0).unwrap();
+        let before = p.clone();
+        p.move_clip(b, t, second);
+        (before, p, a, b)
+    }
+
+    fn fades(p: &Project, id: ClipId) -> (f64, f64) {
+        let c = p.clip(id).unwrap();
+        (c.fade_in, c.fade_out)
+    }
+
+    #[test]
+    fn an_item_moved_over_the_end_of_another_crossfades_with_it() {
+        let (before, mut p, a, b) = moved_together(9.0);
+        p.crossfade_overlaps(&before, &[b]);
+        assert_eq!((fades(&p, a), fades(&p, b)), ((0.0, 3.0), (3.0, 0.0)));
+    }
+
+    #[test]
+    fn an_item_moved_over_the_start_of_another_crossfades_with_it() {
+        let (before, mut p, a, b) = moved_together(0.0);
+        p.crossfade_overlaps(&before, &[b]);
+        assert_eq!((fades(&p, b), fades(&p, a)), ((0.0, 8.0), (8.0, 0.0)));
+    }
+
+    #[test]
+    fn a_crossfade_goes_when_the_items_part() {
+        let (before, mut p, a, b) = moved_together(9.0);
+        p.crossfade_overlaps(&before, &[b]);
+        let crossed = p.clone();
+        let t = p.tracks[0].id;
+        p.move_clip(b, t, 20.0);
+        p.crossfade_overlaps(&crossed, &[b]);
+        assert_eq!((fades(&p, a), fades(&p, b)), ((0.0, 0.0), (0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_fade_made_by_hand_stays_when_the_items_part() {
+        let (_, mut p, a, b) = moved_together(9.0);
+        p.set_clip_fades(a, None, Some(1.0));
+        let overlapping = p.clone();
+        let t = p.tracks[0].id;
+        p.move_clip(b, t, 20.0);
+        p.crossfade_overlaps(&overlapping, &[b]);
+        assert_eq!(fades(&p, a), (0.0, 1.0));
+    }
+
+    #[test]
+    fn items_that_lie_over_each_other_as_before_keep_their_fades() {
+        let (_, mut p, a, b) = moved_together(9.0);
+        p.set_clip_fades(a, None, Some(1.0));
+        let overlapping = p.clone();
+        // Picked up and put back, and then both moved together.
+        p.crossfade_overlaps(&overlapping, &[b]);
+        assert_eq!((fades(&p, a), fades(&p, b)), ((0.0, 1.0), (0.0, 0.0)));
+        let t = p.tracks[0].id;
+        p.move_clip(a, t, 12.0);
+        p.move_clip(b, t, 19.0);
+        p.crossfade_overlaps(&overlapping, &[a, b]);
+        assert_eq!((fades(&p, a), fades(&p, b)), ((0.0, 1.0), (0.0, 0.0)));
+    }
+
+    #[test]
+    fn an_item_wholly_inside_another_is_not_faded() {
+        let (mut p, t, a) = fixture();
+        let media = p.add_media("short.wav".into(), 2.0, 2, 48_000);
+        let b = p.add_audio_clip(t, media, 30.0).unwrap();
+        let before = p.clone();
+        p.move_clip(b, t, 5.0);
+        p.crossfade_overlaps(&before, &[b]);
+        assert_eq!((fades(&p, a), fades(&p, b)), ((0.0, 0.0), (0.0, 0.0)));
+    }
+
+    #[test]
+    fn items_of_notes_are_not_faded() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let a = p.add_midi_clip(t, 0.0).unwrap();
+        let b = p.add_midi_clip(t, 30.0).unwrap();
+        let before = p.clone();
+        p.move_clip(b, t, 1.0);
+        p.crossfade_overlaps(&before, &[b]);
+        assert_eq!((fades(&p, a), fades(&p, b)), ((0.0, 0.0), (0.0, 0.0)));
     }
 
     #[test]

@@ -41,7 +41,7 @@ use crate::loader::{Loader, Purpose, Request};
 use crate::on_disk::{OnDisk, fingerprint};
 use crate::stretcher::Stretcher;
 use crate::session::Session;
-use crate::settings::{IdeaSetup, Settings, documents_dir, open_file, portable_root, recovery_dir};
+use crate::settings::{IdeaSetup, Layout, Settings, documents_dir, open_file, portable_root, recovery_dir};
 use crate::install;
 use crate::update;
 use audio::{Audio, Pulse, Restarts};
@@ -158,6 +158,10 @@ pub struct App {
     follow: bool,
     metronome: bool,
     show_mixer: bool,
+    /// When `settings.layout` last changed and is still to be written.
+    layout_changed: Option<Instant>,
+    /// Off in tests, which must not write the settings of whoever runs them.
+    writes_settings: bool,
     readout: toolbar::Readout,
     screen: practice::Screen,
     practice: practice::Practice,
@@ -232,6 +236,7 @@ impl App {
         let settings = Settings::load();
         let audio = Audio::open(settings.output_choice());
         let mut app = App::with_audio(&cc.egui_ctx, settings, audio);
+        app.writes_settings = true;
         app.plugins = PluginHost::with_cache(Settings::plugin_cache());
         // Only new and changed plugin files are loaded, in other processes.
         if let Ok(program) = std::env::current_exe() {
@@ -317,6 +322,7 @@ impl App {
         theme::apply(ctx, settings.appearance);
         let context = ctx.clone();
         let keys = Keymap::new(&settings.shortcuts);
+        let layout = settings.layout.clone();
         App {
             session: Session::new(),
             on_disk: OnDisk::default(),
@@ -341,7 +347,7 @@ impl App {
                 Stretcher::new(move || context.request_repaint())
             },
             stretch_failed: HashSet::new(),
-            view: arrange::View::default(),
+            view: arrange::View::with_track_height(layout.track_height),
             drag: None,
             menu_clip: None,
             menu_take: None,
@@ -349,11 +355,13 @@ impl App {
             track_drag: None,
             track_sweep: None,
             volume_hold: None,
-            snap: true,
-            grid: Grid::Beat,
-            follow: true,
+            snap: layout.snap,
+            grid: layout.grid,
+            follow: layout.follow,
             metronome: false,
-            show_mixer: true,
+            show_mixer: layout.mixer,
+            layout_changed: None,
+            writes_settings: false,
             readout: toolbar::Readout::default(),
             screen: practice::Screen::Arrange,
             practice: practice::Practice::default(),
@@ -394,6 +402,37 @@ impl App {
             screenshot: None,
             #[cfg(feature = "ui-test")]
             script: None,
+        }
+    }
+
+    /// Notes how the window is laid out now, and writes it down once it has
+    /// stayed so for a moment.
+    fn keep_layout(&mut self, ctx: &egui::Context) {
+        let mut now = self.settings.layout.clone();
+        now.snap = self.snap;
+        now.grid = self.grid;
+        now.follow = self.follow;
+        now.mixer = self.show_mixer;
+        now.track_height = self.view.track_height;
+        (now.window, now.maximized) = ctx.input(|i| window_to_keep(i.viewport(), &now));
+        if now != self.settings.layout {
+            self.settings.layout = now;
+            self.layout_changed = Some(Instant::now());
+        }
+        const SETTLED: Duration = Duration::from_millis(500);
+        match self.layout_changed {
+            Some(changed) if changed.elapsed() >= SETTLED => self.write_layout(),
+            Some(_) => ctx.request_repaint_after(SETTLED),
+            None => {}
+        }
+    }
+
+    fn write_layout(&mut self) {
+        if self.layout_changed.take().is_some()
+            && self.writes_settings
+            && let Err(e) = self.settings.save()
+        {
+            self.report_error(format!("The window's layout could not be saved: {e}"));
         }
     }
 
@@ -1458,7 +1497,7 @@ impl App {
                     self.copy(ctx);
                     self.session.delete_selection();
                 }
-                egui::Event::Paste(_) => self.session.paste(),
+                egui::Event::Paste(_) => self.session.paste(self.settings.layout.crossfade),
                 _ => {}
             }
         }
@@ -1726,6 +1765,7 @@ impl App {
 
         #[cfg(feature = "ui-test")]
         self.drive_screenshot(&ctx);
+        self.keep_layout(&ctx);
     }
 }
 
@@ -1764,6 +1804,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Finishes any recording so its file is complete.
         self.stop();
+        self.write_layout();
         // A window that closed without asking about unsaved work leaves the
         // recovery copy behind.
         if self.allow_close || (!self.session.is_dirty() && self.loading_takes.is_empty()) {
@@ -1812,6 +1853,18 @@ fn safe_file_name(name: &str) -> String {
     }
 }
 
+/// The window's size and whether it is maximized, to be kept. A maximized or
+/// minimized window leaves the size it had before as it was.
+fn window_to_keep(window: &egui::ViewportInfo, kept: &Layout) -> (Option<[f32; 2]>, bool) {
+    let maximized = window.maximized.unwrap_or(kept.maximized);
+    let shrunk = window.minimized == Some(true);
+    let size = match window.inner_rect {
+        Some(rect) if !maximized && !shrunk => Some([rect.width().round(), rect.height().round()]),
+        _ => kept.window,
+    };
+    (size, if shrunk { kept.maximized } else { maximized })
+}
+
 /// The smallest size at which everything in the window still has its place.
 const SMALLEST_WINDOW: egui::Vec2 = egui::Vec2::new(900.0, 560.0);
 
@@ -1822,9 +1875,19 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
         .with_inner_size([1360.0, 820.0])
         .with_min_inner_size(SMALLEST_WINDOW)
         .with_drag_and_drop(true);
+    // As large as it was left; a picture for the tests has its own size.
+    #[cfg_attr(not(feature = "ui-test"), allow(unused_mut))]
+    let mut layout = Settings::load().layout;
     #[cfg(feature = "ui-test")]
     if let Some(place) = screenshot::place() {
         viewport = viewport.with_position(place).with_active(false);
+        layout = Default::default();
+    }
+    if let Some([width, height]) = layout.window {
+        viewport = viewport.with_inner_size(egui::vec2(width, height).max(SMALLEST_WINDOW));
+    }
+    if layout.maximized {
+        viewport = viewport.with_maximized(true);
     }
     // The small cut of the logo, made for title bars and the taskbar.
     match eframe::icon_data::from_png_bytes(include_bytes!("../../assets/wren-window-icon.png")) {
@@ -1845,6 +1908,21 @@ pub fn run(open: Option<PathBuf>) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_windows_size_is_kept_as_it_is_when_neither_maximized_nor_minimized() {
+        let layout = Layout { window: Some([1000.0, 700.0]), ..Layout::default() };
+        let info = |size: [f32; 2], maximized, minimized| egui::ViewportInfo {
+            inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+            maximized: Some(maximized),
+            minimized: Some(minimized),
+            ..Default::default()
+        };
+        assert_eq!(window_to_keep(&info([1200.0, 800.0], false, false), &layout), (Some([1200.0, 800.0]), false));
+        assert_eq!(window_to_keep(&info([1920.0, 1040.0], true, false), &layout), (Some([1000.0, 700.0]), true));
+        assert_eq!(window_to_keep(&info([160.0, 28.0], false, true), &layout), (Some([1000.0, 700.0]), false));
+        assert_eq!(window_to_keep(&egui::ViewportInfo::default(), &layout), (Some([1000.0, 700.0]), false));
+    }
 
     #[test]
     fn track_names_become_safe_file_names() {

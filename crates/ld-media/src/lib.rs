@@ -7,6 +7,7 @@ mod downmix;
 mod export;
 mod flac;
 mod midi_file;
+mod mp4;
 mod open;
 mod peaks;
 mod resample;

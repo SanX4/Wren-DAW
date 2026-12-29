@@ -64,7 +64,11 @@ pub fn probe(path: &Path) -> Result<Probe, MediaError> {
         .and_then(|p| p.audio())
         .ok_or_else(|| MediaError::Unsupported("unknown codec".into()))?;
     let sample_rate = parameters.sample_rate.filter(|&r| r > 0);
-    let duration = track.num_frames.zip(sample_rate).map(|(frames, rate)| frames as f64 / f64::from(rate));
+    let whole = track.num_frames.zip(sample_rate).map(|(frames, rate)| frames as f64 / f64::from(rate));
+    let duration = match crate::mp4::audio_edit(path) {
+        Some(edit) => edit.length.or_else(|| whole.map(|whole| (whole - edit.start).max(0.0))),
+        None => whole,
+    };
     let channels = parameters.channels.as_ref().map(|c| u16::try_from(c.count()).unwrap_or(u16::MAX));
     Ok(Probe { duration, sample_rate, channels: channels.filter(|&c| c > 0) })
 }
@@ -109,6 +113,10 @@ pub(crate) fn decode_pieces(
     let mut mix: Option<Downmix> = None;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut last_error = None;
+    // The frames to leave out at the start, and then how many to hand on.
+    let edit = crate::mp4::audio_edit(path);
+    let mut skip = 0;
+    let mut left = usize::MAX;
     loop {
         let packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
@@ -142,6 +150,11 @@ pub(crate) fn decode_pieces(
             file_channels = count;
             channels = vec![Vec::new(); count.min(2)];
             mix = (mix_down && count > 2).then(|| Downmix::new(decoded.spec().channels()));
+            if let Some(edit) = edit {
+                let rate = f64::from(sample_rate);
+                skip = (edit.start * rate).round() as usize;
+                left = edit.length.map_or(usize::MAX, |length| (length * rate).round() as usize);
+            }
         } else if decoded.spec().rate() != sample_rate || count != file_channels {
             return Err(MediaError::Unsupported("the audio format changes part-way through".into()));
         }
@@ -167,6 +180,18 @@ pub(crate) fn decode_pieces(
                     channel.extend(frames.clone().map(|frame| frame[index]));
                 }
             }
+        }
+        let length = channels[0].len();
+        let from = skip.min(length);
+        let to = from + left.min(length - from);
+        skip -= from;
+        left -= to - from;
+        if from == to {
+            continue;
+        }
+        for channel in &mut channels {
+            channel.truncate(to);
+            channel.drain(..from);
         }
         take(&channels, sample_rate)?;
     }
@@ -211,6 +236,19 @@ mod tests {
         assert_eq!(audio.channel_count(), 1);
         assert_eq!(audio.left(), &[0.25, 0.0, 0.0, -0.75]);
         assert_eq!(audio.left(), audio.right());
+    }
+
+    /// An AAC encoder puts some silence before the sound and after it, and the
+    /// file says how much.
+    #[test]
+    fn an_m4a_is_as_long_as_the_sound_that_was_encoded() {
+        // A quarter of a second of a tone, encoded by ffmpeg.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tone.m4a");
+        let audio = decode_file(&path).unwrap();
+        assert_eq!((audio.frames(), audio.sample_rate()), (11_025, 44_100));
+        let start = audio.left()[..88].iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+        assert!(start > 0.05, "the tone starts at once, not after silence: {start}");
+        assert_eq!(probe(&path).unwrap().duration, Some(0.25));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::model::Project;
 
 /// Grid spacing used for snapping and for drawing grid lines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Grid {
     Bar,
     Beat,

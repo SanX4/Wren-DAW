@@ -34,6 +34,13 @@
   cleaned up until it is saved.
   A project from before 0.7 keeps its one `audio` folder, and songs
   saved in one folder share it. There is no single-file package of a song.
+- Wren reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC and ALAC, and the sound of
+  an MP4. It does not read Opus, which some `.ogg` files hold. An AAC file that
+  is not in an M4A or MP4 starts with a few hundredths of a second of silence, as
+  does an M4A whose maker did not write how much to leave out in the file's edit
+  list. An item gets a crossfade only when it is dragged, trimmed, stretched or
+  pasted over another; one wholly inside another gets none, and MIDI items are
+  not faded.
 - Wren is in English. Names in Latin, Greek and Cyrillic letters show properly;
   those in other scripts are saved correctly but show as empty boxes.
 - A missing file that has been renamed is found only by picking it yourself.

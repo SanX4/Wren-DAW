@@ -553,7 +553,15 @@ impl Session {
     }
 
     /// Pastes at the cursor, starting on the selected track.
-    pub fn paste(&mut self) {
+    /// Fades the items of `moved` into those they were dragged or pasted over.
+    /// Part of the step under way.
+    pub fn crossfade(&mut self, moved: &[ClipId]) {
+        self.project.crossfade_overlaps(&self.baseline, moved);
+    }
+
+    /// Puts the copied items at the cursor. With `crossfade` they fade into
+    /// those they land on.
+    pub fn paste(&mut self, crossfade: bool) {
         if self.clipboard.is_empty() {
             return;
         }
@@ -586,6 +594,10 @@ impl Session {
         self.selection = pasted;
         // Ready for the next paste, back to back.
         self.cursor = end;
+        if crossfade {
+            let pasted: Vec<ClipId> = self.selection.iter().copied().collect();
+            self.crossfade(&pasted);
+        }
         self.checkpoint();
     }
 
@@ -1211,7 +1223,7 @@ mod tests {
         assert_eq!(s.copy_selection(), 2);
         s.selected_track = Some(lower);
         s.cursor = 10.0;
-        s.paste();
+        s.paste(false);
         assert_eq!(s.project.tracks.len(), 3);
         assert_eq!(starts(&s, 1), vec![2.5, 10.0]);
         assert_eq!(starts(&s, 2), vec![11.5]);
@@ -1267,7 +1279,7 @@ mod tests {
         assert_eq!(s.copy_selection(), 1);
         s.cursor = 5.0;
         s.selected_track = Some(track);
-        s.paste();
+        s.paste(false);
         let clips = &s.project.track(track).unwrap().clips;
         assert_eq!(clips.len(), 2);
         assert!(clips[1].is_midi() && clips[1].start == 5.0 && clips[1].notes.len() == 1);
@@ -1282,7 +1294,7 @@ mod tests {
         s.project = Project::default();
         s.selected_track = None;
         s.cursor = 0.0;
-        s.paste();
+        s.paste(false);
         assert_eq!(s.project.media.len(), 1);
         assert_eq!(s.project.tracks[0].clips[0].source.media(), Some(s.project.media[0].id));
     }
@@ -1381,7 +1393,7 @@ mod tests {
         s.redo();
         assert_eq!(paths(&s), [PathBuf::from("audio/a.wav")]);
         s.project = Project::default();
-        s.paste();
+        s.paste(false);
         assert_eq!(paths(&s), [PathBuf::from("audio/a.wav")], "what was copied before pastes the copy");
     }
 

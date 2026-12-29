@@ -5,6 +5,7 @@
 //! A portable copy (one with `portable.txt` beside the program) keeps them in
 //! its own `Data` folder instead.
 
+use ld_core::time::Grid;
 use ld_core::{FxSlot, InputRouting};
 use ld_engine::PracticeSettings;
 use ld_engine::device::OutputChoice;
@@ -22,9 +23,44 @@ pub enum Appearance {
     Light,
 }
 
+/// How the window was left, so that the next start looks the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub snap: bool,
+    pub grid: Grid,
+    /// The timeline follows the playhead.
+    pub follow: bool,
+    pub mixer: bool,
+    pub mixer_height: f32,
+    pub track_height: f32,
+    /// Items dragged or pasted over one another fade into each other.
+    pub crossfade: bool,
+    /// The window's size when it is not maximized.
+    pub window: Option<[f32; 2]>,
+    pub maximized: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout {
+            snap: true,
+            grid: Grid::Beat,
+            follow: true,
+            mixer: true,
+            mixer_height: 238.0,
+            track_height: 84.0,
+            crossfade: true,
+            window: None,
+            maximized: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub layout: Layout,
     pub appearance: Appearance,
     /// Play through an ASIO driver instead of Windows audio.
     pub use_asio: bool,
@@ -276,6 +312,15 @@ pub fn documents_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_from_before_the_layout_was_kept_get_the_usual_one() {
+        let old: Settings = serde_json::from_str(r#"{ "use_asio": true }"#).unwrap();
+        let layout = old.layout;
+        assert!(layout.snap && layout.follow && layout.mixer && layout.crossfade);
+        assert_eq!((layout.grid, layout.track_height, layout.mixer_height), (Grid::Beat, 84.0, 238.0));
+        assert_eq!((layout.window, layout.maximized), (None, false));
+    }
 
     #[test]
     fn practice_songs_keep_the_newest_first_without_repeats() {

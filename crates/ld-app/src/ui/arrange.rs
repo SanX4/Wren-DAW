@@ -77,6 +77,13 @@ struct Row {
     depth: usize,
 }
 
+impl View {
+    /// A view with its tracks as tall as they were left.
+    pub fn with_track_height(height: f32) -> View {
+        View { track_height: height.clamp(MIN_TRACK_HEIGHT, MAX_TRACK_HEIGHT), ..View::default() }
+    }
+}
+
 impl Default for View {
     fn default() -> Self {
         View {
@@ -845,6 +852,14 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
             let top = app.session.project.tracks.iter().find(|t| t.clips.iter().any(|c| selection.contains(&c.id)));
             app.session.selected_track = top.map(|t| t.id).or(app.session.selected_track);
         }
+        if app.settings.layout.crossfade {
+            let moved: Vec<ClipId> = match &app.drag {
+                Some(Drag::Move { .. }) => app.session.selection.iter().copied().collect(),
+                Some(Drag::TrimStart(clip) | Drag::TrimEnd(clip) | Drag::Stretch(clip)) => vec![*clip],
+                _ => Vec::new(),
+            };
+            app.session.crossfade(&moved);
+        }
         app.drag = None;
     }
     if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -989,7 +1004,7 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
             app.session.add_track();
         }
         if controls::menu_item(ui, "Paste at cursor", "Ctrl+V", app.session.can_paste()) {
-            app.session.paste();
+            app.session.paste(app.settings.layout.crossfade);
         }
         ui.separator();
         ui.menu_button("Master automation", |ui| automation::choose_menu(app, ui, None));

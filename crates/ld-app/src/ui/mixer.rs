@@ -11,16 +11,28 @@ const MASTER_WIDTH: f32 = 132.0;
 /// The column of buttons at the left of a strip.
 const LEFT: f32 = 92.0;
 const PAD: f32 = 10.0;
+/// How short and how tall the panel can be.
+const LOWEST: f32 = 196.0;
+const TALLEST: f32 = 440.0;
+/// What the rest of the window needs: the menus, two tracks and the transport.
+const ABOVE: f32 = 364.0;
+/// A strip with less room than this has its pan knob and FX button in one row.
+const FULL_BODY: f32 = 146.0;
 
 /// Slides open and closed with Ctrl+M.
 pub(super) fn show(app: &mut App, ui: &mut Ui) {
     let mut open = app.show_mixer;
     let margin = egui::Margin { left: MARGIN as i8, right: MARGIN as i8, top: 0, bottom: MARGIN as i8 };
-    egui::Panel::bottom("mixer")
+    // In a short window the mixer gives way to the tracks. It has a height of
+    // its own there, so the one that was chosen comes back with the room.
+    let room = (ui.ctx().content_rect().height() - ABOVE).clamp(LOWEST, TALLEST);
+    let chosen = app.settings.layout.mixer_height;
+    let short = chosen > room;
+    let shown = egui::Panel::bottom(if short { "mixer-short" } else { "mixer" })
         .resizable(true)
         .drag_to_open(false)
-        .default_size(238.0)
-        .size_range(226.0..=440.0)
+        .default_size(chosen.min(room))
+        .size_range(LOWEST..=room)
         .frame(egui::Frame::NONE.inner_margin(margin))
         .show_separator_line(false)
         .show_collapsible(ui, &mut open, |ui| {
@@ -44,6 +56,13 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
                 });
             ui.allocate_rect(island, Sense::hover());
         });
+    // Not while it slides open or closed.
+    if let Some(shown) = shown.filter(|_| open && !short) {
+        let height = shown.response.rect.height().round();
+        if (LOWEST..=TALLEST).contains(&height) {
+            app.settings.layout.mixer_height = height;
+        }
+    }
     app.show_mixer = open;
 }
 
@@ -97,16 +116,24 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     let body = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + 26.0), inner.max);
     let recording = app.recording_from.is_some();
     // From the top: effects, routing, pan, and the three round buttons,
-    // spread over the height.
-    let spread = ((body.height() - 26.0 * 4.0 - 30.0) / 4.0).clamp(3.0, 12.0);
+    // spread over the height. With little of it, a track's effects go beside
+    // its pan knob.
+    let compact = id.is_some() && body.height() < FULL_BODY;
+    let spread = if compact {
+        (body.height() - 26.0 * 3.0 - 30.0) / 3.0
+    } else {
+        (body.height() - 26.0 * 4.0 - 30.0) / 4.0
+    }
+    .clamp(3.0, 12.0);
     let mut left = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(body.min, Vec2::new(LEFT, body.height()))).layout(Layout::top_down(Align::Min)));
     left.spacing_mut().item_spacing = Vec2::new(5.0, spread);
     let fx_count = app.session.project.fx_chain(id).map_or(0, Vec::len);
     let fx_label = if fx_count == 0 { "FX".to_string() } else { format!("FX {fx_count}") };
     let fx_width = if id.is_some() { LEFT } else { 64.0 };
-    if controls::chip_response(&mut left, false, &fx_label, fx_width).on_hover_text("Effect chain").clicked() {
-        app.fx_window = Some(id);
-        app.fx_selected = None;
+    let mut open_fx = false;
+    let effects = |ui: &mut Ui, width: f32| controls::chip_response(ui, false, &fx_label, width).on_hover_text("Effect chain").clicked();
+    if !compact {
+        open_fx = effects(&mut left, fx_width);
     }
     if let Some(id) = id {
         routing(app, &mut left, id);
@@ -114,8 +141,13 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
         left.horizontal(|ui| {
             controls::pan_knob(ui, &mut track.pan, color);
             // The rest of the row, whatever the figure in it.
-            ui.spacing_mut().interact_size.x = ui.available_width();
-            tracks::pan_drag(ui, &mut track.pan);
+            let width = ui.available_width();
+            if compact {
+                open_fx = effects(ui, width);
+            } else {
+                ui.spacing_mut().interact_size.x = width;
+                tracks::pan_drag(ui, &mut track.pan);
+            }
         });
         left.horizontal(|ui| {
             for (which, on) in [(Bit::Mute, &mut track.mute), (Bit::Solo, &mut track.solo), (Bit::Arm, &mut track.armed)] {
@@ -127,6 +159,11 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
                 });
             }
         });
+    }
+
+    if open_fx {
+        app.fx_window = Some(id);
+        app.fx_selected = None;
     }
 
     let (clip_lamp, peak, hold) = app
