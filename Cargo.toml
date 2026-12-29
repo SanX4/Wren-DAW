@@ -26,6 +26,8 @@ hound = "3.5"
 rtrb = "0.4"
 # Time-stretching and pitch shift: wraps the Signalsmith Stretch C++ library.
 signalsmith-stretch = "0.1.3"
+# Opus decoding (pure Rust, BSD-3-Clause), for .opus files and Opus in .ogg.
+opus-pure = "0.2.4"
 # MIDI keyboards.
 midir = "0.11.2"
 cpal = "0.18"

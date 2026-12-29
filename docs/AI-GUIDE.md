@@ -101,7 +101,7 @@ Each one says what to ask, what to do, and what to do when it fails.
 **Play loop**. The first time, Wren needs a moment to slow it down."
 
 **If it fails**
-- `unreadable`: the file is damaged or of a kind Wren does not open. Ask for a WAV, MP3, FLAC, OGG,
+- `unreadable`: the file is damaged or of a kind Wren does not open. Ask for a WAV, MP3, FLAC, OGG, Opus,
   AIFF, M4A or AAC file. Songs from a streaming service cannot be opened.
 - `name_taken`: look at that project first. It may be the same song. If not, use the free name given.
 

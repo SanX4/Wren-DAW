@@ -253,7 +253,7 @@ fn empty(app: &mut App, ui: &mut Ui) {
     painter.text(
         rect.center() - Vec2::new(0.0, 14.0),
         Align2::CENTER_CENTER,
-        "mp3, wav, flac, ogg, aiff, m4a and aac",
+        "mp3, wav, flac, ogg, opus, aiff, m4a and aac",
         theme::regular(12.0),
         t.dim,
     );

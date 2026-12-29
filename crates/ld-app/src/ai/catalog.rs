@@ -303,7 +303,7 @@ pub static OPS: &[Op] = &[
         tool: Tool::Edit,
         does: "Makes an audio file the song to practise, copied into the project. One project has one song: another song and its loops are replaced",
         inputs: &[
-            needed("file", Kind::Path, "WAV, MP3, FLAC, OGG, AIFF, M4A, MP4 or AAC"),
+            needed("file", Kind::Path, "WAV, MP3, FLAC, OGG, OPUS, AIFF, M4A, MP4 or AAC"),
             may("channels", Kind::Choice(&["first_two", "mix"]), "For a file with more than two channels. first_two without it"),
         ],
         gives: "The song's track, its name and its length",
