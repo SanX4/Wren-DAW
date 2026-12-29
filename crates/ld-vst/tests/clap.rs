@@ -824,7 +824,8 @@ fn an_exports_plugin_that_fails_in_its_helper_is_loaded_inside_only_if_set_to_ru
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         let mut offline = host.offline_with(ready);
-        let _prepared = prepare(&song.project, &song.library, options(), &mut offline).unwrap();
+        let ready = prepare(&song.project, &song.library, options(), &mut offline).is_ok();
+        assert_eq!(ready, inside, "an export without the plugin is refused: {:?}", offline.problems());
         assert_eq!(offline.problems().is_empty(), inside, "{:?}", offline.problems());
     }
 }
