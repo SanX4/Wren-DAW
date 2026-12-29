@@ -688,3 +688,199 @@ fn an_instrument_in_a_helper_plays_notes_on_their_samples() {
     assert!(left[start..end].iter().all(|&s| s == level), "held to its end");
     assert!(left[end..].iter().all(|&s| s == 0.0), "and let go on its last sample");
 }
+
+/// Plays blocks as the audio device would, a few milliseconds apart, and polls
+/// as the editor does, until the host reports a stopped plugin or `limit` has
+/// passed. Gives how long that took, from the first block.
+#[cfg(windows)]
+fn play_until_stopped(
+    host: &mut PluginHost,
+    processor: &mut ld_engine::Processor,
+    controller: &mut ld_engine::Controller,
+    song: &mut Song,
+    limit: std::time::Duration,
+) -> (Option<&'static str>, std::time::Duration) {
+    controller.seek(0.0);
+    controller.play();
+    let began = std::time::Instant::now();
+    while began.elapsed() < limit {
+        processor.process(&mut [0.0; 256], &mut [0.0; 256]);
+        host.poll(&mut song.project);
+        if let Some((_, reason)) = host.take_stopped().into_iter().next() {
+            return (Some(reason), began.elapsed());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    (None, began.elapsed())
+}
+
+/// A plugin that stops answering is cut off, and the silence lasts as long as that
+/// takes. Two seconds was long enough to lose a bar of a song.
+#[cfg(windows)]
+#[test]
+fn a_frozen_plugin_is_cut_off_in_a_second_and_a_half() {
+    let mut host = outside();
+    // At this gain the test plugin sleeps a minute in its first block.
+    let mut song = song(Some(settings(0.3125)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    let (reason, took) =
+        play_until_stopped(&mut host, &mut processor, &mut controller, &mut song, std::time::Duration::from_secs(5));
+    assert_eq!(reason, Some("It stopped responding."));
+    assert!(took < std::time::Duration::from_millis(1_500), "it took {took:?}");
+}
+
+/// What makes the limit safe: a plugin that is slow for a moment, such as one
+/// reading its sounds from disk in its first block, is heard again afterwards
+/// and is never reported.
+#[cfg(windows)]
+#[test]
+fn a_plugin_that_is_slow_for_a_moment_is_not_cut_off() {
+    let mut host = outside();
+    // At this gain the test plugin stalls its first block for 0.6 s.
+    let mut song = song(Some(settings(0.4375)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    let (reason, _) =
+        play_until_stopped(&mut host, &mut processor, &mut controller, &mut song, std::time::Duration::from_millis(2_500));
+    assert_eq!(reason, None, "it was only slow");
+    assert!((steady_gain(&mut processor, &mut controller) - 0.4375).abs() < 1.0e-6, "and it is heard again");
+}
+
+/// An export loads a plugin that runs inside Wren in a helper of its own, as it
+/// does the others, so that loading does not hold the window.
+#[cfg(windows)]
+#[test]
+fn an_exports_plugin_set_to_run_inside_wren_loads_in_a_helper() {
+    let mut host = outside();
+    let mut song = song(Some(settings(0.5)));
+    host.set_inside([kind_of("Fixture Gain")], &mut song.project);
+    let slots: Vec<_> = ld_engine::render::export_project(&song.project).fx_slots().cloned().collect();
+    assert!(host.loads_here(&slots).is_empty(), "nothing is left to load on the main thread");
+    let began = std::time::Instant::now();
+    let mut starting = host.start_offline(&slots, SR);
+    assert!(began.elapsed() < std::time::Duration::from_millis(100), "it returned at once");
+    let ready = loop {
+        if let Some(ready) = starting.ready() {
+            break ready;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(30), "the plugin started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let mut offline = host.offline_with(ready);
+    let prepared = prepare(&song.project, &song.library, options(), &mut offline).unwrap();
+    assert!(offline.problems().is_empty(), "{:?}", offline.problems());
+    let left = std::thread::spawn(move || prepared.run(|_| true).unwrap().audio.left().to_vec()).join().unwrap();
+    host.collect();
+    assert_gain(&left, 0.5);
+    // The live plugin was never asked to move: it still runs inside.
+    assert!(host.runs_inside(&kind_of("Fixture Gain")));
+}
+
+/// Where a helper cannot be started, the export loads the plugin in Wren after all.
+#[cfg(windows)]
+#[test]
+fn an_exports_plugin_whose_helper_will_not_start_is_loaded_inside_wren() {
+    let mut host = PluginHost::new(catalog());
+    host.set_helper(PathBuf::from("Z:/there/is/no/such/helper.exe"));
+    let song = song(Some(settings(0.5)));
+    let slots: Vec<_> = ld_engine::render::export_project(&song.project).fx_slots().cloned().collect();
+    let mut starting = host.start_offline(&slots, SR);
+    let ready = loop {
+        if let Some(ready) = starting.ready() {
+            break ready;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let mut offline = host.offline_with(ready);
+    let prepared = prepare(&song.project, &song.library, options(), &mut offline).unwrap();
+    assert!(offline.problems().is_empty(), "{:?}", offline.problems());
+    let left = prepared.run(|_| true).unwrap().audio.left().to_vec();
+    host.collect();
+    assert_gain(&left, 0.5);
+}
+
+/// What a helper process costs, measured. Run by hand:
+/// `cargo test -p ld-vst --test clap --offline -- --ignored --nocapture cost_of_a_helper`
+#[cfg(windows)]
+#[test]
+#[ignore = "a measurement, not a check"]
+fn cost_of_a_helper() {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    /// CPU time (kernel and user) of a process in milliseconds, and its working set in MB.
+    fn used(pid: u32) -> (f64, f64) {
+        // SAFETY: plain queries on a process we started.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            assert!(!handle.is_null());
+            let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+            let (mut c, mut e, mut k, mut u) = (zero, zero, zero, zero);
+            GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u);
+            let ticks = |t: FILETIME| ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 10_000.0;
+            let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            K32GetProcessMemoryInfo(handle, &mut counters, counters.cb);
+            CloseHandle(handle);
+            (ticks(k) + ticks(u), counters.WorkingSetSize as f64 / 1_048_576.0)
+        }
+    }
+    let blocks_of = |frames: usize, host: &mut PluginHost, label: &str| {
+        let mut song = song(Some(settings(0.5)));
+        let (mut controller, mut processor) = engine(SR);
+        assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), host));
+        controller.seek(0.0);
+        controller.play();
+        // Past the start-up of the helper and the fade-in.
+        for _ in 0..200 {
+            processor.process(&mut vec![0.0; frames], &mut vec![0.0; frames]);
+        }
+        let pid = host.helper_process_id(song.plugin);
+        let before = pid.map(used);
+        let me_before = used(std::process::id());
+        let count = 4_000;
+        let began = std::time::Instant::now();
+        let mut slowest = std::time::Duration::ZERO;
+        for _ in 0..count {
+            let at = std::time::Instant::now();
+            processor.process(&mut vec![0.0; frames], &mut vec![0.0; frames]);
+            slowest = slowest.max(at.elapsed());
+        }
+        let took = began.elapsed();
+        let budget = frames as f64 / f64::from(SR) * 1e6;
+        let per = took.as_secs_f64() * 1e6 / f64::from(count);
+        let me = used(std::process::id()).0 - me_before.0;
+        let helper = pid.zip(before).map(|(pid, b)| used(pid).0 - b.0);
+        println!(
+            "{label:>8} {frames:>4} frames: {per:7.1} us a block of {budget:6.0} us ({:4.1}%), slowest {:6.0} us, \
+             this process {:6.0} ms CPU, helper {} ms CPU for {:.1} s of sound",
+            per / budget * 100.0,
+            slowest.as_secs_f64() * 1e6,
+            me,
+            helper.map_or("-".to_string(), |h| format!("{h:6.0}")),
+            f64::from(count) * budget / 1e6
+        );
+        host.poll(&mut song.project);
+        host.forget_all();
+    };
+    for frames in [64, 128, 512] {
+        blocks_of(frames, &mut PluginHost::new(catalog()), "inside");
+        blocks_of(frames, &mut outside(), "outside");
+    }
+
+    // A helper with nothing to do: no window, nothing playing.
+    let mut host = outside();
+    let song = song(Some(settings(0.5)));
+    let (mut controller, _processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+    let pid = host.helper_process_id(song.plugin).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1_000));
+    let (cpu_before, memory) = used(pid);
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    let (cpu_after, _) = used(pid);
+    println!("idle helper: {:.1} ms CPU in 10 s, {memory:.1} MB working set", cpu_after - cpu_before);
+    println!("this test program: {:.1} MB working set", used(std::process::id()).1);
+}

@@ -6,7 +6,8 @@
 //! if the guitar were moving around the head. So when a plugin is there more
 //! than once, the copies are restarted together after one is added or switched
 //! back on, its window is closed, its settings are changed outside it, or it
-//! misses audio. Nothing is restarted while something plays or records.
+//! misses audio. Nothing is restarted while something plays or records; what
+//! was owed by then is done the moment it stops.
 
 use super::App;
 use ld_core::{FxId, FxSlot};
@@ -26,8 +27,11 @@ pub(super) struct Twins {
     open: Vec<FxId>,
     /// A restart is owed, once nothing is playing or recording.
     due: bool,
-    /// One is owed for a copy that changed or missed audio while running.
+    /// One is owed for a copy that changed or missed audio while nothing played.
     adrift: bool,
+    /// One is owed for a copy that did so while something played or recorded.
+    /// It is made when that stops, without waiting.
+    adrift_playing: bool,
     restarted: Option<Instant>,
 }
 
@@ -39,22 +43,28 @@ impl Twins {
         let ids = |copies: &[(FxId, CopyMark)]| copies.iter().map(|c| c.0).collect::<Vec<_>>();
         let changed = ids(&running) != ids(&self.running);
         let closed = self.open.iter().any(|id| running.iter().any(|c| c.0 == *id) && !open.contains(id));
-        // What is changed in an open window is dealt with as it closes.
+        // A change counts once the plugin has settled after it, which is not
+        // while a knob is held, so one made in a window that is still open
+        // counts too.
         let adrift = running.iter().any(|&(id, mark)| {
-            self.running.iter().any(|&(was, before)| {
-                was == id && (mark.missed != before.missed || (mark.changes != before.changes && !open.contains(&id)))
-            })
+            self.running.iter().any(|&(was, before)| was == id && (mark.missed != before.missed || mark.changes != before.changes))
         });
         self.due |= changed || closed;
-        self.adrift |= adrift;
+        if busy {
+            self.adrift_playing |= adrift;
+        } else {
+            self.adrift |= adrift;
+        }
         (self.running, self.open) = (running, open);
         // One copy alone has nothing to be in step with.
         if self.running.is_empty() {
-            (self.due, self.adrift) = (false, false);
+            (self.due, self.adrift, self.adrift_playing) = (false, false, false);
         }
+        // Copies that fell out of step again and again while nothing plays, such
+        // as one that keeps missing audio, are not restarted without end.
         let rested = self.restarted.is_none_or(|at| now.saturating_duration_since(at) >= AGAIN_AFTER);
-        ((self.due || (self.adrift && rested)) && !busy).then(|| {
-            (self.due, self.adrift) = (false, false);
+        ((self.due || self.adrift_playing || (self.adrift && rested)) && !busy).then(|| {
+            (self.due, self.adrift, self.adrift_playing) = (false, false, false);
             self.restarted = Some(now);
             ids(&self.running)
         })
@@ -128,11 +138,28 @@ mod tests {
         assert_eq!(twins.look(marked(3, 0), ids(&[]), false, at(11)), Some(ids(&[1, 2])), "it missed audio");
         assert_eq!(twins.look(marked(3, 0), ids(&[]), false, at(30)), None);
 
-        assert_eq!(twins.look(marked(3, 1), ids(&[1]), false, at(40)), None, "changed in its window, still open");
-        assert_eq!(twins.look(marked(3, 1), ids(&[]), false, at(41)), Some(ids(&[1, 2])), "now closed");
+        assert_eq!(twins.look(marked(3, 1), ids(&[1]), false, at(40)), Some(ids(&[1, 2])), "changed in its window, still open");
+        assert_eq!(twins.look(marked(3, 1), ids(&[]), false, at(41)), Some(ids(&[1, 2])), "and then closed");
         assert_eq!(twins.look(marked(3, 2), ids(&[]), false, at(60)), Some(ids(&[1, 2])), "changed by undo");
 
         assert_eq!(twins.look(marked(4, 2), ids(&[]), true, at(80)), None, "not while playing");
         assert_eq!(twins.look(marked(4, 2), ids(&[]), false, at(81)), Some(ids(&[1, 2])));
+    }
+
+    #[test]
+    fn what_went_wrong_while_playing_is_put_right_as_soon_as_it_stops() {
+        let (mut twins, start) = (Twins::default(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let marked = |missed, changes| vec![(FxId(1), CopyMark { missed, changes }), copies(&[2])[0]];
+        assert_eq!(twins.look(marked(0, 0), ids(&[]), false, at(0)), Some(ids(&[1, 2])));
+        // Playing a second later: it misses audio and a knob is turned in the open window.
+        assert_eq!(twins.look(marked(5, 0), ids(&[1]), true, at(1)), None, "not while playing");
+        assert_eq!(twins.look(marked(5, 1), ids(&[1]), true, at(2)), None, "still playing, window open");
+        // Stopped two seconds after the last restart: no ten-second wait.
+        assert_eq!(twins.look(marked(5, 1), ids(&[1]), false, at(3)), Some(ids(&[1, 2])));
+        assert_eq!(twins.look(marked(5, 1), ids(&[1]), false, at(4)), None, "once");
+        // A copy that falls behind while nothing plays still waits before another restart.
+        assert_eq!(twins.look(marked(9, 1), ids(&[1]), false, at(5)), None);
+        assert_eq!(twins.look(marked(9, 1), ids(&[1]), false, at(14)), Some(ids(&[1, 2])));
     }
 }

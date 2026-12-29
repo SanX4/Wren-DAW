@@ -127,6 +127,8 @@ struct Fx {
     gui_edit_pending: bool,
     /// `clap.render` set the offline mode (wide fixtures only).
     offline: bool,
+    /// The stall at a gain of 0.4375 has happened (added by Wren).
+    stalled: bool,
 }
 
 unsafe fn fx<'a>(p: *const clap_plugin) -> &'a mut Fx {
@@ -279,6 +281,16 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     // A gain of 0.625 makes every block late (added by Wren).
     if f.gain == 0.625 {
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // A gain of 0.4375 stalls the first block for 0.6 s and then carries on, as a
+    // plugin does that reads a sample set from disk (added by Wren).
+    if f.gain == 0.4375 && !f.stalled {
+        f.stalled = true;
+        std::thread::sleep(std::time::Duration::from_millis(600));
+    }
+    // A gain of 0.3125 freezes the plugin in its first block (added by Wren).
+    if f.gain == 0.3125 {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
     let n = pr.frames_count as usize;
     let ev = unsafe { &*pr.in_events };
@@ -705,6 +717,7 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         gui_visible: false,
         gui_edit_pending: false,
         offline: false,
+        stalled: false,
     });
     let raw = Box::into_raw(b);
     unsafe {

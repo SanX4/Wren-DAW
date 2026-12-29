@@ -107,3 +107,10 @@ open window is a later step ([AI-DESIGN.md](AI-DESIGN.md)).
 A tool for every operation would fill an assistant's memory before it began. Each tool holds the
 operations that could do about the same harm, so a user can always allow looking and be asked about the
 rest. `ai/catalog.rs` lists every operation once, and the tools, the help and the checks come from it.
+
+## 22. An export runs plugins outside Wren, whatever they are set to
+**Run inside Wren** is for a plugin that misbehaves in a process of its own while it is heard and its
+window is used. An export's copy has no window, and loading it inside Wren holds Wren's window, one
+plugin after another. So an export loads every plugin in a helper process, and only if no helper can
+be started at all does it load that plugin in Wren. A plugin that fails or crashes in its helper is
+not then tried inside Wren, which it could close.

@@ -494,18 +494,25 @@ scanning, which picks the host crate by the file's extension.
   first state it hands out names no preset.
 - **Slot ids restart in every project**, so replacing the project drops all
   instances (`PluginHost::forget_all`).
-- **Export** makes new instances in offline mode. Those in helper processes
-  start on other threads first (`PluginHost::start_offline`, for the slots of
-  `render::export_project`), while the window keeps going. The rest must be made
-  on the main thread: `OfflineStart` holds them back and the editor loads one a
-  frame, after it has drawn its name. `render::prepare` then hands the mix to a
+- **Export** makes new instances in offline mode. With a helper program they all
+  run in helper processes, also those set to **Run inside Wren**, since the
+  export's copy has no window; they start on other threads first
+  (`PluginHost::start_offline`, for the slots of `render::export_project`), while
+  the window keeps going. If a helper cannot be started at all, that plugin is
+  loaded in Wren instead (`NO_HELPER`); one that failed or crashed in its helper
+  is not, as that could take Wren with it. Without a helper program everything
+  must be made on the main thread: `OfflineStart` holds them back and the editor
+  loads one a frame, after it has drawn its name. `render::prepare` then hands the mix to a
   worker. It refuses to run if an active plugin is missing or its settings
   cannot be restored.
 - **Copies of one plugin** (`ld-app/src/ui/twins.rs`). Copies that share a kind
   are restarted together, from the same sample (`Controller::restart_effects`),
   after one is added or switched on, its window closes, its settings change
-  outside it or it misses audio (`PluginHost::copy_mark`), and only while
-  nothing plays or records.
+  outside it or it misses audio (`PluginHost::copy_mark`), also for a change made
+  in a window that is still open (it counts once the plugin has settled, which is
+  not while a knob is held), and only while nothing plays or records. What was
+  owed by then is done the moment playing stops; copies that fall out of step
+  while nothing plays wait ten seconds between restarts.
 - **Delay compensation.** Along every way to the master, sound is delayed to
   match the slowest (see Routing), and the export trims the delay from the
   start. Tracks being monitored are not delayed.
@@ -520,6 +527,9 @@ scanning, which picks the host crate by the file's extension.
   restarted but does not act on it, so a new delay a plugin reports that way is
   taken in only when it is loaded again. It does not ask for `clap.tail`, so an
   export gives a CLAP plugin the two-second minimum tail.
+- **`WREN_PLUGIN_FILES`** limits what scanning looks at to a list of files, written as
+  `PATH` is. The tests that run `wren-cli` use it so that the plugins installed on the
+  computer are never loaded.
 - **Scanning** loads each plugin file, VST3 or CLAP, in a copy of the program
   (`--scan-vst3`, a name kept from before CLAP), so a crash or hang costs only
   that copy. The list is kept in `vst3-plugins.json`, also a name from before.
@@ -530,8 +540,9 @@ The editor calls `PluginHost::set_helper` with its own program, and from then on
 `PluginHost::load` starts every instance, live or for an export, with
 `remote::start` instead of in this process. Kinds listed with
 `PluginHost::set_inside` (the effect window's **Run inside Wren**, kept in the
-settings as `plugins_inside`) still load here. `wren-cli` and the tests that do
-not ask for a helper load everything here.
+settings as `plugins_inside`) still load here, live. `wren-cli render` asks for a
+helper by itself (its own program, see `main`; `--inside` turns that off); the
+tests that do not ask for one load everything here.
 
 - **One process per instance**, the program run with `--plugin-host <pipe>`.
   `ld_vst::run_child_if_asked` at the top of `main` turns it into the helper
@@ -544,8 +555,11 @@ not ask for a helper load everything here.
   the "done" event. The parent waits for "done" or the helper's process ending,
   for twice the block's length (at least 20 ms) while playing and a minute in an
   export. A block that comes back late is silence, and the next block waits
-  until the helper has caught up. A helper still on one block after two seconds
-  is taken as frozen.
+  until the helper has caught up. A helper still on one block after one second
+  (`HUNG_AFTER`) is taken as frozen. One block is a few milliseconds of sound, so a
+  plugin that is merely slow for a moment, such as one reading its sounds from
+  disk in its first block (the test plugin stalls 0.6 s once), is heard again and
+  never reported.
 - **Requests** (settings, windows, value text) are length-prefixed messages
   (`remote/wire.rs`) on the helper's standard input, and the answers come back on
   a pipe it inherits, not standard output, which plugins print to. The helper's
@@ -560,8 +574,19 @@ not ask for a helper load everything here.
 - **What a crash would lose.** The slot keeps the settings last read. The host
   also keeps what was changed since (`Unsaved` in `host.rs`): each setting
   changed in the window, and the settings the helper reads and sends on its own
-  (`SNAPSHOT`) about 100 ms after a change that does not say what changed, such
-  as a preset. The new instance is given both.
+  (`SNAPSHOT`) 20 ms after a change that does not say what changed, such as a
+  preset. Reading them is not repeated sooner than 200 ms, or than four times as
+  long as the last reading took, so that a plugin whose settings are slow to read
+  is asked a fifth of the time at most (`snapshot_due` in `remote/child.rs`). The
+  new instance is given both.
+- **Cost.** Measured with the test plugin in a debug build, in
+  `cost_of_a_helper` (an ignored test, run by hand): a helper adds about 10 to
+  15 microseconds to a block, about 1% of a 64-sample block at 48 kHz and less
+  for larger ones, and uses under 1% of a core while playing; it holds about
+  7 MB. Its window timer used to run all the time (about 66 wakeups a second, 16
+  ms of CPU in 10 s with nothing happening); it now runs only while the plugin's
+  window is open or settings are waiting to be read, and an idle helper uses no
+  measurable CPU.
 - **Windows.** The helper makes the plugin's window, so it belongs to the helper
   and has no owner in Wren: owning across processes would tie their input
   together, and a frozen plugin would freeze Wren. The parent allows the helper
