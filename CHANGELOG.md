@@ -7,6 +7,8 @@ release may change how things work.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
 ### Added
 
 - **AI assistants can work with Wren**, for songs to practise and for exports. Ask
@@ -509,7 +511,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/SanX4/Wren-DAW/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/SanX4/Wren-DAW/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/SanX4/Wren-DAW/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SanX4/Wren-DAW/compare/v0.8.0...v0.8.1
