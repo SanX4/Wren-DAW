@@ -39,6 +39,8 @@ struct Harness {
     access: Option<egui::accesskit::TreeUpdate>,
     /// How large the window is.
     window: Vec2,
+    /// The last text put on the clipboard.
+    copied: Option<String>,
 }
 
 impl Harness {
@@ -63,7 +65,7 @@ impl Harness {
         app.audio.insert(file, LoadedMedia::new(AudioData::new(vec![tone], RATE), RATE));
         app.session = Session::open(project, None);
 
-        let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW };
+        let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW, copied: None };
         harness.settle();
         (harness, first, second, clip)
     }
@@ -84,6 +86,11 @@ impl Harness {
         output.textures_delta.clear();
         if let Some(update) = output.platform_output.accesskit_update.take() {
             self.access = Some(update);
+        }
+        for command in output.platform_output.commands.drain(..) {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = Some(text);
+            }
         }
         let (mut left, mut right) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
         self.processor.process(&mut left, &mut right);
@@ -1709,7 +1716,7 @@ fn saved_shortcuts_are_used_from_the_start() {
     let ctx = egui::Context::default();
     let (controller, processor) = engine(RATE);
     let app = App::with_audio(&ctx, settings, Audio::detached(controller));
-    let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW };
+    let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW, copied: None };
     h.settle();
     let tracks = h.app.session.project.tracks.len();
     h.ctrl(Key::T);
@@ -1800,7 +1807,7 @@ fn frame_time() {
         app.audio.insert(file, LoadedMedia::new(AudioData::new(noise.clone(), RATE), RATE));
         app.session = Session::open(project, None);
         app.show_mixer = mixer;
-        let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW };
+        let mut h = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW, copied: None };
         h.settle();
         h.app.view.zoom = 1500.0 / 60.0;
         h.key(Key::Space);
@@ -3170,6 +3177,42 @@ fn every_control_can_be_reached_in_the_smallest_window() {
     for name in ["Audio settings", "Apply", "Cancel"] {
         assert!(h.widgets(name).iter().any(|at| window.shrink(12.0).contains(*at)), "{name:?}: {:?}", h.widgets(name));
     }
+}
+
+#[test]
+fn the_text_that_connects_an_assistant_is_copied_from_the_options() {
+    let (mut h, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.window = SMALLEST;
+    h.settle();
+    h.click(h.widgets("Options")[0]);
+    h.settle();
+    h.click(h.widgets("AI assistants...")[0]);
+    // The tests run without a wren-cli beside them.
+    let Some(dialogs::Dialog::Assistants(form)) = &mut h.app.dialog else { panic!("no window") };
+    form.program = None;
+    run(&mut h, 30);
+    assert!(h.widgets("Copy").is_empty(), "nothing to connect to");
+    let Some(dialogs::Dialog::Assistants(form)) = &mut h.app.dialog else { panic!("closed") };
+    form.program = Some(PathBuf::from("C:\\Wren\\wren-cli.exe"));
+    run(&mut h, 30);
+
+    let mut buttons = h.widgets("Copy");
+    buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
+    assert_eq!(buttons.len(), 2);
+    h.click(buttons[0]);
+    assert!(h.copied.take().unwrap().contains("mcpServers"));
+    h.settle();
+    assert_eq!((h.widgets("Copied").len(), h.widgets("Copy").len()), (1, 1));
+    h.click(buttons[1]);
+    assert!(h.copied.take().unwrap().starts_with("claude mcp add"));
+    h.settle();
+    assert_eq!(h.widgets("Copied")[0].y, buttons[1].y, "it says which one is on the clipboard");
+
+    let done = h.widgets("Done")[0];
+    assert!(done.y < SMALLEST.y - 20.0, "the window fits the smallest Wren: {done:?}");
+    h.click(done);
+    assert!(h.app.dialog.is_none());
 }
 
 #[test]

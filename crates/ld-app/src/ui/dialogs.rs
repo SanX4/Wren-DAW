@@ -160,6 +160,8 @@ pub(super) enum Dialog {
     /// A meter for every input channel.
     Levels(super::levels::LevelsForm),
     Appearance,
+    /// How to connect an AI assistant.
+    Assistants(super::assistants::Form),
     Help,
     About,
     /// Whether there is a newer version.
@@ -528,6 +530,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Calibrate(form) => super::calibrate::show(app, ctx, form),
         Dialog::Levels(form) => super::levels::show(app, ctx, form),
         Dialog::Appearance => super::appearance::show(app, ctx),
+        Dialog::Assistants(form) => super::assistants::show(ctx, form),
         Dialog::Help => help(&app.keys, ctx),
         Dialog::About => about(app, ctx),
         Dialog::Update => super::updates::window(app, ctx),

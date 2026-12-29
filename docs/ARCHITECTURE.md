@@ -643,6 +643,8 @@ an assistant from a Windows app package may see its own copy of `%APPDATA%`.
   stops when its input closes, so it never outlives the assistant.
 - `mcp.rs` is a function from one line of JSON to another. It answers the protocol of
   2026-07-28 and the older ones that begin with `initialize`.
+- `ui/assistants.rs` is **Options > AI assistants**: the text to paste into an assistant,
+  and whether one is connected, from `install::assistant_connected`.
 
 To add an operation: a row in `OPS`, an arm in the `match` that its tool uses, a **1** in
 AI-OPERATIONS.md, a recipe in the guide if it needs one, and a test in `ai/tests.rs`.

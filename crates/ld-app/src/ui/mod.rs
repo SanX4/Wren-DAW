@@ -2,6 +2,7 @@
 
 mod appearance;
 mod arrange;
+mod assistants;
 mod audio;
 mod automation;
 mod autosave;

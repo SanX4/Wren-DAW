@@ -366,15 +366,27 @@ some of the work for you. For example:
 - "Export my project as an MP3."
 - "What is in this project? Is any file missing?"
 
-**Connect it once.** The program is `wren-cli.exe`, in the folder that Wren is
-installed in. In Claude Code, with your own folder in place of this one:
+**Connect it once.** Choose **Options > AI assistants** and press **Copy** beside
+the assistant you use. The text has your own Wren folder in it.
+
+- **Claude Desktop:** choose **Settings > Developer > Edit Config** and open the file.
+  Paste the text right after the first `{`, leave the rest as it is, and save. If only
+  `}` follows it, delete the comma at the end of what you pasted. If the file already
+  has `"mcpServers"`, add only the `"wren"` part to it. Then quit Claude Desktop
+  completely and start it again.
+- **Claude Code:** paste it into a terminal and press Enter.
+
+The same window shows whether an assistant is connected now. Wren does not change
+the other program's settings itself.
+
+Any other assistant that supports MCP needs the same two things: the program
+`wren-cli.exe` in Wren's folder, and the word `mcp` after it. For Claude Code that is
 
 ```powershell
-claude mcp add wren -- "C:\Wren\wren-cli.exe" mcp
+claude mcp add --scope user wren -- "C:\Wren\wren-cli.exe" mcp
 ```
 
-In Claude Desktop, choose **Settings > Developer > Edit Config** and add this to
-the file, then start Claude Desktop again:
+and in a settings file such as Claude Desktop's:
 
 ```json
 {

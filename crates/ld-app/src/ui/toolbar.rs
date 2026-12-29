@@ -253,6 +253,9 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if plain(ui, "Keyboard shortcuts...", "", true) {
                     app.dialog = Some(dialogs::Dialog::Shortcuts(Default::default()));
                 }
+                if plain(ui, "AI assistants...", "", true) {
+                    app.dialog = Some(dialogs::Dialog::Assistants(super::assistants::Form::new()));
+                }
                 // What opens a window is above; what is on or off is below.
                 ui.separator();
                 if controls::menu_line(ui, Some(app.metronome), "Metronome", "", true).clicked() {

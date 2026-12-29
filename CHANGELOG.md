@@ -14,8 +14,10 @@ release may change how things work.
   song at 70 percent, to export a project as an MP3 or to say what is in a project
   and whether a file is missing. It works on projects that are closed in Wren, keeps
   a copy of one before its first change, and can undo. See
-  [the guide](docs/GUIDE.md#let-an-ai-assistant-help). Nothing is connected until you
-  add Wren to the assistant yourself.
+  [the guide](docs/GUIDE.md#let-an-ai-assistant-help).
+- **Options > AI assistants** says what an assistant can and cannot do, copies the text
+  that connects Claude Desktop or Claude Code, and shows whether one is connected.
+  Nothing is connected until you paste it there yourself.
 - `wren-cli do` does the same from a file, for scripts, and `wren-cli ops` lists what
   can be asked for.
 

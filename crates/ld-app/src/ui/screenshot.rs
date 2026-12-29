@@ -4,7 +4,7 @@
 //! `wren project.wren --screenshot out.png
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
-//!     |automation|song|piano|properties|appearance|reopen|unsaved|changed|missing|whats-new|whats-new-menu
+//!     |automation|song|piano|properties|appearance|assistants|reopen|unsaved|changed|missing|whats-new|whats-new-menu
 //!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
@@ -255,6 +255,7 @@ impl App {
             Some("calibrate") => self.dialog = Some(self.begin_calibration()),
             Some("help") => self.dialog = Some(dialogs::Dialog::Help),
             Some("appearance") => self.dialog = Some(dialogs::Dialog::Appearance),
+            Some("assistants") => self.dialog = Some(dialogs::Dialog::Assistants(super::assistants::Form::new())),
             Some("reopen") => self.dialog = Some(dialogs::Dialog::Reopen(PathBuf::from(r"C:\Songs\Night drive\Night drive.wren"))),
             Some("unsaved") => self.dialog = Some(dialogs::Dialog::Unsaved(dialogs::Pending::New)),
             Some("changed") => {

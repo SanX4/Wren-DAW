@@ -256,7 +256,9 @@ What the user can ask for:
 
 What is built: the operations module, `wren-cli mcp` and `wren-cli do`, the guide in `wren_help`, the
 operations marked **1** in the list, and both protections under *Two programs, one file*. Those
-protections also help people who never use an assistant.
+protections also help people who never use an assistant. **Options > AI assistants** has a first form:
+the text that connects an assistant, and whether one is connected. It does not edit the assistant's
+settings file, since a mistake there would break the user's other connections.
 
 It is the smallest useful step: every audio part of it exists, and it is what Wren is best at.
 
@@ -267,7 +269,7 @@ a project with drums, bass and two guitars panned apart", "turn the vocals up 2 
 
 ### Phase 3: in the open window
 
-The pipe, the Options page, the question on first connection, undo steps, play and stop, the metronome
+The pipe, its switch and record in Options > AI assistants, the question on first connection, undo steps, play and stop, the metronome
 and the Speed Trainer. This is where it starts to feel like a helper sitting beside the user. It is
 also the largest step.
 
