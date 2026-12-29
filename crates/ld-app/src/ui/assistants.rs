@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn the_text_to_paste_names_the_program_whatever_its_folder() {
-        let program = Path::new(r"D:\My tools\آهنگ\wren-cli.exe");
+        let program = Path::new(r"D:\My tools\песня\wren-cli.exe");
         let file = r#"{ "preferences": { "a": 1 } }"#.replacen('{', &format!("{{{}", Client::ClaudeDesktop.text(program)), 1);
         let config: serde_json::Value = serde_json::from_str(&file).unwrap();
         assert_eq!(config["preferences"]["a"], 1, "what was in the file stays");
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!((wren["command"].as_str(), &wren["args"]), (program.to_str(), &serde_json::json!(["mcp"])));
         assert_eq!(
             Client::ClaudeCode.text(program),
-            r#"claude mcp add --scope user wren -- "D:\My tools\آهنگ\wren-cli.exe" mcp"#
+            r#"claude mcp add --scope user wren -- "D:\My tools\песня\wren-cli.exe" mcp"#
         );
     }
 }

@@ -28,7 +28,7 @@ impl Folder {
     }
 
     fn song(&self, seconds: u32) -> PathBuf {
-        let path = self.0.join("söng آهنگ.wav");
+        let path = self.0.join("söng песня.wav");
         let spec = hound::WavSpec { channels: 1, sample_rate: 44_100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
         let mut file = hound::WavWriter::create(&path, spec).unwrap();
         for i in 0..seconds * 44_100 {

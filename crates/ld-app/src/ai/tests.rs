@@ -18,7 +18,7 @@ impl Room {
     fn new() -> Self {
         let dir = TempDir::new();
         // A name as people have them, with spaces and letters beyond ASCII.
-        let projects = dir.0.join("Müsik ga پروژه");
+        let projects = dir.0.join("Müsik ga проект");
         fs::create_dir_all(&projects).unwrap();
         let places = Places { projects, recovery: Some(dir.0.join("recovery")), windows: Some(dir.0.join("open.lock")), ..Default::default() };
         fs::create_dir_all(dir.0.join("recovery")).unwrap();
@@ -87,8 +87,8 @@ fn names(folder: &Path) -> Vec<String> {
 #[test]
 fn a_practice_song_is_made_in_one_list() {
     let mut room = Room::new();
-    let song = room.audio("Señor solo آهنگ.wav", 6.0, 2);
-    let at = room.project("Practice – آهنگ");
+    let song = room.audio("Señor solo песня.wav", 6.0, 2);
+    let at = room.project("Practice – песня");
     let done = room.edit(
         &at,
         json!([
