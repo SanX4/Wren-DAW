@@ -47,7 +47,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub const HOST_FLAG: &str = "--plugin-host";
 
 /// A helper still working on one block after this long is taken to be frozen.
+/// Until then its plugin is silent, so this is how long a frozen plugin costs
+/// before Wren starts it again. A plugin that is slow for a moment, such as one
+/// reading its sounds from disk, must not be cut off: one that stops twice in
+/// five minutes stays quiet until **Restart**.
 pub const HUNG_AFTER: Duration = Duration::from_secs(2);
+/// What starting a helper says when it could not be started at all, as against
+/// its plugin failing once it was.
+pub const NO_HELPER: &str = "could not start its helper";
 /// How long a plugin may take to load.
 const LOAD_TIME: Duration = Duration::from_secs(60);
 /// How long reading or giving settings may take.
@@ -349,7 +356,7 @@ pub fn start(request: &Request) -> Result<Started, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command.spawn().map_err(|e| format!("could not start its helper: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("{NO_HELPER}: {e}"))?;
     // The helper has its own copy now; without closing ours, its end would
     // never be noticed.
     drop(write_end);

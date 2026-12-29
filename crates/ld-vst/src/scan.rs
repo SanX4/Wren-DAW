@@ -15,6 +15,8 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const CHILD_FLAG: &str = "--scan-vst3";
+/// The name of the environment variable that limits [`installed_files`].
+pub const ONLY_THESE: &str = "WREN_PLUGIN_FILES";
 /// A plugin file that has not answered by now is given up on.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -135,7 +137,14 @@ fn stamp(path: &Path) -> Stamp {
 
 /// The plugin files in the standard VST3 and CLAP folders (and those in
 /// `CLAP_PATH`). Nothing is loaded.
+///
+/// With `WREN_PLUGIN_FILES` set, a list of files in the way `PATH` is written,
+/// only those are looked at. The tests use this so that the plugins installed
+/// on the computer are never loaded.
 pub fn installed_files() -> Vec<(PathBuf, Stamp)> {
+    if let Some(only) = std::env::var_os(ONLY_THESE) {
+        return std::env::split_paths(&only).filter(|p| !p.as_os_str().is_empty()).map(|path| (path.clone(), stamp(&path))).collect();
+    }
     let vst3 = soundcraft_vst3_host::scan::find_bundles(&soundcraft_vst3_host::scan::default_search_paths());
     let clap = soundcraft_clap_host::scan::find_bundles(&soundcraft_clap_host::scan::default_search_paths());
     vst3.into_iter()

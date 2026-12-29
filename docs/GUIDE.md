@@ -166,7 +166,10 @@ it. Turn the amp sim's own doubler off.
 settings. If it stops again within five minutes it stays quiet: its effect window
 says it stopped, and **Restart** there loads it again. If a plugin misbehaves in its own process, switch on **Run inside Wren** in
 its effect window. That applies to every copy of that plugin, and a crash of a
-plugin run that way closes Wren.
+plugin run that way closes Wren. An export first tries every plugin in a process
+of its own, so that loading it does not hold the window, and loads one that is
+set to **Run inside Wren** there if that fails. `wren-cli render` also runs plugins
+in processes of their own; `--inside` runs them inside the command instead.
 
 ## Line up your recordings
 

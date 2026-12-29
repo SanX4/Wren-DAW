@@ -29,18 +29,40 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumThreadWindows, GetMessageW, GetWindowRect, HWND_MESSAGE,
-    IsWindowVisible, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    IsWindowVisible, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     SetTimer, SetWindowPos, TranslateMessage, WM_APP, WM_TIMER, WNDCLASSW,
 };
 
 /// How often the plugin's window is looked after, in milliseconds.
 const WINDOW_TICK_MS: u32 = 15;
+const TIMER: usize = 1;
+
+/// Whether the timer that looks after the window has anything to do. Left
+/// running with no window it woke every helper some 66 times a second.
+fn timer_wanted(window_open: bool, snapshot_due: Option<Instant>) -> bool {
+    window_open || snapshot_due.is_some()
+}
 const REQUEST: u32 = WM_APP + 1;
 /// Settings are read this long after a change announced without saying what,
-/// and no more often than the second figure, for Wren to give back after a
-/// crash.
-const SNAPSHOT_AFTER: Duration = Duration::from_millis(100);
-const SNAPSHOT_EVERY: Duration = Duration::from_millis(500);
+/// for Wren to give back after a crash: a plugin that crashes sooner than this
+/// after a preset loses it.
+const SNAPSHOT_AFTER: Duration = Duration::from_millis(20);
+/// Reading them can take long enough to be felt in the plugin's window, so the
+/// gap between two readings is at least this, and at least this many times as
+/// long as the last one took: a plugin is asked for them a fifth of the time
+/// at most.
+const SNAPSHOT_GAP: Duration = Duration::from_millis(200);
+const SNAPSHOT_SLOWNESS: u32 = 4;
+
+/// When to read the settings after a change announced at `changed`, given when
+/// they were last read and how long that took.
+fn snapshot_due(changed: Instant, last: Option<(Instant, Duration)>) -> Instant {
+    let soon = changed + SNAPSHOT_AFTER;
+    match last {
+        Some((read, took)) => soon.max(read + SNAPSHOT_GAP.max(took * SNAPSHOT_SLOWNESS)),
+        None => soon,
+    }
+}
 
 /// Runs as a plugin's helper if the arguments ask for that, and gives the exit
 /// code. `None` when they do not.
@@ -91,6 +113,8 @@ fn read_setup(frame: &[u8]) -> Option<Setup> {
 
 /// What the main thread works with.
 struct Main {
+    /// The hidden window that has the timer.
+    window: usize,
     replies: File,
     requests: Receiver<Vec<u8>>,
     editor: Option<Box<dyn PluginEditor>>,
@@ -98,7 +122,8 @@ struct Main {
     window_open: bool,
     /// When to read the settings for Wren, and when they were last read so.
     snapshot_due: Option<Instant>,
-    snapshot_read: Option<Instant>,
+    /// When they were last read, and how long it took.
+    snapshot_read: Option<(Instant, Duration)>,
 }
 
 thread_local! {
@@ -181,12 +206,11 @@ fn run(mut replies: File) -> Result<(), String> {
             }
         }
     });
-    let main = Main { replies, requests, editor, reader, window_open: false, snapshot_due: None, snapshot_read: None };
+    let main = Main { window: hwnd, replies, requests, editor, reader, window_open: false, snapshot_due: None, snapshot_read: None };
     MAIN.with(|m| *m.borrow_mut() = Some(main));
 
     // SAFETY: a plain message loop on the thread that owns the windows.
     unsafe {
-        SetTimer(window, 1, WINDOW_TICK_MS, None);
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&message);
@@ -256,6 +280,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         WM_TIMER => {
             look_after_window();
             read_settings_if_due();
+            // Nothing left to look after: stop waking up.
+            with_main(|main| {
+                if !timer_wanted(main.window_open, main.snapshot_due) {
+                    // SAFETY: our own hidden window and timer.
+                    unsafe { KillTimer(hwnd, TIMER) };
+                }
+            });
             0
         }
         // SAFETY: the default handling for everything else.
@@ -324,6 +355,10 @@ fn answer(main: &mut Main, tag: u8, r: &mut Reader) -> Option<Writer> {
                 }
             }
             main.window_open |= result.is_ok();
+            if main.window_open {
+                // SAFETY: our own hidden window; setting the same timer again only renews it.
+                unsafe { SetTimer(main.window as HWND, TIMER, WINDOW_TICK_MS, None) };
+            }
             Some(Writer::new(wire::OPENED).u32(id).opt_str(result.err().as_deref()))
         }
         wire::CLOSE_WINDOW => {
@@ -368,9 +403,7 @@ fn look_after_window() {
         }
         if changed {
             let _ = wire::send(&mut main.replies, &Writer::new(wire::STATE_CHANGED));
-            let soonest = main.snapshot_read.map(|read| read + SNAPSHOT_EVERY);
-            let due = Instant::now() + SNAPSHOT_AFTER;
-            main.snapshot_due.get_or_insert(soonest.map_or(due, |s| s.max(due)));
+            main.snapshot_due.get_or_insert_with(|| snapshot_due(Instant::now(), main.snapshot_read));
         }
         if !open {
             main.window_open = false;
@@ -387,8 +420,10 @@ fn read_settings_if_due() {
             return;
         }
         main.snapshot_due = None;
-        main.snapshot_read = Some(Instant::now());
-        if let Some(state) = main.reader.as_mut().and_then(|r| r.save_state()) {
+        let began = Instant::now();
+        let state = main.reader.as_mut().and_then(|r| r.save_state());
+        main.snapshot_read = Some((began, began.elapsed()));
+        if let Some(state) = state {
             let _ = wire::send(&mut main.replies, &Writer::new(wire::SNAPSHOT).bytes(&state));
         }
     });
@@ -538,5 +573,26 @@ mod tests {
         // Wren half off the screen's right edge.
         let wren = RECT { left: 3400, top: 100, right: 4400, bottom: 900 };
         assert_eq!(centred((800, 600), wren, second), (3040, 200));
+    }
+
+    #[test]
+    fn settings_are_read_soon_after_a_change_and_not_so_often_that_a_window_feels_it() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        // Never read before: soon, so that a crash right after a preset finds them read.
+        assert_eq!(snapshot_due(t0, None), t0 + ms(20));
+        // Read a second ago in 5 ms: a short rest is enough.
+        assert_eq!(snapshot_due(t0, Some((t0 - ms(1_000), ms(5)))), t0 + ms(20));
+        // Read 50 ms ago in 5 ms: it waits out the minimum gap of 200 ms.
+        assert_eq!(snapshot_due(t0, Some((t0 - ms(50), ms(5)))), t0 + ms(150));
+        // A plugin that takes 100 ms to give its settings is asked at most a fifth of the time.
+        assert_eq!(snapshot_due(t0, Some((t0 - ms(50), ms(100)))), t0 + ms(350));
+    }
+
+    #[test]
+    fn the_window_timer_runs_only_while_there_is_something_for_it_to_do() {
+        assert!(!timer_wanted(false, None), "a helper with no window is left alone");
+        assert!(timer_wanted(true, None), "a window is open");
+        assert!(timer_wanted(false, Some(Instant::now())), "settings are waiting to be read after it closed");
     }
 }

@@ -72,6 +72,10 @@ Copy these again if the code is ever updated.
     changes the gain and calls `mark_dirty`, as loading a preset does.
 17. `clap-host/tests`: at a gain of 0.625 the test plugin sleeps 200 ms in each
     block, to stand for one that misses its deadline.
+18. `clap-host/tests`: at a gain of 0.4375 the test plugin stalls its first
+    block for 0.6 s and then carries on, and at 0.3125 it sleeps a minute in its
+    first block, to stand for a plugin that is slow for a moment and one that
+    freezes.
 
 ## Running its tests
 

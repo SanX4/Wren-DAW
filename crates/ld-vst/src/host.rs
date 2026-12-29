@@ -586,8 +586,17 @@ impl PluginHost {
 
     // ---- instances ------------------------------------------------------
 
-    /// Makes an instance, in a helper process unless it runs inside.
+    /// Makes an instance, in a helper process unless it runs inside. An
+    /// export's instances run in a helper whatever the plugin is set to: they
+    /// have no window, and loading one inside Wren holds the window.
     fn load(&self, slot: &FxSlot, sample_rate: u32, offline: bool) -> Result<Loaded, String> {
+        let outside = self.helper.is_some() && (offline || !self.inside.contains(&slot.kind));
+        self.load_where(slot, sample_rate, offline, outside)
+    }
+
+    /// Makes an instance in a helper process if `outside` and there is one, and
+    /// in this process otherwise.
+    fn load_where(&self, slot: &FxSlot, sample_rate: u32, offline: bool, outside: bool) -> Result<Loaded, String> {
         let Some(entry) = self.catalog.find(&slot.kind) else {
             return Err(if self.scan.is_some() {
                 "Still looking for plugins.".to_string()
@@ -597,7 +606,7 @@ impl PluginHost {
         };
         let keyed = slot.sidechain.is_some();
         #[cfg(windows)]
-        if let Some(helper) = self.helper.as_deref().filter(|_| !self.inside.contains(&slot.kind)) {
+        if let Some(helper) = self.helper.as_deref().filter(|_| outside) {
             let started = crate::remote::start(&crate::remote::Request {
                 helper,
                 kind: &slot.kind,
@@ -614,6 +623,8 @@ impl PluginHost {
                 watch: Some(started.watch),
             });
         }
+        #[cfg(not(windows))]
+        let _ = outside;
         let (mut plugin, sidechain_input) = instantiate(&entry.file, &slot.kind, sample_rate, offline, keyed)?;
         let warning = slot.state.as_ref().filter(|s| !plugin.load_state(s.bytes())).map(|_| NOT_RESTORED);
         // A new plugin is given its own first settings, which puts it where one
@@ -633,18 +644,20 @@ impl PluginHost {
         Offline { host: self, problems: Vec::new(), started: HashMap::new() }
     }
 
-    /// Starts the export's instances of the plugins in `slots` that run in a
-    /// helper process, all at once on other threads, and returns at once. A
-    /// plugin takes a second or more to load, and the window would stand still
-    /// for as long. Plugins that run inside Wren are not started here: they
-    /// can only be made on the main thread, by [`PluginHost::offline_with`].
+    /// Starts the export's instances of the plugins in `slots` in helper
+    /// processes, all at once on other threads, and returns at once. A plugin
+    /// takes a second or more to load, and the window would stand still for as
+    /// long. This includes plugins set to run inside Wren: the export's copy
+    /// has no window, so it can run outside. Without a helper program nothing
+    /// is started here, and [`PluginHost::loads_here`] says what the main
+    /// thread has to load.
     pub fn start_offline(&self, slots: &[FxSlot], sample_rate: u32) -> OfflineStart {
         let (sender, results) = channel();
         #[cfg(windows)]
         if let Some(helper) = self.helper.clone() {
             let jobs: Vec<(FxId, String, PathBuf, bool, Option<Vec<u8>>)> = slots
                 .iter()
-                .filter(|slot| crate::is_plugin(&slot.kind) && !self.inside.contains(&slot.kind))
+                .filter(|slot| crate::is_plugin(&slot.kind))
                 .filter_map(|slot| {
                     let entry = self.catalog.find(&slot.kind)?;
                     let state = slot.state.as_ref().map(|s| s.bytes().to_vec());
@@ -693,11 +706,11 @@ impl PluginHost {
         OfflineStart { results, here: Vec::new() }
     }
 
-    /// Of `slots`, those that run inside Wren, which an export loads on the
-    /// main thread.
+    /// Of `slots`, those an export has to load on the main thread: all of them
+    /// when there is no helper program, none otherwise.
     pub fn loads_here<'a>(&self, slots: &'a [FxSlot]) -> Vec<&'a FxSlot> {
-        let elsewhere = |kind: &str| cfg!(windows) && self.helper.is_some() && !self.inside.contains(kind);
-        slots.iter().filter(|slot| crate::is_plugin(&slot.kind) && !elsewhere(&slot.kind)).collect()
+        let elsewhere = cfg!(windows) && self.helper.is_some();
+        slots.iter().filter(|slot| crate::is_plugin(&slot.kind) && !elsewhere).collect()
     }
 
     /// Loads one of them for the export that `started`. One at a time, so that
@@ -1035,7 +1048,7 @@ fn start_together(
     let Some(helper) = host.helper.as_deref() else { return Vec::new() };
     let jobs: Vec<(&FxSlot, crate::remote::Request)> = slots
         .iter()
-        .filter(|slot| !host.inside.contains(&slot.kind))
+        .filter(|slot| offline || !host.inside.contains(&slot.kind))
         .filter_map(|slot| {
             let entry = host.catalog.find(&slot.kind)?;
             let request = crate::remote::Request {
@@ -1253,6 +1266,17 @@ impl EffectProvider for Offline<'_> {
         let loaded = match self.started.remove(&slot.id) {
             Some(loaded) => loaded,
             None => self.host.load(slot, sample_rate, true),
+        };
+        // Where no helper process could be started at all, the plugin is loaded
+        // here instead, and so is one that failed in its helper if the person
+        // set it to run inside Wren, which is for such a plugin. Any other that
+        // failed or crashed in its helper is not: it could take Wren with it.
+        #[cfg(windows)]
+        let loaded = match loaded {
+            Err(e) if e.starts_with(crate::remote::NO_HELPER) || self.host.inside.contains(&slot.kind) => {
+                self.host.load_where(slot, sample_rate, true, false).map_err(|_| e)
+            }
+            other => other,
         };
         match loaded {
             Ok(Loaded { mut plugin, warning: None, .. }) => {

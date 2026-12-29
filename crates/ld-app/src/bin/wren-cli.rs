@@ -23,6 +23,10 @@ Wren command line
   wren-cli render <project.wren> <out.wav|out.flac|out.mp3> [--rate HZ] [--no-tail]
                                 [--bits 16|24|32]  WAV; FLAC takes 16 or 24
                                 [--kbps 128|192|256|320]  MP3
+                                [--inside]  run plugins inside this program
+                                instead of in a process each, which is how
+                                they run otherwise (a plugin that crashes
+                                then ends the render)
   wren-cli demo <new-folder>
   wren-cli plugins [--rescan]   lists the installed VST3 and CLAP plugins
   wren-cli devices
@@ -170,10 +174,17 @@ fn render_command(args: &[String]) -> Result<()> {
     };
     // Plugins are created and destroyed here on the main thread.
     let mut host = if uses_plugins(&project) { plugin_host(false)? } else { PluginHost::new(Default::default()) };
-    // As in the editor, each plugin can run in a helper process of its own. The
-    // editor's program is that helper.
-    if let Some(program) = option(args, "--helper")? {
-        host.set_helper(program.into());
+    // As in the editor, each plugin runs in a process of its own, so that one
+    // that crashes costs the render and not this program. This program is that
+    // process: see `main`. `--helper` names another program to use.
+    let outside = uses_plugins(&project) && !args.iter().any(|a| a == "--inside");
+    if outside {
+        let program = match option(args, "--helper")? {
+            Some(program) => PathBuf::from(program),
+            None => std::env::current_exe().context("cannot find this program's own file")?,
+        };
+        host.set_helper(program);
+        eprintln!("plugins in their own processes");
     }
     let began = std::time::Instant::now();
     let mut offline = host.offline();
@@ -387,8 +398,9 @@ fn ops_command(args: &[String]) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    // A copy of this program is run to look inside each plugin file.
-    if let Some(code) = scan::run_child_if_asked(std::env::args_os().skip(1)) {
+    // A copy of this program is run to look inside each plugin file, and one to
+    // run each plugin of a render.
+    if let Some(code) = ld_vst::run_child_if_asked(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
