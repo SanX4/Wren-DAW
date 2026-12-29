@@ -49,9 +49,9 @@ pub const HOST_FLAG: &str = "--plugin-host";
 /// A helper still working on one block after this long is taken to be frozen.
 /// Until then its plugin is silent, so this is how long a frozen plugin costs
 /// before Wren starts it again. A plugin that is slow for a moment, such as one
-/// reading its sounds from disk, takes a fraction of a second; one that needs
-/// longer than this for a single block of a few milliseconds is not playing.
-pub const HUNG_AFTER: Duration = Duration::from_secs(1);
+/// reading its sounds from disk, must not be cut off: one that stops twice in
+/// five minutes stays quiet until **Restart**.
+pub const HUNG_AFTER: Duration = Duration::from_secs(2);
 /// What starting a helper says when it could not be started at all, as against
 /// its plugin failing once it was.
 pub const NO_HELPER: &str = "could not start its helper";

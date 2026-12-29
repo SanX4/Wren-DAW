@@ -555,7 +555,7 @@ tests that do not ask for one load everything here.
   the "done" event. The parent waits for "done" or the helper's process ending,
   for twice the block's length (at least 20 ms) while playing and a minute in an
   export. A block that comes back late is silence, and the next block waits
-  until the helper has caught up. A helper still on one block after one second
+  until the helper has caught up. A helper still on one block after two seconds
   (`HUNG_AFTER`) is taken as frozen. One block is a few milliseconds of sound, so a
   plugin that is merely slow for a moment, such as one reading its sounds from
   disk in its first block (the test plugin stalls 0.6 s once), is heard again and

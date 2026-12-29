@@ -1268,11 +1268,12 @@ impl EffectProvider for Offline<'_> {
             None => self.host.load(slot, sample_rate, true),
         };
         // Where no helper process could be started at all, the plugin is loaded
-        // here instead. A plugin that failed or crashed in its helper is not:
-        // loading it here could take Wren with it.
+        // here instead, and so is one that failed in its helper if the person
+        // set it to run inside Wren, which is for such a plugin. Any other that
+        // failed or crashed in its helper is not: it could take Wren with it.
         #[cfg(windows)]
         let loaded = match loaded {
-            Err(e) if e.starts_with(crate::remote::NO_HELPER) => {
+            Err(e) if e.starts_with(crate::remote::NO_HELPER) || self.host.inside.contains(&slot.kind) => {
                 self.host.load_where(slot, sample_rate, true, false).map_err(|_| e)
             }
             other => other,
