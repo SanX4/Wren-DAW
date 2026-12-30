@@ -47,9 +47,6 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, panel: Rect) {
     ui.painter_at(panel).rect_filled(panel, CornerRadius::ZERO, theme::c().island);
     let ids: Vec<TrackId> = app.session.project.tracks.iter().map(|t| t.id).collect();
     let (row_height, take_height) = (app.view.track_height, app.view.take_height());
-    if !ui.input(|i| i.pointer.any_down()) {
-        app.volume_hold = None;
-    }
     // Below the tracks, and behind the lanes' headers. Registered first, so
     // the tracks take the mouse before it.
     let behind = ui.interact(panel, Id::unique("track-panel"), Sense::click_and_drag());
@@ -143,8 +140,101 @@ pub(super) fn cancel_sweep(app: &mut App) -> bool {
     true
 }
 
+/// The tracks a change made on `id` goes to: every selected track, in the
+/// order of the list, if it is one of them; else `id` alone.
+pub(super) fn targets(app: &App, id: TrackId) -> Vec<TrackId> {
+    let selected = app.session.selected_tracks();
+    if !selected.contains(&id) {
+        return vec![id];
+    }
+    app.session.project.tracks.iter().map(|t| t.id).filter(|t| selected.contains(t)).collect()
+}
+
+/// Mute, solo and arm, in the order given. A click sets every selected track
+/// as it sets this one, in one undo step. Arming is fixed while recording.
+pub(super) fn bits(app: &mut App, ui: &mut Ui, id: TrackId, order: [Bit; 3]) {
+    let recording = app.recording_from.is_some();
+    let Some(track) = app.session.project.track(id) else { return };
+    let state = |which: Bit| match which {
+        Bit::Mute => track.mute,
+        Bit::Solo => track.solo,
+        Bit::Arm => track.armed,
+    };
+    let states = order.map(state);
+    let mut clicked = None;
+    for (which, on) in order.into_iter().zip(states) {
+        ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
+            if controls::bit(ui, on, which) {
+                clicked = Some((which, !on));
+            }
+        });
+    }
+    let Some((which, on)) = clicked else { return };
+    let ids = targets(app, id);
+    let several = ids.len() > 1;
+    match which {
+        Bit::Mute => app.session.begin(if several { "Mute tracks" } else { "Mute track" }),
+        Bit::Solo => app.session.begin(if several { "Solo tracks" } else { "Solo track" }),
+        // Arming is not an undo step.
+        Bit::Arm => {}
+    }
+    for id in ids {
+        if let Some(track) = app.session.project.track_mut(id) {
+            *match which {
+                Bit::Mute => &mut track.mute,
+                Bit::Solo => &mut track.solo,
+                Bit::Arm => &mut track.armed,
+            } = on;
+        }
+    }
+}
+
+/// Pans `id` to `pan`, and every other selected track with it by as much,
+/// from where each was when the knob was taken hold of.
+pub(super) fn set_pan(app: &mut App, id: TrackId, pan: f32) {
+    let ids = targets(app, id);
+    if ids.len() < 2 {
+        if let Some(track) = app.session.project.track_mut(id) {
+            track.pan = pan;
+        }
+        return;
+    }
+    if app.pan_hold.as_ref().is_none_or(|(held, _)| *held != id) {
+        app.session.begin("Pan of several tracks");
+        app.pan_hold = Some((id, app.session.project.pan_group(&ids)));
+    }
+    if let Some((_, from)) = &app.pan_hold {
+        app.session.project.move_pans(id, pan, from);
+    }
+}
+
+/// Sets the volume of `id`, and of every other selected track by as many
+/// decibels. A group pulled all the way down keeps its balance for when it
+/// is raised again.
+pub(super) fn set_volume(app: &mut App, id: TrackId, volume: f32) {
+    let selected = app.session.selected_tracks();
+    if selected.len() < 2 || !selected.contains(&id) {
+        if let Some(track) = app.session.project.track_mut(id) {
+            track.volume_db = volume;
+        }
+        return;
+    }
+    if app.volume_hold.as_ref().is_none_or(|(held, _)| *held != id) {
+        app.session.begin("Volume of several tracks");
+        let group = app.session.project.volume_group(id, &selected);
+        let from = app.balances.recall(&group).unwrap_or(group);
+        app.volume_hold = Some((id, from));
+    }
+    if let Some((_, from)) = &app.volume_hold {
+        app.session.project.move_volumes(id, volume, from);
+        if volume <= ld_core::MIN_VOLUME_DB {
+            app.balances.remember(from);
+        }
+    }
+}
+
 /// A click on a track's header: Ctrl adds or removes it, Shift selects up to it.
-fn click_track(app: &mut App, ui: &Ui, id: TrackId) {
+pub(super) fn click_track(app: &mut App, ui: &Ui, id: TrackId) {
     let modifiers = ui.input(|i| i.modifiers);
     if modifiers.shift {
         app.session.select_tracks_to(id);
@@ -229,9 +319,15 @@ fn track_dragging(app: &mut App, ui: &mut Ui, panel: Rect) {
     app.track_drag = None;
     let Some(drop) = drop else { return };
     // Dropped where it already is, or into itself: nothing to do.
+    let ids = targets(app, dragged);
     let mut moved = app.session.project.clone();
-    if moved.place_track(dragged, drop.folder, drop.before) && !moved.same_content(&app.session.project) {
-        app.session.begin("Move track");
+    let placed = if ids.len() > 1 {
+        moved.place_tracks(&ids, drop.folder, drop.before)
+    } else {
+        moved.place_track(dragged, drop.folder, drop.before)
+    };
+    if placed && !moved.same_content(&app.session.project) {
+        app.session.begin(if ids.len() > 1 { "Move tracks" } else { "Move track" });
         app.session.project = moved;
     }
 }
@@ -360,17 +456,8 @@ fn track_row(app: &mut App, ui: &mut Ui, id: TrackId, index: usize, row: Rect, p
 /// The name, and at the right M, S and R. Laid out from the right.
 fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
     ui.spacing_mut().item_spacing.x = 4.0;
-    let recording = app.recording_from.is_some();
-    if let Some(track) = app.session.project.track_mut(id) {
-        for (which, on) in [(Bit::Arm, &mut track.armed), (Bit::Solo, &mut track.solo), (Bit::Mute, &mut track.mute)] {
-            // Arming is fixed while recording: the takes are already open.
-            ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
-                if controls::bit(ui, *on, which) {
-                    *on = !*on;
-                }
-            });
-        }
-    }
+    // Laid out from the right.
+    bits(app, ui, id, [Bit::Arm, Bit::Solo, Bit::Mute]);
     takes_chip(app, ui, id);
     if let Some((renaming, text)) = &mut app.renaming {
         if *renaming == id {
@@ -458,7 +545,7 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
 }
 
 /// The arrow that opens and closes a folder. True when clicked.
-fn folder_arrow(ui: &mut Ui, collapsed: bool, inside: usize, color: egui::Color32) -> bool {
+pub(super) fn folder_arrow(ui: &mut Ui, collapsed: bool, inside: usize, color: egui::Color32) -> bool {
     let tracks = if inside == 1 { "1 track".to_string() } else { format!("{inside} tracks") };
     let hint = if collapsed { format!("Open the folder ({tracks} inside)") } else { format!("Close the folder ({tracks} inside)") };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(14.0, 22.0), Sense::click());
@@ -471,18 +558,9 @@ fn folder_arrow(ui: &mut Ui, collapsed: bool, inside: usize, color: egui::Color3
 
 /// A track's buttons in one line, for the Practice screen.
 pub(super) fn button_line(app: &mut App, ui: &mut Ui, id: TrackId) {
-    let recording = app.recording_from.is_some();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if let Some(track) = app.session.project.track_mut(id) {
-            for (which, on) in [(Bit::Mute, &mut track.mute), (Bit::Solo, &mut track.solo), (Bit::Arm, &mut track.armed)] {
-                ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
-                    if controls::bit(ui, *on, which) {
-                        *on = !*on;
-                    }
-                });
-            }
-        }
+        bits(app, ui, id, [Bit::Mute, Bit::Solo, Bit::Arm]);
         fx_chip(app, ui, id);
         takes_chip(app, ui, id);
         input_chips(app, ui, id);
@@ -611,8 +689,12 @@ pub(super) fn pan_drag(ui: &mut Ui, pan: &mut f32) {
 fn level_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
     ui.spacing_mut().item_spacing.x = 6.0;
     fx_chip(app, ui, id);
-    let Some(track) = app.session.project.track_mut(id) else { return };
-    controls::pan_knob(ui, &mut track.pan, color);
+    let Some(track) = app.session.project.track(id) else { return };
+    let mut pan = track.pan;
+    if controls::pan_knob(ui, &mut pan, color).changed() {
+        set_pan(app, id, pan);
+    }
+    let Some(track) = app.session.project.track(id) else { return };
     let armed = track.armed;
     input_chips(app, ui, id);
     let Some(track) = app.session.project.track_mut(id) else { return };
@@ -629,24 +711,13 @@ fn level_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
     if together {
         response = response.on_hover_text(format!("Moves the {} selected tracks together", selected.len()));
     }
-    if !response.changed() {
-        return;
-    }
-    if !together {
-        if let Some(track) = app.session.project.track_mut(id) {
-            track.volume_db = volume;
-        }
-        return;
-    }
-    if app.volume_hold.as_ref().is_none_or(|(held, _)| *held != id) {
-        app.session.begin("Volume of several tracks");
-        app.volume_hold = Some((id, app.session.project.volume_group(id, &selected)));
-    }
-    if let Some((_, from)) = &app.volume_hold {
-        app.session.project.move_volumes(id, volume, from);
+    if response.changed() {
+        set_volume(app, id, volume);
     }
 }
 
+/// A track's menu. What it changes, it changes on every selected track if
+/// `id` is one of them; renaming, inserting and automation are of `id` alone.
 fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
     let item = |ui: &mut Ui, enabled: bool, text: &str| {
         let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
@@ -655,6 +726,8 @@ fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
         }
         clicked
     };
+    let ids = targets(app, id);
+    let several = ids.len() > 1;
     if item(ui, true, "Rename") {
         app.renaming = app.session.project.track(id).map(|t| (id, t.name.clone()));
     }
@@ -662,20 +735,25 @@ fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
         app.session.selected_track = Some(id);
         app.session.add_track();
     }
-    // Up and down stay within the track's folder, and a folder moves with
+    // Up and down stay within each track's folder, and a folder moves with
     // what is in it.
-    let project = &app.session.project;
-    let siblings = project.children(project.parent(id));
-    let place = siblings.iter().position(|&t| t == id).unwrap_or(0);
-    if item(ui, place > 0, "Move up") {
-        app.session.begin("Move track");
-        app.session.project.move_among_siblings(id, false);
+    let can_move = |later: bool| {
+        let order = |p: &ld_core::Project| p.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        let mut moved = app.session.project.clone();
+        moved.move_tracks_among_siblings(&ids, later);
+        order(&moved) != order(&app.session.project)
+    };
+    let (up, down) = (can_move(false), can_move(true));
+    let label = if several { "Move tracks" } else { "Move track" };
+    if item(ui, up, "Move up") {
+        app.session.begin(label);
+        app.session.project.move_tracks_among_siblings(&ids, false);
     }
-    if item(ui, place + 1 < siblings.len(), "Move down") {
-        app.session.begin("Move track");
-        app.session.project.move_among_siblings(id, true);
+    if item(ui, down, "Move down") {
+        app.session.begin(label);
+        app.session.project.move_tracks_among_siblings(&ids, true);
     }
-    ui.menu_button("Folder", |ui| folder_menu(app, ui, id));
+    ui.menu_button("Folder", |ui| folder_menu(app, ui, id, &ids));
     let chosen = app.session.project.track(id).map(|t| t.color);
     ui.menu_button("Colour", |ui| {
         ui.horizontal(|ui| {
@@ -688,47 +766,61 @@ fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
                 }
                 if response.clicked() {
                     app.session.begin("Track colour");
-                    if let Some(track) = app.session.project.track_mut(id) {
-                        track.color = rgb;
+                    for &id in &ids {
+                        if let Some(track) = app.session.project.track_mut(id) {
+                            track.color = rgb;
+                        }
                     }
                     ui.close();
                 }
             }
         });
     });
-    ui.menu_button("Instrument", |ui| instrument_menu(app, ui, id));
+    ui.menu_button("Instrument", |ui| instrument_menu(app, ui, id, &ids));
     ui.menu_button("Automation", |ui| automation::choose_menu(app, ui, Some(id)));
-    let takes = app.session.project.track(id).map_or(0, |t| t.takes.len());
-    if takes > 0 {
+    let with_takes: Vec<TrackId> =
+        ids.iter().copied().filter(|&t| app.session.project.track(t).is_some_and(|t| !t.takes.is_empty())).collect();
+    if !with_takes.is_empty() {
         ui.separator();
-        let open = app.view.takes_open.contains(&id);
+        let open = with_takes.iter().all(|t| app.view.takes_open.contains(t));
         if item(ui, true, if open { "Hide takes" } else { "Show takes" }) {
-            if !app.view.takes_open.remove(&id) {
-                app.view.takes_open.insert(id);
+            for t in &with_takes {
+                if open {
+                    app.view.takes_open.remove(t);
+                } else {
+                    app.view.takes_open.insert(*t);
+                }
             }
         }
         if item(ui, true, "Crop to comp (keep only what plays)") {
-            app.session.crop_to_comp(id);
+            app.session.begin("Crop to comp");
+            for &t in &with_takes {
+                app.session.project.crop_to_comp(t);
+            }
         }
     }
     ui.separator();
     let busy = app.recording_from.is_some();
-    if item(ui, !busy, "Delete track") {
-        app.delete_track(id);
+    let delete = if several { format!("Delete {} tracks", ids.len()) } else { "Delete track".to_string() };
+    if item(ui, !busy, &delete) {
+        app.delete_tracks(&ids);
     }
 }
 
-/// The instrument that plays the track's MIDI items: the built-in synth or an
-/// instrument plugin.
-fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
+/// The instrument that plays the MIDI items of `ids`: the built-in synth or an
+/// instrument plugin. What is ticked is that of `id`.
+fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId, ids: &[TrackId]) {
     ui.set_min_width(220.0);
     let current = app.session.project.track(id).and_then(|t| t.fx.first().filter(|f| f.instrument)).map(|f| f.kind.clone());
+    let all_have = |project: &ld_core::Project, kind: &str| {
+        ids.iter().all(|&t| project.track(t).and_then(|t| t.fx.first()).is_some_and(|f| f.instrument && f.kind == kind))
+    };
     for spec in ld_dsp::EFFECTS.iter().filter(|s| s.instrument) {
         let chosen = current.as_deref() == Some(spec.kind);
         if ui.selectable_label(chosen, format!("{} (built in)", spec.name)).clicked() {
-            if !chosen {
+            if !all_have(&app.session.project, spec.kind) {
                 app.capture_plugins();
-                app.session.set_instrument(id, spec.kind, None);
+                app.session.set_instruments(ids, spec.kind, None);
             }
             ui.close();
         }
@@ -758,23 +850,25 @@ fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
             let label = if twin { format!("{name}  ({})", ld_vst::format_name(kind)) } else { name.clone() };
             let chosen = current.as_deref() == Some(kind.as_str());
             if ui.selectable_label(chosen, label).clicked() {
-                if !chosen {
-                    app.set_plugin_instrument(id, kind, name);
+                if !all_have(&app.session.project, kind) {
+                    app.set_plugin_instrument(ids, kind, name);
                 }
                 ui.close();
             }
         }
     });
     ui.separator();
-    if ui.add_enabled(current.is_some(), egui::Button::new("No instrument")).clicked() {
+    let any = ids.iter().any(|&t| app.session.project.track(t).is_some_and(|t| t.has_instrument()));
+    if ui.add_enabled(any, egui::Button::new("No instrument")).clicked() {
         app.capture_plugins();
-        app.session.remove_instrument(id);
+        app.session.remove_instruments(ids);
         ui.close();
     }
 }
 
-/// Putting a track in a folder, taking it out, and making or unmaking one.
-fn folder_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
+/// Putting tracks in a folder, taking them out, and making or unmaking one.
+/// What is shown is of `id`; what is done is to `ids`.
+fn folder_menu(app: &mut App, ui: &mut Ui, id: TrackId, ids: &[TrackId]) {
     let item = |ui: &mut Ui, enabled: bool, text: &str| {
         let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
         if clicked {
@@ -785,52 +879,65 @@ fn folder_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
     let project = &app.session.project;
     let Some(track) = project.track(id) else { return };
     let (folder, collapsed) = (track.folder, track.collapsed);
+    let several = ids.len() > 1;
     let parent = project.parent(id);
-    // Folders it can go into: not itself, not one inside it, not the one it is in.
+    let moving = project.outermost(ids);
+    // Folders they can go into: not one of them, not one inside them, and for
+    // one track not the one it is in.
     let folders: Vec<(TrackId, String)> = project
         .tracks
         .iter()
-        .filter(|t| t.folder && t.id != id && Some(t.id) != parent && project.can_route(id, t.id))
+        .filter(|t| t.folder && !ids.contains(&t.id) && (several || Some(t.id) != parent))
+        .filter(|t| moving.iter().all(|&m| project.can_route(m, t.id)))
         .map(|t| (t.id, format!("{}{}", "   ".repeat(project.depth(t.id)), t.name)))
         .collect();
+    let in_folders: Vec<TrackId> = moving.iter().copied().filter(|&m| project.parent(m).is_some()).collect();
+    let folders_chosen: Vec<TrackId> = ids.iter().copied().filter(|&t| project.is_folder(t)).collect();
 
     if item(ui, true, "Put in a new folder") {
         app.session.begin("New folder");
-        app.session.selected_track = app.session.project.new_folder_around(id);
+        app.session.selected_track = app.session.project.new_folder_around_tracks(ids);
     }
     ui.add_enabled_ui(!folders.is_empty(), |ui| {
         ui.menu_button("Move into folder", |ui| {
             for (folder, name) in &folders {
                 if ui.button(name).clicked() {
                     app.session.begin("Move into folder");
-                    app.session.project.place_track(id, Some(*folder), None);
+                    app.session.project.place_tracks(ids, Some(*folder), None);
                     ui.close();
                 }
             }
         });
     });
-    if item(ui, parent.is_some(), "Move out of folder") {
-        if let Some(parent) = parent {
-            // Just after the folder it leaves, in the folder around that.
+    if item(ui, !in_folders.is_empty(), "Move out of folder") {
+        app.session.begin("Move out of folder");
+        for track in in_folders {
             let project = &app.session.project;
+            let Some(parent) = project.parent(track) else { continue };
+            // Just after the folder it leaves, in the folder around that.
             let outer = project.parent(parent);
             let siblings = project.children(outer);
             let after = siblings.iter().position(|&t| t == parent).and_then(|i| siblings.get(i + 1)).copied();
-            app.session.begin("Move out of folder");
-            app.session.project.place_track(id, outer, after);
+            app.session.project.place_track(track, outer, after);
         }
     }
     ui.separator();
     if folder {
         if item(ui, true, if collapsed { "Open folder" } else { "Close folder" }) {
-            app.session.project.set_collapsed(id, !collapsed);
+            for &t in &folders_chosen {
+                app.session.project.set_collapsed(t, !collapsed);
+            }
         }
         if item(ui, true, "Make an ordinary track (keep its tracks)") {
             app.session.begin("Remove folder");
-            app.session.project.set_folder(id, false);
+            for &t in &folders_chosen {
+                app.session.project.set_folder(t, false);
+            }
         }
-    } else if item(ui, true, "Make this track a folder") {
+    } else if item(ui, true, if several { "Make these tracks folders" } else { "Make this track a folder" }) {
         app.session.begin("Make folder");
-        app.session.project.set_folder(id, true);
+        for &t in ids {
+            app.session.project.set_folder(t, true);
+        }
     }
 }

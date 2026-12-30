@@ -153,6 +153,10 @@ pub struct App {
     /// The fader held in the track panel with several tracks selected, and
     /// what the volumes were when it was taken hold of.
     volume_hold: Option<(TrackId, Vec<(TrackId, f32)>)>,
+    /// The same for a pan knob.
+    pan_hold: Option<(TrackId, Vec<(TrackId, f32)>)>,
+    /// The balance of groups whose fader was pulled all the way down.
+    balances: ld_core::Balances,
     snap: bool,
     grid: Grid,
     follow: bool,
@@ -355,6 +359,8 @@ impl App {
             track_drag: None,
             track_sweep: None,
             volume_hold: None,
+            pan_hold: None,
+            balances: Default::default(),
             snap: layout.snap,
             grid: layout.grid,
             follow: layout.follow,
@@ -475,6 +481,8 @@ impl App {
         self.track_drag = None;
         self.track_sweep = None;
         self.volume_hold = None;
+        self.pan_hold = None;
+        self.balances = Default::default();
         self.view = arrange::View::default();
         self.check_files = true;
         if let Some(controller) = &mut self.audio.controller {
@@ -791,6 +799,19 @@ impl App {
         if let Some(from) = self.started_from.take() {
             self.session.cursor = from;
         }
+    }
+
+    /// Stops where the song is, so that the next play goes on from there, or
+    /// plays. A recording stops as with any stop.
+    fn pause(&mut self) {
+        if !self.playing {
+            self.play();
+            return;
+        }
+        let at = self.position();
+        self.started_from = None;
+        self.stop();
+        self.session.cursor = at;
     }
 
     /// Play, or stop as the user asks for it: the view goes back with the
@@ -1174,9 +1195,10 @@ impl App {
         }
     }
 
-    fn delete_track(&mut self, id: TrackId) {
+    /// Deletes several tracks in one undo step.
+    fn delete_tracks(&mut self, ids: &[TrackId]) {
         self.capture_plugins();
-        self.session.delete_track(id);
+        self.session.delete_tracks(ids);
     }
 
     /// Says once why a plugin did not load, or that it stopped.
@@ -1230,11 +1252,11 @@ impl App {
     }
 
     /// Makes a plugin the track's instrument and opens its window.
-    fn set_plugin_instrument(&mut self, track: TrackId, kind: &str, name: &str) {
+    fn set_plugin_instrument(&mut self, tracks: &[TrackId], kind: &str, name: &str) {
         self.autosave_now();
         // So that undo brings back the instrument it replaces as it is now.
         self.capture_plugins();
-        self.window_wanted = self.session.set_instrument(track, kind, Some(name.to_string()));
+        self.window_wanted = self.session.set_instruments(tracks, kind, Some(name.to_string())).first().copied();
     }
 
     fn insert_midi_item(&mut self) {
@@ -1531,7 +1553,7 @@ impl App {
                 self.switch_screen(next, ctx, false);
             }
             Action::PlayStop => self.toggle_play(),
-            Action::Pause => self.toggle_play(),
+            Action::Pause => self.pause(),
             Action::Loop => self.toggle_loop(),
             Action::GoToStart => {
                 self.seek(0.0);
@@ -1663,6 +1685,11 @@ impl App {
 
         self.sync_practice();
         self.session.settle_track_group();
+        // A fader or knob held for several tracks is let go of.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.volume_hold = None;
+            self.pan_hold = None;
+        }
         toolbar::menu_bar(self, ui);
         match self.screen {
             practice::Screen::Arrange => {

@@ -19,6 +19,8 @@ use ld_media::AudioData;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod mixing;
+
 const RATE: u32 = 48_000;
 const BLOCK: usize = 800;
 const WINDOW: Vec2 = Vec2::new(1360.0, 820.0);
@@ -710,16 +712,8 @@ fn space_plays_the_project_through_the_engine_and_stops() {
     assert!(!h.app.playing);
     close(h.app.position(), 2.5, 1.0e-9);
 
-    // Enter pauses, which goes back to where playing started as well.
+    // Space again plays from the same place.
     h.key(Key::Space);
-    for _ in 0..30 {
-        h.frame(Vec::new());
-    }
-    assert!(h.app.position() > 2.9);
-    h.key(Key::Enter);
-    assert!(!h.app.playing);
-    close(h.app.session.cursor, 2.5, 1.0e-9);
-    h.key(Key::Enter);
     assert!(h.app.playing);
     let position = h.app.position();
     assert!((2.5..2.8).contains(&position), "played from the same place again, not from {position}");
@@ -733,7 +727,7 @@ fn run(h: &mut Harness, frames: usize) {
 }
 
 #[test]
-fn pausing_goes_back_to_where_playing_started_or_was_sent_since() {
+fn stopping_goes_back_to_where_playing_started_or_was_sent_since() {
     let (mut h, ..) = Harness::new();
     // Round a loop too, from before it.
     h.app.session.set_loop(3.0, 3.5);
@@ -742,7 +736,7 @@ fn pausing_goes_back_to_where_playing_started_or_was_sent_since() {
     h.app.play();
     run(&mut h, 90);
     assert!((3.0..3.6).contains(&h.app.position()), "round the loop: {}", h.app.position());
-    h.key(Key::Enter);
+    h.key(Key::Space);
     close(h.app.session.cursor, 2.75, 1.0e-9);
 
     // A click in the timeline while playing starts from there anew.
@@ -751,7 +745,7 @@ fn pausing_goes_back_to_where_playing_started_or_was_sent_since() {
     run(&mut h, 20);
     h.click(h.at(5.0, 1, BODY));
     run(&mut h, 20);
-    h.key(Key::Enter);
+    h.key(Key::Space);
     close(h.app.session.cursor, 5.0, 1.0e-9);
 
     // A right-click places the edit cursor but does not move the song.
@@ -769,13 +763,13 @@ fn pausing_goes_back_to_where_playing_started_or_was_sent_since() {
     h.app.play();
     h.app.recording_from = Some(1.5);
     run(&mut h, 60);
-    h.key(Key::Enter);
+    h.key(Key::Space);
     assert!(!h.app.playing && h.app.recording_from.is_none());
     close(h.app.session.cursor, 1.5, 1.0e-9);
 }
 
 #[test]
-fn pausing_brings_the_playhead_back_into_view_if_the_view_follows() {
+fn stopping_brings_the_playhead_back_into_view_if_the_view_follows() {
     for follow in [true, false] {
         let (mut h, ..) = Harness::new();
         h.app.follow = follow;
@@ -941,32 +935,6 @@ fn a_drag_across_track_headers_selects_tracks_whose_faders_move_together() {
     assert_eq!(h.app.session.selected_track, Some(fourth));
     h.click(below);
     assert_eq!(h.app.session.selected_tracks(), [fourth].into());
-}
-
-#[test]
-fn a_mixer_fader_moves_only_its_own_track() {
-    let (mut h, first, second, _) = Harness::new();
-    h.app.session.select_tracks([first, second].into(), Some(first));
-    h.ctx.enable_accesskit();
-    h.settle();
-    let lanes_bottom = h.app.view.lanes().bottom();
-    let faders: Vec<Pos2> = h
-        .access
-        .as_ref()
-        .unwrap()
-        .nodes
-        .iter()
-        .filter(|(_, n)| n.label() == Some("Volume"))
-        .filter_map(|(_, n)| n.bounds())
-        .map(|b| Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
-        .filter(|p| p.y > lanes_bottom)
-        .collect();
-    assert_eq!(faders.len(), 3, "the master and two tracks");
-    let track = faders.iter().copied().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
-    h.drag(track, track + Vec2::new(0.0, 30.0));
-    let project = &h.app.session.project;
-    assert_eq!(project.track(first).unwrap().volume_db, 0.0);
-    assert!(project.track(second).unwrap().volume_db < 0.0);
 }
 
 #[test]

@@ -201,15 +201,14 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, if recording { "Stop recording" } else { "Record idea" }, key(Action::RecordIdea), true) {
                     app.record_idea();
                 }
-                let selected = app.session.selected_track;
-                // With several selected it says which one it deletes.
-                let several = app.session.selected_tracks().len() > 1;
-                let name = selected.filter(|_| several).and_then(|t| app.session.project.track(t)).map(|t| t.name.clone());
-                let delete = name.map_or_else(|| "Delete selected track".to_string(), |name| format!("Delete track {name}"));
-                if item(ui, &delete, "", selected.is_some() && app.recording_from.is_none()) {
-                    if let Some(track) = selected {
-                        app.delete_track(track);
-                    }
+                let chosen = app.session.selected_tracks();
+                let targets: Vec<_> = app.session.project.tracks.iter().map(|t| t.id).filter(|t| chosen.contains(t)).collect();
+                let delete = match targets.len() {
+                    0 | 1 => "Delete selected track".to_string(),
+                    n => format!("Delete {n} selected tracks"),
+                };
+                if item(ui, &delete, "", !targets.is_empty() && app.recording_from.is_none()) {
+                    app.delete_tracks(&targets);
                 }
                 if item(ui, "Master effects...", "", true) {
                     app.fx_window = Some(None);
@@ -384,16 +383,20 @@ fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
         app.seek(0.0);
         app.view.scroll = 0.0;
     }
-    if controls::round(ui, Icon::Stop, size, quiet(false), &app.keys.hint("Stop", Action::PlayStop)).clicked() {
+    if controls::round(ui, Icon::Stop, size, quiet(false), &app.keys.hint("Stop, back to where it started", Action::PlayStop)).clicked() {
         if app.playing {
             app.toggle_play();
         }
     }
     let recording = app.recording_from.is_some();
     let playing = app.playing && !recording;
-    let (icon, words, action) = if playing { (Icon::Pause, "Pause, back to where it started", Action::Pause) } else { (Icon::Play, "Play", Action::PlayStop) };
+    let (icon, words, action) = if playing { (Icon::Pause, "Pause where it is", Action::Pause) } else { (Icon::Play, "Play", Action::PlayStop) };
     if controls::round(ui, icon, 48.0, Tone::Main, &app.keys.hint(words, action)).clicked() {
-        app.toggle_play();
+        if playing {
+            app.pause();
+        } else {
+            app.toggle_play();
+        }
     }
     let hint = app.keys.hint("Record armed tracks", Action::Record);
     if controls::round(ui, Icon::Record, size, Tone::Record { on: recording }, &hint).clicked() {
