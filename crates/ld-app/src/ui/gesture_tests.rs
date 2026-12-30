@@ -3127,7 +3127,7 @@ fn a_sampler_takes_a_short_sound_into_the_project_and_turns_a_long_one_down() {
     let long = folder.0.join("library").join("long.wav");
     let minute = AudioData::new(vec![vec![0.1; RATE as usize * 61]], RATE);
     ld_media::write_wav(&long, &minute, ld_media::WavFormat::Pcm16).unwrap();
-    h.app.choose_sample(sampler, long);
+    h.app.choose_sample(sampler, long, false);
     wait_until(&mut h, "reading the long sound", |h| h.app.status.as_ref().is_some_and(|s| s.2));
     let (message, ..) = h.app.status.clone().unwrap();
     assert!(message.contains("long.wav is 1:01 long") && message.contains("up to a minute"), "{message}");
@@ -3137,7 +3137,7 @@ fn a_sampler_takes_a_short_sound_into_the_project_and_turns_a_long_one_down() {
 
     let kick = folder.0.join("library").join("kick.wav");
     ld_media::write_wav(&kick, &AudioData::new(vec![vec![0.5; RATE as usize / 4]], RATE), ld_media::WavFormat::Pcm16).unwrap();
-    h.app.choose_sample(sampler, kick);
+    h.app.choose_sample(sampler, kick, false);
     wait_until(&mut h, "reading the kick", |h| h.app.session.project.fx_slot(sampler).unwrap().sample.is_some());
     let project = &h.app.session.project;
     let media = project.media(project.fx_slot(sampler).unwrap().sample.unwrap()).unwrap();
@@ -3376,3 +3376,4 @@ fn escape_closes_an_open_menu_and_leaves_the_loop() {
 
 mod piano_lane;
 mod instruments;
+mod sampler;

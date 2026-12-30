@@ -2,7 +2,7 @@
 //! parameter list, so new effects need no UI code.
 
 use super::controls::{self, Btn, Icon, Tone};
-use super::{App, automation, sounds, theme};
+use super::{App, automation, sampler, sounds, theme};
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use ld_core::{AutoTarget, FxId, FxSlot, Project, TrackId};
 use ld_dsp::{ParamSpec, Scale};
@@ -338,10 +338,13 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
                 .collect()
         })
         .unwrap_or_default();
-    let sample = app.fx_selected.and_then(|id| sample_file(app, id));
+    let files = app
+        .fx_selected
+        .filter(|&id| app.session.project.fx_slot(id).is_some_and(|s| s.kind == SAMPLER))
+        .map(|id| sampler::gather(app, id));
+    let mut files_asked = None;
     let project_sounds = app.session.project.sounds.clone();
     let mut sound_asked = None;
-    let mut choose_sample = false;
     let mut toggle = None;
     let Some(slot) = app
         .session
@@ -372,12 +375,16 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         sound_asked = sounds::rows(ui, slot.id, spec, &values, &app.settings.my_sounds, &project_sounds, column, COLUMN_GAP);
         ui.add_space(8.0);
     }
-    if slot.kind == SAMPLER {
-        choose_sample = sample_row(ui, sample.as_ref(), column);
+    if let Some(files) = &files {
+        files_asked = sampler::section(ui, slot.id, files, column, COLUMN_GAP);
     }
     let values = spec.resolve_params(&slot.params);
     egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([COLUMN_GAP, 8.0]).show(ui, |ui| {
         for (param, current) in spec.params.iter().zip(values) {
+            // A sampler's root is set with each of its files.
+            if slot.kind == SAMPLER && param.id == "root" {
+                continue;
+            }
             if spec.instrument && ld_dsp::PLAYING.first() == Some(&param.id) {
                 sounds::playing_heading(ui);
             }
@@ -414,11 +421,8 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     if let Some(asked) = sound_asked {
         sounds::apply(app, id, asked);
     }
-    if choose_sample {
-        let picked = rfd::FileDialog::new().add_filter("Audio files", ld_media::IMPORT_EXTENSIONS).pick_file();
-        if let Some(path) = picked {
-            app.choose_sample(id, path);
-        }
+    if let Some(asked) = files_asked {
+        sampler::apply(app, id, asked);
     }
 }
 
@@ -426,67 +430,6 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
 const COLUMN_GAP: f32 = 14.0;
 
 const SAMPLER: &str = "sampler";
-
-/// What the panel says about a sampler's sound file.
-struct SampleFile {
-    name: String,
-    seconds: f64,
-    lost: bool,
-    loading: bool,
-}
-
-fn sample_file(app: &App, id: FxId) -> Option<SampleFile> {
-    let project = &app.session.project;
-    let media = project.media(project.fx_slot(id)?.sample?)?;
-    Some(SampleFile {
-        name: media.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-        seconds: media.duration,
-        lost: app.failed.contains_key(&media.path) || !media.path.is_file(),
-        loading: app.loading.contains(&media.path),
-    })
-}
-
-/// The sampler's sound: its file, and a button to choose another. `column` is
-/// how wide the names of the settings below are. True when the button is pressed.
-fn sample_row(ui: &mut Ui, sample: Option<&SampleFile>, column: f32) -> bool {
-    let mut choose = false;
-    let row = Vec2::new(ui.available_width(), 34.0);
-    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-        let name = ui.scope(|ui| controls::name(ui, "Sound file")).response.rect.width();
-        ui.add_space((column - name).max(0.0) + COLUMN_GAP - ui.spacing().item_spacing.x);
-        // The button keeps its place at the end, and a long name gives way.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if sample.is_some() { "Change..." } else { "Choose..." };
-            choose = ui
-                .add(Btn::soft(label).height(30.0))
-                .on_hover_text("A sound up to a minute long. Wren copies it into the project folder.")
-                .clicked();
-            let note = sample.map(|file| {
-                if file.lost {
-                    "not found".to_string()
-                } else if file.loading {
-                    "reading...".to_string()
-                } else {
-                    format!("{:.1} s", file.seconds)
-                }
-            });
-            if let Some(note) = note {
-                ui.label(RichText::new(note).color(theme::c().dim));
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| match sample {
-                Some(file) => ui.add(egui::Label::new(controls::strong(&file.name)).truncate()),
-                None => ui.label(RichText::new("None yet").color(theme::c().dim)),
-            });
-        });
-    });
-    ui.label(
-        RichText::new("Plays the file at its own pitch on the Root note. Turn off Follow keys for drums.")
-            .color(theme::c().dim)
-            .small(),
-    );
-    ui.add_space(6.0);
-    choose
-}
 
 /// Picks the track whose sound drives an effect. `owner` is the track the
 /// effect is on, `None` for the master. `column` is how wide the names of the

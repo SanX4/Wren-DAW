@@ -319,8 +319,15 @@ works on audio tracks: turn it off to record notes on an instrument track.
    sound as they did. Choosing a sound keeps both settings.
 5. To play a sound file from the keys, open the track's menu and choose
    **Instrument > Sampler**, then **Choose...** a file of up to a minute. On its
-   **Root note** it plays as recorded. Switch off **Follow keys** for drums, so
+   **Root** it plays as recorded. Switch off **Follow keys** for drums, so
    every key plays it the same, and set **Plays** to **To the end** for a one-shot.
+   **Add file...** plays more files beside it. Give each the **Keys** that play
+   it, for a file per range of keys, and the **Velocity**, how hard they are
+   played, for a soft and a loud take of the same note. Where two files share a
+   key and velocity, both play. Switch on **Loop** to go round part of a file
+   while the note is held, from and to the times shown; let go, it goes on
+   round as it fades over the **Release**. **Remove file** takes a file away from the sampler; the file
+   stays in the project folder until **File > Clean up project folder** offers it.
 6. To use a plugin, open the track's menu and choose **Instrument**. The same
    menu goes back to the synth.
 7. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio

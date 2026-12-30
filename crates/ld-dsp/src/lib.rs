@@ -87,6 +87,24 @@ pub trait Effect: Send {
     /// Gives a sampler the sound it plays. Called before it first runs, never
     /// on the audio thread. Other effects ignore it.
     fn set_sample(&mut self, _sample: Option<Arc<dyn SampleSource>>) {}
+
+    /// For a sampler with several files: each file with the keys and
+    /// velocities it plays. Given before it first runs, in place of
+    /// [`Effect::set_sample`].
+    fn set_zones(&mut self, _zones: Vec<Zone>) {}
+}
+
+/// One of a sampler's files, with the keys and velocities that play it.
+#[derive(Clone)]
+pub struct Zone {
+    pub sound: Arc<dyn SampleSource>,
+    /// The key that plays it as recorded; none takes the sampler's Root note.
+    pub root: Option<u8>,
+    /// The lowest and highest key, and velocity, that play it.
+    pub keys: (u8, u8),
+    pub velocities: (u8, u8),
+    /// Where it loops while it sounds, from and to, in frames.
+    pub looped: Option<(f64, f64)>,
 }
 
 /// Audio a sampler plays: in memory, at the engine's sample rate.

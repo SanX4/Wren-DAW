@@ -5,12 +5,15 @@
 //! sampler, it follows volume, pan, expression, and the mod wheel and
 //! aftertouch as vibrato.
 //!
-//! The sound is handed in, in memory and at the engine's rate, before the
-//! sampler first runs (see [`Effect::set_sample`]).
+//! It can also play several files, each on keys and velocities of its own
+//! (zones and velocity layers), and loop part of a file while a note sounds.
+//!
+//! The sounds are handed in, in memory and at the engine's rate, before the
+//! sampler first runs (see [`Effect::set_sample`] and [`Effect::set_zones`]).
 
 use crate::synth::{balance, pan_of};
 use crate::util::{Smoothed, db_to_gain};
-use crate::{Effect, ParamSpec, SampleSource, Scale};
+use crate::{Effect, ParamSpec, SampleSource, Scale, Zone};
 use std::sync::Arc;
 
 /// The names of the 128 MIDI notes, middle C being C4.
@@ -73,11 +76,23 @@ struct Voice {
     pedalled: bool,
     /// Its key's aftertouch, 0 to 1.
     touch: f64,
+    /// Which of the sampler's files it plays.
+    zone: usize,
 }
 
 impl Voice {
-    const SILENT: Voice =
-        Voice { pitch: 0, gain: 0.0, at: 0.0, step: 1.0, level: 0.0, stage: Stage::Off, age: 0, pedalled: false, touch: 0.0 };
+    const SILENT: Voice = Voice {
+        pitch: 0,
+        gain: 0.0,
+        at: 0.0,
+        step: 1.0,
+        level: 0.0,
+        stage: Stage::Off,
+        age: 0,
+        pedalled: false,
+        touch: 0.0,
+        zone: 0,
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -89,7 +104,8 @@ struct Event {
 
 pub(crate) struct Sampler {
     sample_rate: f32,
-    sound: Option<Arc<dyn SampleSource>>,
+    /// The files it plays: one, on every key, for a sampler with one file.
+    zones: Vec<Zone>,
     root: f32,
     follow: bool,
     to_the_end: bool,
@@ -129,7 +145,7 @@ impl Sampler {
         };
         Box::new(Sampler {
             sample_rate,
-            sound: None,
+            zones: Vec::new(),
             root: 60.0,
             follow: true,
             to_the_end: false,
@@ -161,21 +177,31 @@ impl Sampler {
         1.0 / (ms * 0.001 * self.sample_rate).max(1.0)
     }
 
+    /// How long the longest file that does not loop is, in frames.
     fn frames(&self) -> usize {
-        self.sound.as_ref().map_or(0, |s| s.left().len())
+        self.zones.iter().filter(|z| z.looped.is_none()).map(|z| z.sound.left().len()).max().unwrap_or(0)
     }
 
+    /// Starts a note in each file that plays this key at this velocity.
     fn start(&mut self, pitch: u8, velocity: u8) {
-        if self.start >= self.frames() as f64 {
-            return;
+        for zone in 0..self.zones.len() {
+            let z = &self.zones[zone];
+            let plays = (z.keys.0..=z.keys.1).contains(&pitch) && (z.velocities.0..=z.velocities.1).contains(&velocity);
+            if plays && self.start < z.sound.left().len() as f64 {
+                let root = z.root.map_or(f64::from(self.root), f64::from);
+                self.start_voice(zone, root, pitch, velocity);
+            }
         }
+    }
+
+    fn start_voice(&mut self, zone: usize, root: f64, pitch: u8, velocity: u8) {
         self.started += 1;
         let slot = self
             .voices
             .iter()
             .position(|v| v.stage == Stage::Off)
             .unwrap_or_else(|| (0..VOICES).min_by_key(|&i| self.voices[i].age).unwrap_or(0));
-        let step = if self.follow { 2_f64.powf((f64::from(pitch) - f64::from(self.root)) / 12.0) } else { 1.0 };
+        let step = if self.follow { 2_f64.powf((f64::from(pitch) - root) / 12.0) } else { 1.0 };
         let velocity = f32::from(velocity.min(127)) / 127.0;
         self.voices[slot] = Voice {
             pitch,
@@ -187,15 +213,17 @@ impl Sampler {
             age: self.started,
             pedalled: false,
             touch: 0.0,
+            zone,
         };
     }
 
     fn stop(&mut self, pitch: u8) {
-        // A sound that plays to the end does not stop when the key is let go.
-        if self.to_the_end {
-            return;
-        }
-        for voice in self.voices.iter_mut().filter(|v| v.pitch == pitch && v.stage != Stage::Off) {
+        // A sound that plays to the end does not stop when the key is let go,
+        // unless it loops and would never end.
+        let zones = &self.zones;
+        let to_the_end = self.to_the_end;
+        let lasts = |v: &Voice| to_the_end && zones.get(v.zone).is_some_and(|z| z.looped.is_none());
+        for voice in self.voices.iter_mut().filter(|v| v.pitch == pitch && v.stage != Stage::Off && !lasts(v)) {
             if self.pedal {
                 voice.pedalled = true;
             } else {
@@ -281,7 +309,12 @@ impl Effect for Sampler {
     }
 
     fn set_sample(&mut self, sample: Option<Arc<dyn SampleSource>>) {
-        self.sound = sample;
+        let whole = |sound| Zone { sound, root: None, keys: (0, 127), velocities: (0, 127), looped: None };
+        self.set_zones(sample.into_iter().map(whole).collect());
+    }
+
+    fn set_zones(&mut self, zones: Vec<Zone>) {
+        self.zones = zones;
         self.voices = [Voice::SILENT; VOICES];
     }
 
@@ -317,14 +350,14 @@ impl Effect for Sampler {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         let mut next = 0;
-        let sound = self.sound.clone();
         for i in 0..frames {
             while next < self.pending && self.events[next].offset <= i {
                 self.apply(self.events[next]);
                 next += 1;
             }
-            let Some(sound) = &sound else { continue };
-            let (l, r) = (sound.left(), sound.right());
+            if self.zones.is_empty() {
+                continue;
+            }
             // The mod wheel and aftertouch wobble the pitch; a key's own
             // pressure only its note's.
             let wheel = self.wheel.max(self.touch);
@@ -336,6 +369,11 @@ impl Effect for Sampler {
             }
             let (mut sum_left, mut sum_right) = (0.0, 0.0);
             for voice in self.voices.iter_mut().filter(|v| v.stage != Stage::Off) {
+                let Some(zone) = self.zones.get(voice.zone) else {
+                    voice.stage = Stage::Off;
+                    continue;
+                };
+                let (l, r) = (zone.sound.left(), zone.sound.right());
                 match voice.stage {
                     Stage::Attack => {
                         voice.level += self.attack;
@@ -359,6 +397,11 @@ impl Effect for Sampler {
                 let depth = wheel.max(voice.touch) * VIBRATO_SEMITONES;
                 let vibrato = if depth > 0.0 { 2_f64.powf(depth * wobble / 12.0) } else { 1.0 };
                 voice.at += voice.step * self.bend * vibrato;
+                if let Some((from, to)) = zone.looped.filter(|(from, to)| to > from) {
+                    while voice.at >= to {
+                        voice.at -= to - from;
+                    }
+                }
                 // The sound has ended.
                 if voice.at >= l.len() as f64 {
                     voice.stage = Stage::Off;
@@ -512,6 +555,47 @@ mod tests {
             assert!(moved.iter().zip(&plain_wave).any(|(a, b)| (a - b).abs() > 0.01), "{wobble:?} adds vibrato");
             assert_eq!(level(0.0, wobble).2, plain_wave);
         }
+    }
+
+    fn zone(hz: f32, amplitude: f32, seconds: f32, keys: (u8, u8), velocities: (u8, u8)) -> crate::Zone {
+        let tone: Arc<dyn SampleSource> = Arc::new(Tone(sine((seconds * SR as f32) as usize, hz, amplitude)));
+        crate::Zone { sound: tone, root: Some(60), keys, velocities, looped: None }
+    }
+
+    #[test]
+    fn each_file_plays_its_own_keys_and_velocities() {
+        let zones = || vec![zone(440.0, 0.5, 1.0, (0, 59), (1, 127)), zone(330.0, 0.1, 1.0, (60, 127), (1, 63)), zone(330.0, 0.5, 1.0, (60, 127), (64, 127))];
+        let mut s = make("sampler", &[]);
+        s.set_zones(zones());
+        s.note(0, 60, 127);
+        let loud = play(s.as_mut(), 12_000);
+        assert!((pitch(&loud) - 330.0).abs() < 6.0, "the upper keys' file: {} Hz", pitch(&loud));
+        assert!(peak(&loud[4800..]) > 0.4, "the hard layer");
+
+        let mut s = make("sampler", &[]);
+        s.set_zones(zones());
+        s.note(0, 60, 40);
+        assert!(peak(&play(s.as_mut(), 12_000)[4800..]) < 0.1 * 0.2, "the soft layer, played softly");
+
+        let mut s = make("sampler", &[]);
+        s.set_zones(zones());
+        s.note(0, 59, 127);
+        let low = play(s.as_mut(), 12_000);
+        assert!((pitch(&low) - 440.0 * 2_f32.powf(-1.0 / 12.0)).abs() < 6.0, "the lower keys' file, from its own root");
+    }
+
+    #[test]
+    fn a_loop_keeps_a_held_note_sounding_until_it_is_let_go() {
+        let mut short = zone(440.0, 0.5, 0.1, (0, 127), (1, 127));
+        short.looped = Some((0.02 * SR as f64, 0.08 * SR as f64));
+        let mut s = make("sampler", &[("release_ms", 10.0), ("plays", 1.0)]);
+        s.set_zones(vec![short]);
+        s.note(0, 60, 127);
+        play(s.as_mut(), SR as usize);
+        assert!(peak(&play(s.as_mut(), 2400)) > 0.3, "still sounding long after the file's end");
+        s.note(0, 60, 0);
+        play(s.as_mut(), 2400);
+        assert!(peak(&play(s.as_mut(), 1200)) < 1e-6, "a looped sound stops when let go, even one set to play to the end");
     }
 
     #[test]

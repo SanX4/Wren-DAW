@@ -7,6 +7,7 @@ pub mod install;
 pub mod loader;
 pub mod on_disk;
 pub mod recovery;
+pub mod sampler_files;
 pub mod session;
 pub mod settings;
 pub mod stretcher;

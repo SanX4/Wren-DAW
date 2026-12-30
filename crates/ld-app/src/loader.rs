@@ -24,8 +24,9 @@ pub enum Purpose {
     Song,
     /// A finished recording, and the loop it went round, if any.
     Take { track: TrackId, start: f64, looped: Option<(f64, f64)>, punch: Option<(f64, f64)> },
-    /// The sound the sampler `fx` plays.
-    Sample { fx: FxId },
+    /// The sound the sampler `fx` plays, or with `add`, one more beside those
+    /// it plays.
+    Sample { fx: FxId, add: bool },
 }
 
 #[derive(Clone, Debug)]

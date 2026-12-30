@@ -317,7 +317,9 @@ impl Project {
             (c.plays_held_notes && c.holds_notes_over_start())
                 || c.controls.iter().any(|k| matches!(k.number, CHANNEL_PRESSURE | PROGRAM | KEY_PRESSURE))
         });
-        midi || !self.sounds.is_empty() || self.tracks.iter().any(plays_differently_before_7)
+        midi || !self.sounds.is_empty()
+            || self.tracks.iter().any(plays_differently_before_7)
+            || self.fx_slots().any(|f| !f.zones.is_empty())
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.
@@ -344,6 +346,7 @@ impl Project {
             sidechain: None,
             instrument: true,
             sample: None,
+            zones: Vec::new(),
         };
         let t = self.track_mut(track)?;
         if t.has_instrument() {

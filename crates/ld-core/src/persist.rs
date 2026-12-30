@@ -297,6 +297,13 @@ pub(crate) fn sanitize(project: &mut Project) {
             // Only a track's first effect can be its instrument.
             slot.instrument &= index == 0;
             slot.sample = slot.sample.filter(|m| media_ids.contains(m));
+            slot.zones.retain(|z| media_ids.contains(&z.media));
+            for zone in &mut slot.zones {
+                zone.root = zone.root.min(127);
+                zone.keys = in_order(zone.keys, 127);
+                zone.velocities = in_order(zone.velocities, 127);
+                zone.looped = zone.looped.filter(|[from, to]| from.is_finite() && to.is_finite() && *from >= 0.0 && to > from);
+            }
         }
     }
     for slot in &mut project.master.fx {
@@ -360,6 +367,12 @@ pub(crate) fn sanitize(project: &mut Project) {
     }
     project.sanitize_song();
     project.next_id = project.next_id.max(highest.saturating_add(1));
+}
+
+/// A range with its ends at most `top`, the lower first.
+fn in_order((low, high): (u8, u8), top: u8) -> (u8, u8) {
+    let (low, high) = (low.min(top), high.min(top));
+    (low.min(high), low.max(high))
 }
 
 #[cfg(test)]
@@ -654,6 +667,35 @@ pub(crate) mod tests {
         project.media.clear();
         sanitize(&mut project);
         assert_eq!(project.fx_slot(sampler).unwrap().sample, None);
+    }
+
+    #[test]
+    fn a_sampler_with_several_files_needs_format_7_and_keeps_every_file() {
+        let dir = TempDir::new();
+        let file = dir.0.join("sampler.wren");
+        let mut project = Project::default();
+        let track = project.add_track("keys");
+        let sampler = project.set_instrument(track, "sampler", None).unwrap();
+        let soft = project.add_media(dir.0.join("Imported audio").join("soft.wav"), 2.0, 1, 48_000);
+        let hard = project.add_media(dir.0.join("Imported audio").join("hard.wav"), 2.0, 1, 48_000);
+        let zone = |media, velocities: (u8, u8), looped| SampleZone {
+            media,
+            root: 60,
+            keys: (0, 127),
+            velocities,
+            looped,
+        };
+        let zones = vec![zone(soft, (1, 63), None), zone(hard, (64, 127), Some([0.5, 1.5]))];
+        project.fx_slot_mut(sampler).unwrap().zones = zones.clone();
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would play none of the files");
+        let back = load(&file).unwrap();
+        assert_eq!(back.fx_slot(sampler).unwrap().zones, zones);
+        assert_eq!(crate::files::used_media(&back).len(), 2, "both files count as used, to collect and find");
+
+        project.media.retain(|m| m.id != soft);
+        sanitize(&mut project);
+        assert_eq!(project.fx_slot(sampler).unwrap().zones, [zones[1].clone()], "a file the project lost is dropped");
     }
 
     #[test]

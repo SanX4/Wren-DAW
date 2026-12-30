@@ -579,6 +579,28 @@ mod midi {
     }
 
     #[test]
+    fn a_sampler_plays_each_of_its_files_on_its_own_keys() {
+        let mut f = Fixture::new();
+        let track = f.project.add_track("sampler");
+        let sampler = f.project.set_instrument(track, "sampler", None).unwrap();
+        f.project.fx_slot_mut(sampler).unwrap().params = params(&[("release_ms", 1.0)]);
+        f.project.add_midi_clip_with(track, 0.0, 2.0, "m".into(), vec![note(48, 0.0, 0.5), note(72, 1.0, 0.5)]).unwrap();
+        let mut file = |hz: f32| {
+            let sound: Vec<f32> = (0..S).map(|i| (i as f32 * hz * std::f32::consts::TAU / SR as f32).sin() * 0.5).collect();
+            let (holder, clip) = f.track_with(sound, 0.0);
+            let media = f.project.clip(clip).unwrap().source.media().unwrap();
+            f.project.remove_track(holder);
+            media
+        };
+        let (low, high) = (file(300.0), file(500.0));
+        let zone = |media, root, keys| ld_core::SampleZone { media, root, keys, velocities: (1, 127), looped: None };
+        f.project.fx_slot_mut(sampler).unwrap().zones = vec![zone(low, 48, (0, 59)), zone(high, 72, (60, 127))];
+        let (left, _) = f.render_to(2.0);
+        assert!((pitch(&left[S / 20..S / 2 - S / 20]) - 300.0).abs() < 6.0, "the low file at its own root");
+        assert!((pitch(&left[S + S / 20..S + S / 2 - S / 20]) - 500.0).abs() < 6.0, "the high file at its own root");
+    }
+
+    #[test]
     fn an_instrument_needs_notes_and_notes_need_an_instrument() {
         let mut f = Fixture::new();
         let track = f.project.add_track("no instrument");

@@ -226,6 +226,30 @@ impl App {
             Some("fx") => {
                 self.fx_window = Some(self.session.project.tracks.first().map(|t| t.id));
             }
+            // The sampler on the first track with three files: two layers on the
+            // low keys and one, looped, above them.
+            Some("sampler") => {
+                let Some(track) = self.session.project.tracks.first().map(|t| t.id) else { return };
+                let folder = std::env::temp_dir().join("wren-screenshot-sampler");
+                let _ = std::fs::create_dir_all(&folder);
+                let rate = 48_000;
+                let mut files = Vec::new();
+                for (name, seconds) in [("Piano C3 soft.wav", 2.0), ("Piano C3 hard.wav", 2.0), ("Strings C5.wav", 4.0)] {
+                    let path = folder.join(name);
+                    let audio = ld_media::AudioData::new(vec![vec![0.0; (seconds * f64::from(rate)) as usize]], rate);
+                    let _ = ld_media::write_wav(&path, &audio, ld_media::WavFormat::Pcm16);
+                    files.push(self.session.project.add_media(path, seconds, 1, rate));
+                }
+                let Some(sampler) = self.session.set_instrument(track, "sampler", None) else { return };
+                let zone = |media, root, keys, velocities, looped| ld_core::SampleZone { media, root, keys, velocities, looped };
+                self.session.set_sampler_files(sampler, vec![
+                    zone(files[0], 48, (0, 59), (1, 80), None),
+                    zone(files[1], 48, (0, 59), (81, 127), None),
+                    zone(files[2], 72, (60, 127), (1, 127), Some([0.5, 3.5])),
+                ]);
+                self.fx_window = Some(Some(track));
+                self.fx_selected = Some(sampler);
+            }
             // The synth on the first track, with a sound of the user's chosen and
             // one that only the project has.
             Some("synth") => {
