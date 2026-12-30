@@ -319,8 +319,11 @@ they do for any clip.
 
 A MIDI item is a clip whose source is `ClipSource::Midi`; its notes are in
 `Clip::notes` (`ld-core/src/midi.rs`), timed in the item's own time like
-`offset`, so trimming, splitting and slipping need nothing new. Only notes that
-start inside the item are heard, cut at its end (`Clip::heard_notes`). The
+`offset`, so trimming, splitting and slipping need nothing new. Notes that
+start inside the item are heard, cut at its end (`Clip::heard_notes`). A note
+that starts before the item and is still held at its start is heard from the
+start when `Clip::plays_held_notes` is set. New MIDI items set it; items saved
+by earlier builds do not have it, so they leave such notes out as before. The
 instrument is the first effect on the track, marked `FxSlot::instrument`;
 `move_fx` keeps it first and loading drops the mark anywhere else. `Effect` has
 `note`, `midi` (any other message) and `notes_off`, which the built-in synth
@@ -333,9 +336,14 @@ its `FxKey`, so a new sound makes a new instance and the audio thread never
 swaps buffers.
 
 The sustain pedal, pitch bend and controllers are `Clip::controls`, one value
-at a time each, number 128 being the pitch wheel. `Clip::heard_controls` sets
+at a time each. Numbers 0 to 127 are controllers; 128 is the pitch wheel, 129
+channel aftertouch, 130 the program and 131 key aftertouch, whose value holds
+the key above the pressure (`midi::key_pressure`). `Clip::heard_controls` sets
 at the item's start what was set before the part that plays, and lets go at its
-end of what is still held (`Control::rest`).
+end of what is still held (`Control::rest`). A program has no rest and stays;
+key aftertouch belongs to one note, so it is neither carried to a start nor
+chased. The piano roll's lane (`ui/piano/lane.rs`) shows velocity or one
+number at a time and edits its points like an automation lane.
 
 The graph compiles each track's notes and controls to sample-exact `MidiEvent`s.
 The processor sends those in each block to the track's effects, with their
@@ -348,7 +356,9 @@ and wheels go too. A keyboard (`ld-engine/src/midi_in.rs`, through midir) feeds
 the next block, and while capturing each is written back with the song position
 it was heard at, after the pedal and wheel already held when capturing began.
 The editor pairs the notes when recording stops (`pair_notes`). Projects with
-MIDI items are format 4, and format 6 with controls.
+MIDI items are format 4, and format 6 with controls. Format 7 is needed by an
+item that plays a note held over its start, and by aftertouch or program
+changes (`Project::needs_format_7`).
 
 The piano roll is `ld-app/src/ui/piano.rs`. While it has been clicked in, it
 takes Delete, select all, copy, cut, paste and Escape before the timeline does.

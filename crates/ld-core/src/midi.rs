@@ -4,8 +4,10 @@
 //! A MIDI item is a clip whose source is [`ClipSource::Midi`]. Its notes are
 //! kept in [`Clip::notes`], timed in the item's own time like the audio of an
 //! audio item: a note at `start` is heard at `clip.start + start - clip.offset`,
-//! and only while it is inside the item. The instrument is the first effect on
-//! the track, marked [`FxSlot::instrument`].
+//! and only while it is inside the item. A note that starts before the item's
+//! start and is still held there is heard from the start, in items that
+//! [`Clip::plays_held_notes`]: every item made since Wren 0.12. The instrument
+//! is the first effect on the track, marked [`FxSlot::instrument`].
 
 use crate::model::*;
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,15 @@ impl Note {
 
 /// Pitch bend's number among the [`Control`]s. 0 to 127 are MIDI controllers.
 pub const PITCH_BEND: u8 = 128;
+/// Channel aftertouch: how hard keys are pressed down once they are down.
+pub const CHANNEL_PRESSURE: u8 = 129;
+/// A program change: which of its sounds an instrument plays.
+pub const PROGRAM: u8 = 130;
+/// Key aftertouch, the same for one key. Its value holds the key too: see
+/// [`key_pressure`].
+pub const KEY_PRESSURE: u8 = 131;
+/// How many control numbers there are.
+pub const CONTROL_NUMBERS: usize = KEY_PRESSURE as usize + 1;
 /// The controller numbers the program itself knows.
 pub const MOD_WHEEL: u8 = 1;
 pub const EXPRESSION: u8 = 11;
@@ -53,14 +64,21 @@ pub const SUSTAIN_PEDAL: u8 = 64;
 /// Pitch bend with the wheel let go. It goes from 0 to 16383.
 pub const BEND_CENTRE: u16 = 8192;
 
+/// The value of a [`KEY_PRESSURE`] control: the key and how hard it is
+/// pressed, each 0 to 127.
+pub fn key_pressure(key: u8, pressure: u8) -> u16 {
+    u16::from(key & 0x7F) << 7 | u16::from(pressure & 0x7F)
+}
+
 /// The sustain pedal, the pitch wheel or another controller moved to a value.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Control {
     /// In the item's own time, in seconds.
     pub time: f64,
-    /// A MIDI controller, 0 to 127, or [`PITCH_BEND`].
+    /// A MIDI controller, 0 to 127, [`PITCH_BEND`], [`CHANNEL_PRESSURE`],
+    /// [`PROGRAM`] or [`KEY_PRESSURE`].
     pub number: u8,
-    /// 0 to 127, or 0 to 16383 for pitch bend.
+    /// 0 to 127, or 0 to 16383 for pitch bend and key pressure.
     pub value: u16,
 }
 
@@ -69,7 +87,7 @@ impl Control {
     /// notes sound. Others keep whatever they were last set to.
     pub fn rest(number: u8) -> Option<u16> {
         match number {
-            MOD_WHEEL | SUSTAIN_PEDAL => Some(0),
+            MOD_WHEEL | SUSTAIN_PEDAL | CHANNEL_PRESSURE => Some(0),
             EXPRESSION => Some(127),
             PITCH_BEND => Some(BEND_CENTRE),
             _ => None,
@@ -78,31 +96,40 @@ impl Control {
 
     /// Kept in range. `None` for a time or number that means nothing.
     pub fn sanitized(mut self) -> Option<Control> {
-        if !self.time.is_finite() || self.number > PITCH_BEND {
+        if !self.time.is_finite() || usize::from(self.number) >= CONTROL_NUMBERS {
             return None;
         }
         self.time = self.time.max(0.0);
-        self.value = self.value.min(if self.number == PITCH_BEND { 16383 } else { 127 });
+        self.value = self.value.min(if matches!(self.number, PITCH_BEND | KEY_PRESSURE) { 16383 } else { 127 });
         Some(self)
     }
 
     /// The MIDI message on channel 1 that says this.
+    /// A message of two bytes has a third that is 0.
     pub fn message(&self) -> [u8; 3] {
-        if self.number == PITCH_BEND {
-            [0xE0, (self.value & 0x7F) as u8, (self.value >> 7 & 0x7F) as u8]
-        } else {
-            [0xB0, self.number & 0x7F, (self.value & 0x7F) as u8]
+        let (low, high) = ((self.value & 0x7F) as u8, (self.value >> 7 & 0x7F) as u8);
+        match self.number {
+            PITCH_BEND => [0xE0, low, high],
+            CHANNEL_PRESSURE => [0xD0, low, 0],
+            PROGRAM => [0xC0, low, 0],
+            KEY_PRESSURE => [0xA0, high, low],
+            number => [0xB0, number & 0x7F, low],
         }
     }
 
-    /// What a controller or pitch bend message says, on any channel.
+    /// What a controller, pitch bend, aftertouch or program change message
+    /// says, on any channel.
     pub fn from_message([status, first, second]: [u8; 3], time: f64) -> Option<Control> {
         let (first, second) = (first & 0x7F, second & 0x7F);
-        match status & 0xF0 {
-            0xB0 => Some(Control { time, number: first, value: u16::from(second) }),
-            0xE0 => Some(Control { time, number: PITCH_BEND, value: u16::from(second) << 7 | u16::from(first) }),
-            _ => None,
-        }
+        let (number, value) = match status & 0xF0 {
+            0xB0 => (first, u16::from(second)),
+            0xE0 => (PITCH_BEND, u16::from(second) << 7 | u16::from(first)),
+            0xD0 => (CHANNEL_PRESSURE, u16::from(first)),
+            0xC0 => (PROGRAM, u16::from(first)),
+            0xA0 => (KEY_PRESSURE, key_pressure(first, second)),
+            _ => return None,
+        };
+        Some(Control { time, number, value })
     }
 }
 
@@ -170,28 +197,37 @@ impl Clip {
 
     /// The notes that are heard, with their start and end on the timeline,
     /// cut to the item's edges. A note that begins before the item's start is
-    /// not heard.
+    /// heard from there if the item [`Clip::plays_held_notes`], and not at all
+    /// otherwise.
     pub fn heard_notes(&self) -> impl Iterator<Item = (Note, f64, f64)> + '_ {
         let (from, to) = (self.offset, self.offset + self.length);
-        self.notes.iter().filter(move |n| n.start >= from && n.start < to).map(move |n| {
-            let on = self.start + (n.start - self.offset);
+        let held = self.plays_held_notes;
+        let heard = move |n: &&Note| n.start < to && (n.start >= from || held && n.end() > from);
+        self.notes.iter().filter(heard).map(move |n| {
+            let on = self.start + (n.start.max(from) - self.offset);
             let off = self.start + (n.end().min(to) - self.offset);
             (*n, on, off)
         })
     }
 
+    /// Whether a note held over the item's start is heard from there.
+    pub fn holds_notes_over_start(&self) -> bool {
+        self.notes.iter().any(|n| n.start < self.offset && n.end() > self.offset)
+    }
+
     /// The controls that are heard. What was set before the part of the item
     /// that plays is set at its start, and what is still held at its end (the
-    /// pedal, a bent wheel) is let go there.
+    /// pedal, a bent wheel) is let go there. Key pressure before the start is
+    /// left there, with the notes it belonged to.
     pub fn heard_controls(&self) -> Vec<HeardControl> {
         if self.controls.is_empty() {
             return Vec::new();
         }
         let (from, to) = (self.offset, self.offset + self.length);
         // The last value of each number, to set at the start and end with.
-        let mut held: [Option<Control>; PITCH_BEND as usize + 1] = [None; PITCH_BEND as usize + 1];
+        let mut held: [Option<Control>; CONTROL_NUMBERS] = [None; CONTROL_NUMBERS];
         let first = self.controls.partition_point(|c| c.time <= from);
-        for control in &self.controls[..first] {
+        for control in self.controls[..first].iter().filter(|c| c.number != KEY_PRESSURE) {
             if let Some(slot) = held.get_mut(usize::from(control.number)) {
                 *slot = Some(*control);
             }
@@ -204,7 +240,7 @@ impl Clip {
             }
             heard.push(at(*control, self.start + (control.time - self.offset), false));
         }
-        for control in held.iter().flatten() {
+        for control in held.iter().flatten().filter(|c| c.number != KEY_PRESSURE) {
             if let Some(rest) = Control::rest(control.number).filter(|&rest| rest != control.value) {
                 heard.push(at(Control { value: rest, ..*control }, self.start + self.length, true));
             }
@@ -248,6 +284,7 @@ impl Project {
             part: None,
             notes,
             controls: Vec::new(),
+            plays_held_notes: true,
             source: ClipSource::Midi,
         };
         self.track_mut(track)?.clips.push(clip);
@@ -270,6 +307,16 @@ impl Project {
         sort_controls(&mut controls);
         clip.controls = controls;
         true
+    }
+
+    /// Whether a build that reads up to format 6 would play or keep this
+    /// project differently: a MIDI item plays a note held over its start, or
+    /// holds aftertouch or a program change.
+    pub fn needs_format_7(&self) -> bool {
+        self.tracks.iter().flat_map(|t| &t.clips).any(|c| {
+            (c.plays_held_notes && c.holds_notes_over_start())
+                || c.controls.iter().any(|k| matches!(k.number, CHANNEL_PRESSURE | PROGRAM | KEY_PRESSURE))
+        })
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.
@@ -445,6 +492,72 @@ mod tests {
             assert_eq!(Control::from_message(message, 1.0), Some(control));
         }
         assert_eq!(Control::from_message([0x90, 60, 1], 0.0), None, "a note is not a control");
+    }
+
+    #[test]
+    fn a_note_held_over_a_new_items_start_is_heard_from_there() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let c = p.add_midi_clip_with(t, 10.0, 4.0, "m".into(), vec![note(60, 0.0, 2.0), note(62, 0.25, 0.5)]).unwrap();
+        assert!(p.clip(c).unwrap().plays_held_notes, "a new item plays them");
+        p.clip_mut(c).unwrap().offset = 0.75;
+        let heard: Vec<(u8, f64, f64)> = p.clip(c).unwrap().heard_notes().map(|(n, on, off)| (n.pitch, on, off)).collect();
+        assert_eq!(heard, [(60, 10.0, 11.25)], "the long note from the start; the short one ends just as it begins");
+
+        // Split, the note goes on sounding in the right half.
+        p.clip_mut(c).unwrap().offset = 0.0;
+        let right = p.split_clip(c, 11.0).unwrap();
+        let heard: Vec<(u8, f64, f64)> = p.clip(right).unwrap().heard_notes().map(|(n, on, off)| (n.pitch, on, off)).collect();
+        assert_eq!(heard, [(60, 11.0, 12.0)]);
+    }
+
+    #[test]
+    fn an_item_from_an_older_wren_still_leaves_such_a_note_out() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let c = p.add_midi_clip_with(t, 10.0, 4.0, "m".into(), vec![note(60, 0.0, 2.0)]).unwrap();
+        let clip = p.clip_mut(c).unwrap();
+        clip.plays_held_notes = false;
+        clip.offset = 0.75;
+        assert_eq!(p.clip(c).unwrap().heard_notes().count(), 0);
+        assert!(!p.needs_format_7(), "nothing new is used");
+        p.clip_mut(c).unwrap().plays_held_notes = true;
+        assert!(p.needs_format_7(), "an older build would leave the note out");
+        p.clip_mut(c).unwrap().offset = 0.0;
+        assert!(!p.needs_format_7(), "no note is held over the start, so it sounds the same anywhere");
+    }
+
+    #[test]
+    fn aftertouch_and_program_changes_go_to_midi_and_back() {
+        let at = |number, value| Control { time: 1.0, number, value };
+        for (control, message) in [
+            (at(CHANNEL_PRESSURE, 90), [0xD0, 90, 0]),
+            (at(PROGRAM, 5), [0xC0, 5, 0]),
+            (at(KEY_PRESSURE, key_pressure(61, 70)), [0xA0, 61, 70]),
+        ] {
+            assert_eq!(control.message(), message);
+            assert_eq!(Control::from_message(message, 1.0), Some(control));
+        }
+        assert_eq!(Control::from_message([0xD3, 90, 0], 1.0), Some(at(CHANNEL_PRESSURE, 90)), "any channel");
+        assert_eq!(at(KEY_PRESSURE, 60000).sanitized().unwrap().value, 16383);
+        assert_eq!(at(PROGRAM, 900).sanitized().unwrap().value, 127);
+        assert_eq!(at(KEY_PRESSURE + 1, 1).sanitized(), None);
+        assert_eq!(Control::rest(CHANNEL_PRESSURE), Some(0));
+        assert_eq!(Control::rest(PROGRAM), None, "a sound chosen stays chosen");
+    }
+
+    #[test]
+    fn a_program_is_chosen_at_the_items_start_and_key_pressure_is_not_carried_in() {
+        let at = |time: f64, number: u8, value: u16| Control { time, number, value };
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let c = p.add_midi_clip_with(t, 10.0, 4.0, "m".into(), Vec::new()).unwrap();
+        p.set_controls(c, vec![at(0.0, PROGRAM, 12), at(0.2, KEY_PRESSURE, key_pressure(60, 50)), at(0.3, CHANNEL_PRESSURE, 40)]);
+        p.clip_mut(c).unwrap().offset = 1.0;
+        let heard: Vec<(f64, u8, u16, bool)> =
+            p.clip(c).unwrap().heard_controls().into_iter().map(|h| (h.at, h.control.number, h.control.value, h.reset)).collect();
+        assert_eq!(heard, [(10.0, CHANNEL_PRESSURE, 40, false), (10.0, PROGRAM, 12, false), (14.0, CHANNEL_PRESSURE, 0, true)]);
+        assert!(p.needs_format_7(), "an older build would drop them");
     }
 
     #[test]

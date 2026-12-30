@@ -140,6 +140,7 @@ impl Project {
             part: None,
             notes: Vec::new(),
             controls: Vec::new(),
+            plays_held_notes: false,
             source,
         };
 

@@ -1,5 +1,6 @@
-//! Reads standard MIDI files (`.mid`): their notes, sustain pedal, pitch bend
-//! and controllers, timed in seconds through the file's tempo changes.
+//! Reads standard MIDI files (`.mid`): their notes, sustain pedal, pitch bend,
+//! controllers, aftertouch and program changes, timed in seconds through the
+//! file's tempo changes.
 
 use crate::MediaError;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -21,16 +22,24 @@ pub struct FileNote {
 }
 
 /// Pitch bend's number among the [`FileControl`]s. 0 to 127 are controllers.
+/// The numbers are the same as `ld_core::midi`'s.
 pub const PITCH_BEND: u8 = 128;
+/// Channel aftertouch.
+pub const CHANNEL_PRESSURE: u8 = 129;
+/// A program change.
+pub const PROGRAM: u8 = 130;
+/// Key aftertouch, with the key in the value: `key << 7 | pressure`.
+pub const KEY_PRESSURE: u8 = 131;
 
 /// The pedal, pitch wheel or a controller moving.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FileControl {
     /// Seconds from the start of the file.
     pub time: f64,
-    /// A MIDI controller, or [`PITCH_BEND`].
+    /// A MIDI controller, [`PITCH_BEND`], [`CHANNEL_PRESSURE`], [`PROGRAM`] or
+    /// [`KEY_PRESSURE`].
     pub number: u8,
-    /// 0 to 127, or 0 to 16383 for pitch bend.
+    /// 0 to 127, or 0 to 16383 for pitch bend and key pressure.
     pub value: u16,
 }
 
@@ -190,6 +199,9 @@ fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
                     // Controllers from 120 up change how a device listens.
                     0xB0 if key < 120 => controls.entry(channel).or_default().push((tick, key, u16::from(value))),
                     0xE0 => controls.entry(channel).or_default().push((tick, PITCH_BEND, u16::from(value) << 7 | u16::from(key))),
+                    0xD0 => controls.entry(channel).or_default().push((tick, CHANNEL_PRESSURE, u16::from(key))),
+                    0xC0 => controls.entry(channel).or_default().push((tick, PROGRAM, u16::from(key))),
+                    0xA0 => controls.entry(channel).or_default().push((tick, KEY_PRESSURE, u16::from(key) << 7 | u16::from(value))),
                     _ => {}
                 }
             }
@@ -418,6 +430,23 @@ mod tests {
         assert_eq!(
             midi.parts[0].controls,
             vec![control(0.0, 64, 127), control(0.25, PITCH_BEND, 12288), control(0.5, 1, 30), control(1.0, 64, 0)]
+        );
+    }
+
+    #[test]
+    fn aftertouch_and_program_changes_are_read() {
+        let notes = track(&[
+            (0, &[0xC2, 5]),
+            (0, &[0x92, 60, 90]),
+            (240, &[0xD2, 80]),
+            (0, &[0xA2, 60, 40]),
+            (240, &[0x82, 60, 0]),
+        ]);
+        let midi = parse_midi(&file(0, 480, &[notes])).unwrap();
+        let control = |time, number, value| FileControl { time, number, value };
+        assert_eq!(
+            midi.parts[0].controls,
+            vec![control(0.0, PROGRAM, 5), control(0.25, CHANNEL_PRESSURE, 80), control(0.25, KEY_PRESSURE, 60 << 7 | 40)]
         );
     }
 

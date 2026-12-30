@@ -33,7 +33,13 @@ const CHANGES_PER_BLOCK: usize = 64;
 const BYPASSED_FRAMES: usize = 32;
 /// The controls let go again when every note is: those that change how notes
 /// sound while they are held.
-const LET_GO: [u8; 4] = [ld_core::midi::SUSTAIN_PEDAL, ld_core::midi::PITCH_BEND, ld_core::midi::MOD_WHEEL, ld_core::midi::EXPRESSION];
+const LET_GO: [u8; 5] = [
+    ld_core::midi::SUSTAIN_PEDAL,
+    ld_core::midi::PITCH_BEND,
+    ld_core::midi::MOD_WHEEL,
+    ld_core::midi::EXPRESSION,
+    ld_core::midi::CHANNEL_PRESSURE,
+];
 
 pub(crate) struct PluginEffect {
     /// Only empty while being dropped.
@@ -272,9 +278,11 @@ mod tests {
         effect.midi(0, [0xB0, 64, 127]);
         effect.midi(3, [0xE0, 0, 100]);
         effect.midi(5, [0xB0, 7, 20]);
+        effect.midi(6, [0xD0, 90, 0]);
+        effect.midi(7, [0xC0, 4, 0]);
         taken();
         effect.notes_off();
-        // Volume stays where the song put it; what is held is let go.
-        assert_eq!(taken(), ["off", "[176, 64, 0]", "[224, 0, 64]"]);
+        // Volume and the program stay where the song put them; what is held is let go.
+        assert_eq!(taken(), ["off", "[176, 64, 0]", "[224, 0, 64]", "[208, 0, 0]"]);
     }
 }

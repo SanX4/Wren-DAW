@@ -81,12 +81,16 @@ pub fn notes_of_item(notes: &[Note], start: f64, length: f64) -> Vec<Note> {
 }
 
 /// Of controls timed on the timeline, those of an item from `start` on, timed
-/// within it. What was already held when the item begins is set at its start.
+/// within it. What was already held when the item begins is set at its start,
+/// except key pressure, which belongs to the notes before it.
 pub fn controls_of_item(controls: &[Control], start: f64, length: f64) -> Vec<Control> {
     let mut before: Vec<Control> = Vec::new();
     let mut inside = Vec::new();
     for control in controls {
         if control.time <= start {
+            if control.number == ld_core::midi::KEY_PRESSURE {
+                continue;
+            }
             before.retain(|c| c.number != control.number);
             before.push(Control { time: 0.0, ..*control });
         } else if control.time < start + length {
@@ -1253,6 +1257,17 @@ mod tests {
         assert_eq!(s.undo_label(), Some("Record notes"));
         assert_eq!(s.add_recorded_notes(&[a], 20.0, 1.0, &[], &feet), 0);
         assert_eq!(s.project.track(a).unwrap().clips.len(), 1, "no empty item is made");
+    }
+
+    #[test]
+    fn key_pressure_from_before_a_recorded_item_stays_out_of_it() {
+        use ld_core::midi::{CHANNEL_PRESSURE, KEY_PRESSURE, key_pressure};
+        let at = |time, number, value| Control { time, number, value };
+        let played = [at(9.0, KEY_PRESSURE, key_pressure(60, 50)), at(9.5, CHANNEL_PRESSURE, 70), at(11.0, KEY_PRESSURE, key_pressure(62, 20))];
+        assert_eq!(
+            controls_of_item(&played, 10.0, 4.0),
+            [at(0.0, CHANNEL_PRESSURE, 70), at(1.0, KEY_PRESSURE, key_pressure(62, 20))]
+        );
     }
 
     #[test]

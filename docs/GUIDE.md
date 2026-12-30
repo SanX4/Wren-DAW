@@ -301,6 +301,15 @@ works on audio tracks: turn it off to record notes on an instrument track.
    becomes a track with the synth.
 9. A pedal or wheel recorded by mistake: **Remove pedal and bend** in the piano
    roll takes them off the item and leaves the notes.
+10. To draw the sustain pedal, pitch bend or a controller, choose it in the box
+    above the **Velocity** lane at the bottom of the piano roll. Click to add a
+    point, drag a point to move it, and right-click it to delete it. **Clear
+    lane** deletes every point in that lane. Aftertouch and program changes are
+    in the same list.
+11. A note that starts before a MIDI item and is still held at its start plays
+    from the item's start. Items made by earlier versions of Wren leave such notes out, as
+    they did; **Play notes held over its start** in **Item properties** (F2)
+    switches this for one item.
 
 ## Change volume, pan or an effect over time
 

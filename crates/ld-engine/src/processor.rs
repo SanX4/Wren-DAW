@@ -995,13 +995,17 @@ fn send_midi(strip: &mut Strip, offset: usize, message: [u8; 3]) {
 }
 
 /// Moves the controllers to where they are at `start`, for a song picked up
-/// part way through: each to what was last set before it, or to rest.
+/// part way through: each to what was last set before it, or to rest. Key
+/// pressure belongs to notes, which are not picked up, so it is left out.
 fn chase(strip: &mut Strip, events: &[MidiEvent], start: i64) {
-    const NUMBERS: usize = ld_core::midi::PITCH_BEND as usize + 1;
+    const NUMBERS: usize = ld_core::midi::CONTROL_NUMBERS;
     let mut last: [Option<[u8; 3]>; NUMBERS] = [None; NUMBERS];
     let mut used = [false; NUMBERS];
     for event in events {
         let Some(control) = ld_core::Control::from_message(event.message, 0.0) else { continue };
+        if control.number == ld_core::midi::KEY_PRESSURE {
+            continue;
+        }
         let number = usize::from(control.number);
         used[number] = true;
         if event.at < start {
