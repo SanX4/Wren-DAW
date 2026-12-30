@@ -115,3 +115,17 @@ plugin after another. So an export loads every plugin in a helper process first.
 in Wren only if no helper can be started at all, or if it does not load in its helper and is set to
 **Run inside Wren**. Any other plugin that fails in its helper is not tried inside Wren, which it
 could close.
+
+## 23. Enter pauses where it is; Space and Stop go back
+This replaces 19. Going back to where playing started stays what Space and the Stop button do,
+because practising a part means hearing it again from the same place. Listening through a long song
+and stopping to fix something needs the song to stay where it was, so Enter and the Pause button do
+that, and play on from there. The two keys are told apart by their names in the button hints and the
+shortcut list. A recording stopped by Enter keeps the playhead where it stopped.
+
+## 24. Selected tracks change together, in the track list and the mixer
+This replaces 18. Volume, pan, mute, solo, arm and the track's menu act on every selected track
+when the track used is one of them, and on that track alone when it is not, so setting one track by
+itself is a click away in either place. Each change is one undo step. A group pulled to the bottom
+is remembered while Wren is open, so bringing the same tracks back up brings their balance back;
+it is not saved, as a project should not carry a mix it no longer plays.

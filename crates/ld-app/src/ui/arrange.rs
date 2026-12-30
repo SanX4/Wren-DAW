@@ -452,6 +452,19 @@ fn items_in(view: &View, project: &Project, area: Rect) -> BTreeSet<ClipId> {
         .collect()
 }
 
+/// The items drawn in track `row`'s lane, with the track each is on: its own,
+/// and in a closed folder those of the tracks hidden in it.
+pub(super) fn lane_items(project: &Project, row: usize) -> Vec<(TrackId, ClipId)> {
+    let Some(track) = project.tracks.get(row) else { return Vec::new() };
+    let mut items: Vec<(TrackId, ClipId)> = track.clips.iter().map(|c| (track.id, c.id)).collect();
+    if track.folder && track.collapsed {
+        for inner in project.tracks.iter().filter(|t| project.is_inside(t.id, track.id)) {
+            items.extend(inner.clips.iter().map(|c| (inner.id, c.id)));
+        }
+    }
+    items
+}
+
 /// Calls off a box being drawn and brings back the selection from before it.
 pub(super) fn cancel_box(app: &mut App) -> bool {
     if !matches!(app.drag, Some(Drag::Box { .. })) {
@@ -1492,7 +1505,16 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
         let base = theme::color(track.color);
         let base = if track.mute { muted(base) } else { base };
         paint_takes(app, &painter, rect, row, track, base);
-        for clip in &track.clips {
+        // A closed folder shows its tracks' items too, each in its own colour.
+        for (owner, clip) in lane_items(project, row) {
+            let Some(owner) = project.track(owner) else { continue };
+            let Some(clip) = owner.clips.iter().find(|c| c.id == clip) else { continue };
+            let base = if owner.id == track.id {
+                base
+            } else {
+                let color = theme::color(owner.color);
+                if owner.mute || track.mute { muted(color) } else { color }
+            };
             let bounds = clip_rect(view, row, clip);
             if !bounds.intersects(rect) {
                 continue;

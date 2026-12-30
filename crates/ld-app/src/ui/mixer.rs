@@ -48,7 +48,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         strip(app, ui, None, inner.height());
                         ui.add_space(4.0);
-                        let ids: Vec<TrackId> = app.session.project.tracks.iter().map(|t| t.id).collect();
+                        // Tracks inside a closed folder fold away with it.
+                        let project = &app.session.project;
+                        let ids: Vec<TrackId> = project.tracks.iter().map(|t| t.id).filter(|&t| !project.is_hidden(t)).collect();
                         for id in ids {
                             strip(app, ui, Some(id), inner.height());
                         }
@@ -78,13 +80,13 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
             None => return,
         },
     };
-    let selected = id.is_some() && app.session.selected_track == id;
+    let selected = id.is_some_and(|id| app.session.is_track_selected(id));
     let on = theme::fade(ui.ctx(), response.id.with("on"), selected);
     let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
     let rest = if id.is_none() { t.well } else { theme::mix(t.island, t.row, hover) };
     ui.painter().rect_filled(rect, CornerRadius::same(14), theme::mix(rest, t.row_on, on));
-    if response.clicked() && id.is_some() {
-        app.session.selected_track = id;
+    if let Some(id) = id.filter(|_| response.clicked()) {
+        tracks::click_track(app, ui, id);
     }
 
     let inner = rect.shrink2(Vec2::new(12.0, 9.0));
@@ -101,7 +103,18 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
 
     // The name, with its colour before it and its volume after it.
     let line = inner.top() + 8.0;
-    ui.painter().circle_filled(Pos2::new(inner.left() + 4.5, line), 4.5, color);
+    let folder = id.and_then(|id| app.session.project.track(id)).filter(|t| t.folder).map(|t| (t.id, t.collapsed));
+    if let Some((folder, collapsed)) = folder {
+        let project = &app.session.project;
+        let inside = project.tracks.iter().filter(|t| project.is_inside(t.id, folder)).count();
+        let place = Rect::from_center_size(Pos2::new(inner.left() + 5.0, line), Vec2::new(14.0, 22.0));
+        let mut arrow = ui.new_child(UiBuilder::new().max_rect(place));
+        if tracks::folder_arrow(&mut arrow, collapsed, inside, color) {
+            app.session.project.set_collapsed(folder, !collapsed);
+        }
+    } else {
+        ui.painter().circle_filled(Pos2::new(inner.left() + 4.5, line), 4.5, color);
+    }
     let words = ui.painter().text(
         Pos2::new(inner.right(), line),
         egui::Align2::RIGHT_CENTER,
@@ -114,7 +127,6 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     label.add(egui::Label::new(RichText::new(name).font(theme::semibold(13.0))).truncate().selectable(false));
 
     let body = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + 26.0), inner.max);
-    let recording = app.recording_from.is_some();
     // From the top: effects, routing, pan, and the three round buttons,
     // spread over the height. With little of it, a track's effects go beside
     // its pan knob.
@@ -137,28 +149,23 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     }
     if let Some(id) = id {
         routing(app, &mut left, id);
-        let Some(track) = app.session.project.track_mut(id) else { return };
+        let Some(mut pan) = app.session.project.track(id).map(|t| t.pan) else { return };
+        let before = pan;
         left.horizontal(|ui| {
-            controls::pan_knob(ui, &mut track.pan, color);
+            controls::pan_knob(ui, &mut pan, color);
             // The rest of the row, whatever the figure in it.
             let width = ui.available_width();
             if compact {
                 open_fx = effects(ui, width);
             } else {
                 ui.spacing_mut().interact_size.x = width;
-                tracks::pan_drag(ui, &mut track.pan);
+                tracks::pan_drag(ui, &mut pan);
             }
         });
-        left.horizontal(|ui| {
-            for (which, on) in [(Bit::Mute, &mut track.mute), (Bit::Solo, &mut track.solo), (Bit::Arm, &mut track.armed)] {
-                // Arming is fixed while recording.
-                ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
-                    if controls::bit(ui, *on, which) {
-                        *on = !*on;
-                    }
-                });
-            }
-        });
+        if pan != before {
+            tracks::set_pan(app, id, pan);
+        }
+        left.horizontal(|ui| tracks::bits(app, ui, id, [Bit::Mute, Bit::Solo, Bit::Arm]));
     }
 
     if open_fx {
@@ -178,16 +185,20 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
             level.clipped = false;
         }
     }
-    let volume = match id {
-        Some(id) => match app.session.project.track_mut(id) {
-            Some(t) => &mut t.volume_db,
-            None => return,
-        },
-        None => &mut app.session.project.master.volume_db,
-    };
     let place = Rect::from_min_max(Pos2::new(meter.left() - 34.0, body.top()), Pos2::new(meter.left() - 8.0, body.bottom()));
     let mut fader = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Min)));
-    controls::fader(&mut fader, volume, place.size(), color);
+    match id {
+        // A track's fader moves every selected track with it.
+        Some(id) => {
+            let Some(mut volume) = app.session.project.track(id).map(|t| t.volume_db) else { return };
+            if controls::fader(&mut fader, &mut volume, place.size(), color).changed() {
+                tracks::set_volume(app, id, volume);
+            }
+        }
+        None => {
+            controls::fader(&mut fader, &mut app.session.project.master.volume_db, place.size(), color);
+        }
+    }
 }
 
 /// Where a track plays into, and its sends.

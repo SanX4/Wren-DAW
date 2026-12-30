@@ -3,7 +3,7 @@
 - [Hear something in one minute](#hear-something-in-one-minute)
 - [Make your own song](#make-your-own-song)
 - [Select and move several items at once](#select-and-move-several-items-at-once)
-- [Change the volume of several tracks at once](#change-the-volume-of-several-tracks-at-once)
+- [Change several tracks at once](#change-several-tracks-at-once)
 - [Keep a song's audio with the song](#keep-a-songs-audio-with-the-song)
 - [Play your guitar through an amp sim](#play-your-guitar-through-an-amp-sim)
 - [Line up your recordings](#line-up-your-recordings)
@@ -56,23 +56,33 @@
 - **Esc** while you draw the box brings back what was selected before.
 - In a track's take lanes, dragging picks the parts of takes that play instead.
 
-## Change the volume of several tracks at once
+## Change several tracks at once
 
 1. In the track list on the left, hold the left mouse button on an empty part of
    a track's header, or below the tracks, and drag up or down across the tracks
    you want.
    **Ctrl+click** adds or removes one, and **Shift+click** selects up to one.
-2. Drag the volume fader of any of them, in the track list. The others change by
-   the same number of decibels, so the balance between them stays.
-3. Click one track to select only that one.
+   A click on a strip in the mixer selects the same way.
+2. Drag the volume fader of any of them, in the track list or the mixer. The
+   others change by the same number of decibels, so the balance between them
+   stays. Pan moves them all by the same amount too.
+3. **M**, **S** and **R** on any of them mute, solo or arm them all.
+4. Right-click one of them: moving up and down, **Folder**, **Colour**,
+   **Instrument**, **Crop to comp** and **Delete** work on all of them.
+   **Track > Delete selected tracks** does the same from the menu bar.
+5. Drag one of them by its name to move them all there, in the order they were.
+6. Click one track to select only that one.
+
+Each of these is one step for **Ctrl+Z**. Renaming, inserting a track and
+automation are for the track you clicked.
 
 - They all stop when the loudest reaches the top of its fader.
-- Pulling one all the way down silences them all. Move it back up before you let
-  go, or press **Ctrl+Z**, and the balance is back.
+- Pulling one all the way down silences them all. Bring the same tracks back up
+  and their balance comes back, even after you let go, until Wren is closed.
 - A track that was all the way down already stays silent.
 - With a folder and tracks inside it selected, nothing changes twice: the
   folder's fader moves for them.
-- The mixer's faders move only their own track, for setting one by itself.
+- A track that is not selected moves only itself.
 
 ## Keep a song's audio with the song
 
@@ -262,6 +272,9 @@ works on audio tracks: turn it off to record notes on an instrument track.
    folder's fader and effects work on all of them, like a bus.
 3. The arrow beside a folder's name closes it to hide its tracks. Drag a track
    between other tracks to move it, or use **Folder > Move out of folder**.
+   A closed folder's lane shows its tracks' items, each in its track's colour;
+   open the folder to edit them. In the mixer the folder's strip has the same
+   arrow, and its tracks' strips fold away with it.
 4. **Folder > Make an ordinary track** ends a folder and keeps its tracks.
 
 ## Change an item's speed or pitch
@@ -425,7 +438,8 @@ are. These are the keys Wren starts with:
 
 | Keys | Action |
 |---|---|
-| Space / Enter | Play, or stop and go back to where it started |
+| Space | Play, or stop and go back to where it started |
+| Enter | Pause where the song is, or play on from there |
 | Ctrl+R | Record armed tracks |
 | Ctrl+Shift+R | Record an idea: arm a track and record at once |
 | R | Loop playback on or off |

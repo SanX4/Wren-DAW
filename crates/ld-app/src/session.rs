@@ -666,11 +666,20 @@ impl Session {
     }
 
     pub fn delete_track(&mut self, id: TrackId) {
-        self.begin("Delete track");
-        let index = self.project.track_index(id);
-        self.project.remove_track(id);
-        if self.selected_track == Some(id) {
-            let next = index.unwrap_or(0).min(self.project.tracks.len().saturating_sub(1));
+        self.delete_tracks(&[id]);
+    }
+
+    /// Deletes several tracks in one undo step. The track after the first of
+    /// them is selected next.
+    pub fn delete_tracks(&mut self, ids: &[TrackId]) {
+        self.begin(if ids.len() > 1 { "Delete tracks" } else { "Delete track" });
+        let first = ids.iter().filter_map(|&id| self.project.track_index(id)).min();
+        let lost = self.selected_track.is_some_and(|t| ids.contains(&t));
+        for &id in ids {
+            self.project.remove_track(id);
+        }
+        if lost {
+            let next = first.unwrap_or(0).min(self.project.tracks.len().saturating_sub(1));
             self.selected_track = self.project.tracks.get(next).map(|t| t.id);
         }
         self.prune_selection();
@@ -688,10 +697,16 @@ impl Session {
     /// Makes `kind` the track's instrument, in place of the one it had.
     /// `name` is a plugin's name from the catalog.
     pub fn set_instrument(&mut self, track: TrackId, kind: &str, name: Option<String>) -> Option<FxId> {
+        self.set_instruments(&[track], kind, name).first().copied()
+    }
+
+    /// The same for several tracks, in one undo step. Gives the instruments
+    /// made, in the order of `tracks`.
+    pub fn set_instruments(&mut self, tracks: &[TrackId], kind: &str, name: Option<String>) -> Vec<FxId> {
         self.begin("Choose instrument");
-        let id = self.instrument(track, kind, name);
+        let made = tracks.iter().filter_map(|&track| self.instrument(track, kind, name.clone())).collect();
         self.checkpoint();
-        id
+        made
     }
 
     fn instrument(&mut self, track: TrackId, kind: &str, name: Option<String>) -> Option<FxId> {
@@ -718,8 +733,14 @@ impl Session {
     }
 
     pub fn remove_instrument(&mut self, track: TrackId) {
+        self.remove_instruments(&[track]);
+    }
+
+    pub fn remove_instruments(&mut self, tracks: &[TrackId]) {
         self.begin("Remove instrument");
-        self.project.remove_instrument(track);
+        for &track in tracks {
+            self.project.remove_instrument(track);
+        }
         self.checkpoint();
     }
 
