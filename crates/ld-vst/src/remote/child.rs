@@ -6,7 +6,7 @@
 //! dialog of its own. A timer on the same window looks after the plugin's
 //! window.
 
-use super::shared::{Event, Handle, KEYED, Mapping, NOTES_OFF, RESET, TRANSPORT, Woken};
+use super::shared::{Event, Handle, KEYED, Mapping, NOTES_OFF, RESET, SIDECHAIN, SIDECHAIN_ON, TRANSPORT, Woken};
 use super::wire::{self, Reader, Writer};
 use super::HOST_FLAG;
 use ld_engine::MAX_BLOCK;
@@ -173,12 +173,14 @@ fn run(mut replies: File) -> Result<(), String> {
     unsafe {
         (*mapping.block()).latency.store(plugin.latency() as u32, Relaxed);
         (*mapping.block()).tail.store(plugin.tail_samples() as u64, Relaxed);
+        (*mapping.block()).tail_reported.store(u32::from(plugin.reports_tail()), Relaxed);
     }
     let ready = wire::write_info(Writer::new(wire::READY), info)
         .bool(warning)
         .bool(sidechain_input)
         .bool(editor.is_some())
-        .bool(reader.is_some());
+        .bool(reader.is_some())
+        .bool(plugin.can_switch_sidechain());
     wire::send(&mut replies, &ready).map_err(|e| e.to_string())?;
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -467,6 +469,9 @@ fn audio_thread(
             if b.flags & RESET != 0 {
                 plugin.reset();
             }
+            if b.flags & SIDECHAIN != 0 {
+                plugin.switch_sidechain(b.flags & SIDECHAIN_ON != 0);
+            }
             if b.flags & NOTES_OFF != 0 {
                 plugin.all_notes_off();
             }
@@ -503,6 +508,10 @@ fn audio_thread(
             }
             b.latency.store(plugin.latency() as u32, Relaxed);
             b.tail.store(plugin.tail_samples() as u64, Relaxed);
+            b.tail_reported.store(u32::from(plugin.reports_tail()), Relaxed);
+            if plugin.restart_requested() {
+                b.restart.store(1, Relaxed);
+            }
             b.done.store(sequence, Release);
         }
         last = sequence;

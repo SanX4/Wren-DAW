@@ -6,7 +6,7 @@ use ld_engine::MAX_BLOCK;
 use rtrb::Consumer;
 use soundcraft_dsp::Plugin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 
 /// Shortest tail given to a plugin on export. Many report none although they
@@ -14,17 +14,20 @@ use std::sync::mpsc::Sender;
 const MIN_TAIL_SECONDS: f64 = 2.0;
 /// Used for a plugin that says its tail never ends.
 const ENDLESS_TAIL_SECONDS: f64 = 10.0;
+/// The longest tail a plugin is given, whatever it reports.
+const LONGEST_TAIL_SECONDS: f64 = 30.0;
 
 /// Where instances go to be destroyed: back to the main thread.
 pub(crate) type Graveyard = Sender<Box<dyn Plugin>>;
 
-/// A setting changed in the plugin's window, on its way to the half of the
-/// plugin that makes the sound. VST3 leaves carrying it there to the host.
+/// Something the host hands to the half of the plugin that makes the sound.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Change {
-    /// Position in the plugin's list of settings.
-    pub index: u32,
-    pub value: f32,
+pub(crate) enum Change {
+    /// A setting changed in the plugin's window. VST3 leaves carrying it there
+    /// to the host. `index` is the position in the plugin's list of settings.
+    Setting { index: u32, value: f32 },
+    /// The sidechain input is switched on or off.
+    Sidechain(bool),
 }
 
 /// Changes handed to the plugin at once. Any more wait for the next block.
@@ -56,6 +59,8 @@ pub(crate) struct PluginEffect {
     latency: Arc<AtomicUsize>,
     /// Which of [`LET_GO`] the plugin was last given off their rest.
     moved: [bool; LET_GO.len()],
+    /// Set once the plugin has asked to be restarted.
+    restart: Arc<AtomicBool>,
 }
 
 impl PluginEffect {
@@ -71,7 +76,14 @@ impl PluginEffect {
             sample_rate,
             latency,
             moved: [false; LET_GO.len()],
+            restart: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Set when the plugin has asked to be restarted; the host clears it by
+    /// making the plugin again.
+    pub fn restart_asked(&self) -> Arc<AtomicBool> {
+        self.restart.clone()
     }
 
     pub fn latency(&self) -> Arc<AtomicUsize> {
@@ -91,8 +103,17 @@ impl PluginEffect {
         let mut any = false;
         for _ in 0..CHANGES_PER_BLOCK {
             let Ok(change) = changes.pop() else { break };
-            if let Some(setting) = settings.get(change.index as usize) {
-                any |= plugin.set_param(setting.id, change.value);
+            match change {
+                Change::Setting { index, value } => {
+                    if let Some(setting) = settings.get(index as usize) {
+                        any |= plugin.set_param(setting.id, value);
+                    }
+                }
+                Change::Sidechain(on) => {
+                    // Switches the plugin off and on again, as a restart does.
+                    plugin.switch_sidechain(on);
+                    any = true;
+                }
             }
         }
         any
@@ -174,11 +195,18 @@ impl Effect for PluginEffect {
 
     fn tail_seconds(&self) -> f64 {
         let samples = self.plugin.as_ref().map_or(0, |p| p.tail_samples());
-        // The largest value is how VST3 says "forever".
-        if samples >= u32::MAX as usize {
+        // The largest value is how VST3 says "forever", and CLAP too, though
+        // some use the largest `i32`.
+        if samples >= i32::MAX as usize {
             return ENDLESS_TAIL_SECONDS;
         }
-        (samples as f64 / f64::from(self.sample_rate.max(1))).max(MIN_TAIL_SECONDS)
+        let seconds = samples as f64 / f64::from(self.sample_rate.max(1));
+        // A plugin that says how long it rings is believed, up to a limit. Many
+        // say nothing although they ring on, and get the minimum.
+        if self.plugin.as_ref().is_some_and(|p| p.reports_tail()) {
+            return seconds.min(LONGEST_TAIL_SECONDS);
+        }
+        seconds.max(MIN_TAIL_SECONDS)
     }
 }
 
@@ -211,6 +239,9 @@ impl PluginEffect {
             }
         }
         self.latency.store(plugin.latency(), Relaxed);
+        if plugin.restart_requested() {
+            self.restart.store(true, Relaxed);
+        }
     }
 }
 
@@ -284,5 +315,61 @@ mod tests {
         effect.notes_off();
         // Volume and the program stay where the song put them; what is held is let go.
         assert_eq!(taken(), ["off", "[176, 64, 0]", "[224, 0, 64]", "[208, 0, 0]"]);
+    }
+
+    /// A plugin with a tail of its own to report, or none.
+    struct Rings {
+        reports: bool,
+        samples: usize,
+    }
+
+    impl Plugin for Rings {
+        fn info(&self) -> &'static PluginInfo {
+            static INFO: PluginInfo = PluginInfo {
+                id: "rings",
+                name: "Rings",
+                short_name: "Rings",
+                category: Category::Reverb,
+                params: &[],
+                is_instrument: false,
+                audiosuite: false,
+            };
+            &INFO
+        }
+        fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+        fn reset(&mut self) {}
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
+        fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
+        fn tail_samples(&self) -> usize {
+            self.samples
+        }
+        fn reports_tail(&self) -> bool {
+            self.reports
+        }
+    }
+
+    fn tail_of(reports: bool, samples: usize) -> f64 {
+        let (graveyard, _keep) = std::sync::mpsc::channel();
+        PluginEffect::new(Box::new(Rings { reports, samples }), 48_000, graveyard).tail_seconds()
+    }
+
+    #[test]
+    fn a_tail_a_plugin_reports_is_used_and_one_it_does_not_report_gets_the_minimum() {
+        // Nothing said: the two seconds that have always been given.
+        assert_eq!(tail_of(false, 0), 2.0);
+        assert_eq!(tail_of(false, 48_000), 2.0);
+        // Said, so believed: shorter and longer than the minimum, and none at all.
+        assert_eq!(tail_of(true, 24_000), 0.5);
+        assert_eq!(tail_of(true, 5 * 48_000), 5.0);
+        assert_eq!(tail_of(true, 0), 0.0);
+        // A limit: a very long tail is cut, and one that never ends gets ten seconds.
+        assert_eq!(tail_of(true, 90 * 48_000), 30.0);
+        assert_eq!(tail_of(true, u32::MAX as usize), 10.0);
+        assert_eq!(tail_of(true, i32::MAX as usize), 10.0);
     }
 }

@@ -9,7 +9,7 @@ use soundcraft_dsp::{Plugin, PluginEditor, PluginInfo, PluginStateReader};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,10 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// Changes that can wait for the audio thread: far more than pile up while it
 /// runs.
 const CHANGE_QUEUE: usize = 4096;
+/// How many times a plugin that asks to be restarted is made again, in all,
+/// before it is left as it is: one that asks every time it is made again would
+/// otherwise never be done.
+const MOST_RESTARTS_ASKED: u32 = 5;
 
 /// Whether a mouse button that can turn a knob is down, anywhere. The plugin's
 /// window gets the mouse itself, so the editor cannot be asked.
@@ -175,6 +179,10 @@ struct Live {
     times_changed: u64,
     /// Set until what it was given back after a crash is in the project.
     recovering: bool,
+    /// Set by the engine's half once the plugin has asked to be restarted.
+    restart: Arc<AtomicBool>,
+    /// Whether its sidechain can be switched in this instance.
+    switchable: bool,
 }
 
 impl Live {
@@ -196,7 +204,7 @@ impl Live {
             Some(edit) => (edit.1, edit.2) = (value, self.edits_made),
             None => self.unsaved.edits.push((index, value, self.edits_made)),
         }
-        self.changes.push(Change { index, value }).is_ok()
+        self.changes.push(Change::Setting { index, value }).is_ok()
     }
 
     /// Takes in the settings its helper has read after an announced change.
@@ -376,6 +384,8 @@ pub struct PluginHost {
     next_attempt: u64,
     arrivals: Sender<Arrival>,
     arrived: Receiver<Arrival>,
+    /// How many times each slot's plugin has been made again because it asked.
+    asked: HashMap<FxId, u32>,
 }
 
 /// A plugin a worker thread has finished loading, or failed to: the slot, the
@@ -407,6 +417,7 @@ impl PluginHost {
             next_attempt: 0,
             arrivals,
             arrived,
+            asked: HashMap::new(),
         }
     }
 
@@ -483,6 +494,53 @@ impl PluginHost {
         self.loading.remove(&id);
         self.ready.remove(&id);
         self.revision += 1;
+    }
+
+    /// The running instance in a slot, by the number the engine knows it by.
+    pub fn instance(&self, id: FxId) -> Option<u64> {
+        self.live.get(&id).map(|l| l.instance)
+    }
+
+    /// Whether the plugin in a slot has asked to be restarted, as CLAP plugins
+    /// do when their delay or ports change.
+    pub fn has_restart_request(&self, id: FxId) -> bool {
+        self.live.get(&id).is_some_and(|l| l.restart.load(Relaxed))
+    }
+
+    /// Makes again the plugins that have asked to be restarted, with the
+    /// settings they have now, and says which. Only when `idle`: nothing plays
+    /// or records, which a restart would break. Each is made again at most
+    /// [`MOST_RESTARTS_ASKED`] times. The engine's next update loads them.
+    pub fn restart_asked(&mut self, project: &mut Project, idle: bool) -> Vec<FxId> {
+        let asking: Vec<FxId> = self
+            .live
+            .iter()
+            .filter(|(_, l)| l.restart.load(Relaxed) && l.stopped().is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        if !idle || asking.is_empty() {
+            return Vec::new();
+        }
+        // What was changed is in what the plugin gives now, which is what the
+        // new one is made with: replaying the changes could ask again.
+        self.capture(project);
+        let mut again = Vec::new();
+        for id in asking {
+            let times = self.asked.entry(id).or_insert(0);
+            if *times >= MOST_RESTARTS_ASKED {
+                if let Some(live) = self.live.get(&id) {
+                    live.restart.store(false, Relaxed);
+                }
+                continue;
+            }
+            *times += 1;
+            if let Some(live) = self.live.get_mut(&id) {
+                live.unsaved = Unsaved::default();
+            }
+            self.restart(id);
+            again.push(id);
+        }
+        again
     }
 
     /// Plugins that crashed or froze since the last call, and why.
@@ -1005,6 +1063,7 @@ impl PluginHost {
         self.loading.clear();
         self.ready.clear();
         self.recovery.clear();
+        self.asked.clear();
         // The next project numbers its slots alike.
         self.user_changes.clear();
     }
@@ -1121,6 +1180,13 @@ impl EffectProvider for PluginHost {
                     live.reported = live.latency.load(Relaxed);
                     return Some(Supplied { instance: live.instance, effect: None, latency: live.reported });
                 }
+                // The plugin allows it: its engine half switches the input at
+                // the start of its next block, and the instance carries on.
+                if live.switchable && live.changes.push(Change::Sidechain(keyed)).is_ok() {
+                    live.keyed = keyed;
+                    live.reported = live.latency.load(Relaxed);
+                    return Some(Supplied { instance: live.instance, effect: None, latency: live.reported });
+                }
                 // Its sidechain input is switched on or off by making a new
                 // instance, which carries on with the settings it has now.
                 settings = live.reader.as_mut().and_then(|r| r.save_state()).map(Blob::new);
@@ -1160,9 +1226,11 @@ impl EffectProvider for PluginHost {
         let mut reader = plugin.state_reader();
         let seen = reader.as_mut().and_then(|r| r.save_state()).map(Blob::new);
         let info = plugin.info();
+        let switchable = plugin.can_switch_sidechain();
         let (changes, incoming) = rtrb::RingBuffer::new(CHANGE_QUEUE);
         let mut effect = PluginEffect::new(plugin, sample_rate, self.graveyard.clone());
         effect.take_changes_from(incoming);
+        let restart = effect.restart_asked();
         let latency = effect.latency();
         let reported = latency.load(Relaxed);
         let instance = self.new_instance();
@@ -1192,6 +1260,8 @@ impl EffectProvider for PluginHost {
                 announced: 0,
                 times_changed: 0,
                 recovering: false,
+                restart,
+                switchable,
             },
         );
         if let Some((_, unsaved)) = self.recovery.remove(&slot.id).filter(|(kind, _)| *kind == slot.kind) {

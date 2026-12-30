@@ -33,6 +33,7 @@ use clap_sys::ext::log::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::render::*;
+use clap_sys::ext::tail::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
@@ -199,7 +200,17 @@ fn apply(f: &mut Fx, h: &clap_event_header) {
         CLAP_EVENT_PARAM_VALUE => {
             let e = unsafe { &*(h as *const clap_event_header as *const clap_event_param_value) };
             match e.param_id {
-                7 => f.gain = e.value,
+                7 => {
+                    f.gain = e.value;
+                    // A gain of 0.8125 makes the plugin ask its host to restart it, as
+                    // one does whose delay or ports change (added by Wren).
+                    if e.value == 0.8125 {
+                        let host = unsafe { &*f.host };
+                        if let Some(restart) = host.request_restart {
+                            unsafe { restart(f.host) };
+                        }
+                    }
+                }
                 3 => f.mode = e.value,
                 _ => {}
             }
@@ -628,6 +639,13 @@ unsafe extern "C" fn render_set(p: *const clap_plugin, mode: clap_plugin_render_
 
 static RENDER: clap_plugin_render = clap_plugin_render { has_hard_realtime_requirement: Some(render_hard_realtime), set: Some(render_set) };
 
+/// "Fixture Key" rings for 7200 samples (added by Wren). The others say nothing.
+unsafe extern "C" fn tail_get(_p: *const clap_plugin) -> u32 {
+    7_200
+}
+
+static TAIL: clap_plugin_tail = clap_plugin_tail { get: Some(tail_get) };
+
 unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) };
     let synth = unsafe { fx(p) }.synth;
@@ -643,6 +661,8 @@ unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> 
         &STATE as *const _ as *const c_void
     } else if id == CLAP_EXT_GUI && !synth {
         &GUI as *const _ as *const c_void
+    } else if id == CLAP_EXT_TAIL && unsafe { fx(p) }.key {
+        &TAIL as *const _ as *const c_void
     } else if id == CLAP_EXT_RENDER && unsafe { fx(p) }.wide.is_some() {
         &RENDER as *const _ as *const c_void
     } else {

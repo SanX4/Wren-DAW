@@ -22,7 +22,10 @@ mod wire;
 
 pub use child::run_child_if_asked;
 
-use shared::{Block, Event, Handle, KEYED, MAX_CHANGES, MAX_MIDI, Mapping, NOTES_OFF, MidiEvent, RESET, TRANSPORT, TransportBlock, Woken};
+use shared::{
+    Block, Event, Handle, KEYED, MAX_CHANGES, MAX_MIDI, Mapping, MidiEvent, NOTES_OFF, RESET, SIDECHAIN, SIDECHAIN_ON, TRANSPORT,
+    TransportBlock, Woken,
+};
 use soundcraft_dsp::{Plugin, PluginEditor, PluginInfo, PluginStateReader};
 use std::fs::File;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -279,6 +282,7 @@ pub struct RemotePlugin {
     health: Arc<AtomicU8>,
     has_editor: bool,
     has_reader: bool,
+    can_switch_sidechain: bool,
     sample_rate: u32,
     offline: bool,
     /// The last block handed over.
@@ -428,9 +432,9 @@ pub fn start(request: &Request) -> Result<Started, String> {
     }
     let parsed = (|| {
         let info = wire::read_info(&mut r)?;
-        Some((info, r.bool()?, r.bool()?, r.bool()?, r.bool()?))
+        Some((info, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?))
     })();
-    let Some((info, warning, sidechain_input, has_editor, has_reader)) = parsed.filter(|_| tag == wire::READY) else {
+    let Some((info, warning, sidechain_input, has_editor, has_reader, can_switch_sidechain)) = parsed.filter(|_| tag == wire::READY) else {
         return fail("Its helper gave a damaged answer.".into());
     };
     let missed = Arc::new(AtomicU64::new(0));
@@ -445,6 +449,7 @@ pub fn start(request: &Request) -> Result<Started, String> {
         health,
         has_editor,
         has_reader,
+        can_switch_sidechain,
         sample_rate: request.sample_rate,
         offline: request.offline,
         sent: 0,
@@ -531,7 +536,8 @@ impl RemotePlugin {
                 }
             }
         }
-        let restarting = self.flags & RESET != 0;
+        // Switching the plugin off and on again takes it as long as a restart.
+        let restarting = self.flags & (RESET | SIDECHAIN) != 0;
         self.change_count = 0;
         self.midi_count = 0;
         self.flags = 0;
@@ -627,6 +633,25 @@ impl Plugin for RemotePlugin {
     fn tail_samples(&self) -> usize {
         // SAFETY: an atomic in the mapping.
         unsafe { (*self.block()).tail.load(Relaxed) as usize }
+    }
+
+    fn reports_tail(&self) -> bool {
+        // SAFETY: an atomic in the mapping.
+        unsafe { (*self.block()).tail_reported.load(Relaxed) != 0 }
+    }
+
+    fn restart_requested(&mut self) -> bool {
+        // SAFETY: an atomic in the mapping.
+        unsafe { (*self.block()).restart.swap(0, Relaxed) != 0 }
+    }
+
+    fn can_switch_sidechain(&self) -> bool {
+        self.can_switch_sidechain
+    }
+
+    fn switch_sidechain(&mut self, on: bool) -> bool {
+        self.flags = (self.flags & !SIDECHAIN_ON) | SIDECHAIN | if on { SIDECHAIN_ON } else { 0 };
+        true
     }
 
     fn set_transport(&mut self, transport: &soundcraft_dsp::Transport) {

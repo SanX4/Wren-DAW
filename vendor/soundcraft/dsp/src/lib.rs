@@ -219,6 +219,26 @@ pub trait Plugin: Send {
     fn tail_samples(&self) -> usize {
         0
     }
+    /// Whether [`Plugin::tail_samples`] is what the plugin itself says, so that 0 means it has
+    /// no tail, as against a plugin that cannot say. (Added by Wren.)
+    fn reports_tail(&self) -> bool {
+        false
+    }
+    /// Whether the plugin has asked to be restarted (made again) since this was last called, as
+    /// CLAP plugins do when their delay or ports change. Clears the request. (Added by Wren.)
+    fn restart_requested(&mut self) -> bool {
+        false
+    }
+    /// Whether [`Plugin::switch_sidechain`] works for this plugin. (Added by Wren.)
+    fn can_switch_sidechain(&self) -> bool {
+        false
+    }
+    /// Switches the sidechain input on or off in the running plugin, which is switched off and
+    /// on again for it, as by [`Plugin::reset`]: call it between blocks. `false` if the plugin
+    /// has no such input or cannot. (Added by Wren.)
+    fn switch_sidechain(&mut self, _on: bool) -> bool {
+        false
+    }
     /// Gain reduction in dB for metering (a non-negative amount); 0 for non-dynamics plugins.
     fn gain_reduction_db(&self) -> f32 {
         0.0
