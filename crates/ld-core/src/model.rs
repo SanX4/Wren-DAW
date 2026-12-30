@@ -59,6 +59,9 @@ pub struct Project {
     /// The song on the Practice screen, with its loops. See [`crate::song`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub song: Option<PracticeSong>,
+    /// Automation points move with the items over them. Off unless chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automation_follows_items: bool,
     /// Source of every id in the project. It only ever grows, so an id is never
     /// reused for a different object, not even after undo.
     pub(crate) next_id: u64,
@@ -77,6 +80,7 @@ impl Default for Project {
             loop_enabled: false,
             markers: Vec::new(),
             song: None,
+            automation_follows_items: false,
             next_id: 1,
         }
     }

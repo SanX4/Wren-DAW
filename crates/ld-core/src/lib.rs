@@ -6,6 +6,7 @@
 //! audio device's sample rate.
 
 pub mod automation;
+mod auto_edit;
 mod blob;
 pub mod edit;
 pub mod files;
@@ -20,7 +21,7 @@ pub mod song;
 pub mod takes;
 pub mod time;
 
-pub use automation::{AutoPoint, AutoTarget, Envelope, db_to_fader, fader_to_db, lane_to_pan, pan_to_lane};
+pub use automation::{AutoPoint, AutoTarget, Envelope, bent, db_to_fader, fader_to_db, lane_to_pan, pan_to_lane};
 pub use blob::Blob;
 pub use history::History;
 pub use midi::{Control, Note, note_name};

@@ -311,12 +311,14 @@ impl Project {
 
     /// Whether a build that reads up to format 6 would play or keep this
     /// project differently: a MIDI item plays a note held over its start, or
-    /// holds aftertouch or a program change.
+    /// holds aftertouch or a program change; or its automation uses something
+    /// new ([`Project::automation_needs_format_7`]).
     pub fn needs_format_7(&self) -> bool {
-        self.tracks.iter().flat_map(|t| &t.clips).any(|c| {
-            (c.plays_held_notes && c.holds_notes_over_start())
-                || c.controls.iter().any(|k| matches!(k.number, CHANNEL_PRESSURE | PROGRAM | KEY_PRESSURE))
-        })
+        self.automation_needs_format_7()
+            || self.tracks.iter().flat_map(|t| &t.clips).any(|c| {
+                (c.plays_held_notes && c.holds_notes_over_start())
+                    || c.controls.iter().any(|k| matches!(k.number, CHANNEL_PRESSURE | PROGRAM | KEY_PRESSURE))
+            })
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.

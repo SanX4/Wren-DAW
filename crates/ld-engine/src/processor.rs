@@ -977,7 +977,7 @@ fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
     // settings are complete.
     for param in &automation.params {
         let Some(node) = fx.get_mut(param.fx) else { continue };
-        let value = param.spec.denormalize(param.curve.at(position - param.lag));
+        let value = param.value(position);
         if node.params[param.param] != value {
             node.params[param.param] = value;
             node.pending = true;
