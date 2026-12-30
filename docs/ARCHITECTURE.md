@@ -374,7 +374,11 @@ takes Delete, select all, copy, cut, paste and Escape before the timeline does.
 `ld-core/src/automation.rs`. A track's `automation` (and the master's) is a list
 of `Envelope`s, one per setting (`AutoTarget`: volume, pan, a send, or a
 built-in effect's setting by its id). An envelope always has a point; values
-are heights in the lane from 0 to 1, joined by straight lines.
+are heights in the lane from 0 to 1. A point's `bend` (-1 to 1, saved only when
+not 0) bends the line to the next point: `bent(t, bend)` is `t` raised to
+`2^(-3·bend)`, so a bent line still meets both points. An envelope with `steps`
+holds each point's value until the next; switches and lists of the built-in
+effects get it, and the engine rounds their values to whole steps.
 
 - **Meaning of a height.** Volume and send levels follow the fader's travel
   (`db_to_fader`) and are *added* to the fader, so the fader moves the whole
@@ -395,8 +399,19 @@ are heights in the lane from 0 to 1, joined by straight lines.
   are open is view state (`View::auto_shown`, `auto_hidden`): an envelope's lane
   shows unless hidden.
 - **Edits.** Removing a send, effect or track removes the automation that named
-  it. Automation does not move with items.
-- **File format.** Automation needs format 4, like takes.
+  it. `ld-core/src/auto_edit.rs` has the edits of several points at once, bends,
+  writing, and `carry_automation_of`, which moves the points over moved items
+  when `Project::automation_follows_items` is on (off by default). Only volume
+  and pan go with an item to another track, as sends and effects are the
+  track's own.
+- **Writing.** `ui/auto_write.rs`. While `App::auto_write` is on and Wren plays,
+  `touch` turns a fader, knob, send or effect setting moved into points at the
+  playhead, relative to the control, which stays put. A continuous setting ends
+  when let go, going back to the lane's old value; a switch or list holds until
+  playing stops. A pass is one undo step: `Session::hold` keeps the checkpoint
+  open until `let_go` when playing stops or writing is switched off.
+- **File format.** Automation needs format 4, like takes. Bends, steps, and
+  points that move with items need format 7 (`automation_needs_format_7`).
 
 ## The practice click
 

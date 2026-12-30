@@ -145,3 +145,19 @@ It used to count only before a recording, and someone who chose it and pressed p
 took it for broken. A count is for coming in on time, which playing along needs as much. It is off
 until chosen, so play starts at once for everyone else. Loops on the Practice screen are not counted
 in: a song there has a tempo of its own, which the project's clicks would not fit.
+
+## 27. Writing automation is a switch, and lets go of what it is not holding
+Moving a fader while playing writes nothing until the red button beside Record is on, because most
+fader moves are a mix being set, not a part of the song, and points written by accident are a chore
+to find. While it is on the timeline has a red frame and says so. A fader or knob writes only while
+held and goes back to its old line when let go, so a small change in one place does not flatten the
+rest of the song. A switch or a list has no "held": it keeps what was chosen until playing stops,
+which is how it would be used. Each pass is one undo step, as the user made it as one gesture.
+Plugin settings are not written: Wren does not automate them yet.
+
+## 28. Points move with items only when asked
+An item moved over a fade or a filter sweep usually means the sweep should go with it, but songs made
+before had their automation stay put when items moved, and a lane covers many items at once. So the
+project carries a switch, off by default and saved only when on, which needs format 7. With it on,
+the points over each moved item go with it, the points where it lands are replaced, and a copy made
+with Ctrl leaves the points where they are.
