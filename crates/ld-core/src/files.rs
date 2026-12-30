@@ -4,7 +4,7 @@
 //! Nothing here moves, changes or deletes a file that was already there.
 
 use crate::home::ProjectFolder;
-use crate::model::{Media, Project};
+use crate::model::{FxSlot, Media, Project};
 use crate::persist::same_file;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
@@ -25,7 +25,7 @@ pub fn used_media(project: &Project) -> Vec<&Media> {
         .iter()
         .flat_map(|t| t.clips.iter().chain(t.takes.iter().flat_map(|lane| &lane.clips)))
         .filter_map(|clip| clip.source.media())
-        .chain(project.fx_slots().filter_map(|f| f.sample))
+        .chain(project.fx_slots().flat_map(FxSlot::sample_media))
         .collect();
     let mut seen = HashSet::new();
     project.media.iter().filter(|m| used.contains(&m.id) && seen.insert(&m.path)).collect()
@@ -255,6 +255,40 @@ pub fn unused_audio(file: &Path, keep: &[&Project], extensions: &[&str]) -> Clea
 mod tests {
     use super::*;
     use crate::persist::tests::TempDir;
+
+    #[test]
+    fn a_samplers_files_are_never_offered_for_clean_up_and_are_found_when_missing() {
+        let dir = TempDir::new();
+        let file = crate::home::create(&dir.0.join("Song")).unwrap();
+        let imported = dir.0.join("Song").join(crate::home::IMPORTED_FOLDER);
+        let (one, two, gone) = (imported.join("piano C3.wav"), imported.join("piano C4.wav"), imported.join("piano C5.wav"));
+        write(&one, "x");
+        write(&two, "x");
+        let mut project = Project::default();
+        let track = project.add_track("piano");
+        let sampler = project.set_instrument(track, "sampler", None).unwrap();
+        let zones: Vec<crate::SampleZone> = [&one, &two, &gone]
+            .iter()
+            .map(|path| crate::SampleZone {
+                media: project.add_media((*path).clone(), 1.0, 1, 48_000),
+                root: 60,
+                keys: (0, 127),
+                velocities: (1, 127),
+                looped: None,
+            })
+            .collect();
+        project.fx_slot_mut(sampler).unwrap().zones = zones;
+        crate::persist::save(&project, &file).unwrap();
+
+        let CleanUp::Unused(found) = unused_audio(&file, &[&project], &["wav"]) else { panic!() };
+        assert!(found.is_empty(), "{found:?}");
+        let missing: Vec<_> = missing(&project).into_iter().map(|m| m.path.clone()).collect();
+        assert_eq!(missing, [gone]);
+        let elsewhere = dir.0.join("elsewhere.wav");
+        write(&elsewhere, "x");
+        project.media[0].path = elsewhere.clone();
+        assert_eq!(outside(&project, &ProjectFolder::of(&file)), [elsewhere], "and copied in when collecting");
+    }
 
     #[test]
     fn clean_up_offers_only_audio_that_no_version_needs() {

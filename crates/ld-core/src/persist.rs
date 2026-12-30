@@ -297,6 +297,13 @@ pub(crate) fn sanitize(project: &mut Project) {
             // Only a track's first effect can be its instrument.
             slot.instrument &= index == 0;
             slot.sample = slot.sample.filter(|m| media_ids.contains(m));
+            slot.zones.retain(|z| media_ids.contains(&z.media));
+            for zone in &mut slot.zones {
+                zone.root = zone.root.min(127);
+                zone.keys = in_order(zone.keys, 127);
+                zone.velocities = in_order(zone.velocities, 127);
+                zone.looped = zone.looped.filter(|[from, to]| from.is_finite() && to.is_finite() && *from >= 0.0 && to > from);
+            }
         }
     }
     for slot in &mut project.master.fx {
@@ -360,6 +367,12 @@ pub(crate) fn sanitize(project: &mut Project) {
     }
     project.sanitize_song();
     project.next_id = project.next_id.max(highest.saturating_add(1));
+}
+
+/// A range with its ends at most `top`, the lower first.
+fn in_order((low, high): (u8, u8), top: u8) -> (u8, u8) {
+    let (low, high) = (low.min(top), high.min(top));
+    (low.min(high), low.max(high))
 }
 
 #[cfg(test)]
@@ -657,6 +670,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sampler_with_several_files_needs_format_7_and_keeps_every_file() {
+        let dir = TempDir::new();
+        let file = dir.0.join("sampler.wren");
+        let mut project = Project::default();
+        let track = project.add_track("keys");
+        let sampler = project.set_instrument(track, "sampler", None).unwrap();
+        let soft = project.add_media(dir.0.join("Imported audio").join("soft.wav"), 2.0, 1, 48_000);
+        let hard = project.add_media(dir.0.join("Imported audio").join("hard.wav"), 2.0, 1, 48_000);
+        let zone = |media, velocities: (u8, u8), looped| SampleZone {
+            media,
+            root: 60,
+            keys: (0, 127),
+            velocities,
+            looped,
+        };
+        let zones = vec![zone(soft, (1, 63), None), zone(hard, (64, 127), Some([0.5, 1.5]))];
+        project.fx_slot_mut(sampler).unwrap().zones = zones.clone();
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would play none of the files");
+        let back = load(&file).unwrap();
+        assert_eq!(back.fx_slot(sampler).unwrap().zones, zones);
+        assert_eq!(crate::files::used_media(&back).len(), 2, "both files count as used, to collect and find");
+
+        project.media.retain(|m| m.id != soft);
+        sanitize(&mut project);
+        assert_eq!(project.fx_slot(sampler).unwrap().zones, [zones[1].clone()], "a file the project lost is dropped");
+    }
+
+    #[test]
     fn a_song_file_is_turned_away_by_a_build_that_reads_up_to_format_4() {
         // Older builds compare the number before reading anything else, so a
         // format 5 file gets their "newer format" message, not a silent loss.
@@ -816,6 +858,42 @@ pub(crate) mod tests {
         project.set_controls(c, vec![program]);
         save(&project, &file).unwrap();
         assert_eq!(format_of(&file), 7, "an older build would drop the program change");
+        assert_eq!(load(&file).unwrap(), project);
+    }
+
+    #[test]
+    fn a_saved_sound_and_an_instrument_that_follows_more_need_format_7() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        let notes = vec![crate::Note { pitch: 60, velocity: 90, start: 0.0, length: 1.0 }];
+        let c = project.add_midi_clip_with(t, 0.0, 2.0, "Keys".into(), notes).unwrap();
+        let synth = project.set_instrument(t, "synth", None).unwrap();
+        project.fx_slot_mut(synth).unwrap().params.insert("controllers".into(), 1.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 4, "with no volume, pan or aftertouch to follow, it sounds the same anywhere");
+
+        let pan = crate::Control { time: 0.5, number: 10, value: 0 };
+        project.set_controls(c, vec![pan]);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would leave the pan out");
+        project.fx_slot_mut(synth).unwrap().params.insert("controllers".into(), 0.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 6, "switched off, it plays as before");
+
+        let bend = crate::Control { time: 0.5, number: crate::midi::PITCH_BEND, value: 16383 };
+        project.set_controls(c, vec![bend]);
+        project.fx_slot_mut(synth).unwrap().params.insert("bend_range".into(), 12.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would bend two semitones");
+        project.fx_slot_mut(synth).unwrap().params.insert("bend_range".into(), 2.0);
+        project.set_controls(c, Vec::new());
+
+        let warm = SavedSound { kind: "synth".into(), name: "Warm".into(), params: [("cutoff".to_string(), 900.0)].into() };
+        project.sounds.push(warm);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would drop the sound's name");
         assert_eq!(load(&file).unwrap(), project);
     }
 

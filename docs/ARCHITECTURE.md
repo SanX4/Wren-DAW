@@ -335,11 +335,28 @@ instrument is the first effect on the track, marked `FxSlot::instrument`;
 `note`, `midi` (any other message) and `notes_off`, which the built-in synth
 (`ld-dsp/src/synth.rs`), the
 sampler (`ld-dsp/src/sampler.rs`) and `ld-vst`'s plugin wrapper (to the host's
-MIDI input) implement; other effects ignore them. A sampler is given its sound
-when it is made (`Effect::set_sample`): the graph looks up the slot's
-`FxSlot::sample` in the media library, and the loaded audio's address is part of
-its `FxKey`, so a new sound makes a new instance and the audio thread never
-swaps buffers.
+MIDI input) implement; other effects ignore them. A sampler is given its sounds
+when it is made (`Effect::set_zones`): the graph looks up the slot's files in the
+media library, its zones (`FxSlot::zones`, each with a root, keys, velocities and
+a loop) or else its one file (`FxSlot::sample`) on every key. A hash of the
+loaded audio's addresses and the zones is part of its `FxKey`, so a change makes
+a new instance and the audio thread never swaps buffers. A note starts a voice
+in every zone it falls in. `ld-app/src/sampler_files.rs` turns a sampler whose
+zones come down to one plain file back into `FxSlot::sample`, so it needs no new
+format (zones need format 7). `FxSlot::sample_media` gives every file a sampler
+plays, which `files::used_media` counts for collecting, missing files and clean-up.
+
+The synth and the sampler have two settings on how they are played
+(`ld_dsp::PLAYING`): `bend_range`, and `controllers`, which makes them follow
+volume, pan and aftertouch (the sampler also the mod wheel and expression).
+`controllers` defaults to off, so a slot saved before it existed plays as
+before; `EffectSpec::new_params` turns it on for a new instrument. Choosing a
+sound (`Sound::apply_to`) keeps both. The user's own sounds are
+`Settings::my_sounds`; a project keeps a copy of those its instruments use in
+`Project::sounds` (`ui/sounds.rs`), so that they keep their names elsewhere.
+Format 7 is needed by a saved sound, and by an instrument whose bend range is
+not two semitones on a track that bends, or that follows a controller older
+builds ignore on a track that has one.
 
 The sustain pedal, pitch bend and controllers are `Clip::controls`, one value
 at a time each. Numbers 0 to 127 are controllers; 128 is the pitch wheel, 129

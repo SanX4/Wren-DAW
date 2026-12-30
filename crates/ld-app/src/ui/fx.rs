@@ -2,7 +2,7 @@
 //! parameter list, so new effects need no UI code.
 
 use super::controls::{self, Btn, Icon, Tone};
-use super::{App, auto_write, automation, theme};
+use super::{App, auto_write, automation, sampler, sounds, theme};
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use ld_core::{AutoTarget, FxId, FxSlot, Project, TrackId};
 use ld_dsp::{ParamSpec, Scale};
@@ -338,11 +338,16 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
                 .collect()
         })
         .unwrap_or_default();
-    let sample = app.fx_selected.and_then(|id| sample_file(app, id));
     // While writing automation, a setting moved goes into its lane.
     let writing = auto_write::writing(app);
     let mut written: Vec<(String, f32)> = Vec::new();
-    let mut choose_sample = false;
+    let files = app
+        .fx_selected
+        .filter(|&id| app.session.project.fx_slot(id).is_some_and(|s| s.kind == SAMPLER))
+        .map(|id| sampler::gather(app, id));
+    let mut files_asked = None;
+    let project_sounds = app.session.project.sounds.clone();
+    let mut sound_asked = None;
     let mut toggle = None;
     let Some(slot) = app
         .session
@@ -367,42 +372,25 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     let width = |name: &str| ui.painter().layout_no_wrap(name.to_string(), name_font.clone(), theme::c().dim).size().x;
     let column = spec.params.iter().map(|p| width(p.name)).fold(0.0, f32::max);
     let values = spec.resolve_params(&slot.params);
-    // Ready-made sounds: picking one sets every setting; changing any after
-    // makes it the user's own.
-    let sounds = ld_dsp::sounds(&slot.kind);
-    if !sounds.is_empty() {
-        let current = sounds.iter().position(|s| s.is(spec, &values));
-        let mut picked = None;
-        ui.horizontal_top(|ui| {
-            // In line with the settings below, on as many lines as it takes.
-            ui.allocate_ui_with_layout(egui::vec2(column, 26.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_min_size(egui::vec2(column, 26.0));
-                controls::name(ui, "Sound");
-            });
-            ui.add_space(COLUMN_GAP - ui.spacing().item_spacing.x);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for (i, sound) in sounds.iter().enumerate() {
-                    if controls::chip_response(ui, current == Some(i), sound.name, 0.0).clicked() {
-                        picked = Some(i);
-                    }
-                }
-                if current.is_none() {
-                    ui.label(RichText::new("Custom").color(theme::c().dim));
-                }
-            });
-        });
-        ui.add_space(6.0);
-        if let Some(i) = picked {
-            slot.params = sounds[i].params(spec);
-        }
+    // Ready-made sounds and the user's own: picking one sets every setting
+    // but how it is played; changing any after makes it a new one.
+    if !ld_dsp::sounds(&slot.kind).is_empty() {
+        sound_asked = sounds::rows(ui, slot.id, spec, &values, &app.settings.my_sounds, &project_sounds, column, COLUMN_GAP);
+        ui.add_space(8.0);
     }
-    if slot.kind == SAMPLER {
-        choose_sample = sample_row(ui, sample.as_ref(), column);
+    if let Some(files) = &files {
+        files_asked = sampler::section(ui, slot.id, files, column, COLUMN_GAP);
     }
     let values = spec.resolve_params(&slot.params);
     egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([COLUMN_GAP, 8.0]).show(ui, |ui| {
         for (param, current) in spec.params.iter().zip(values) {
+            // A sampler's root is set with each of its files.
+            if slot.kind == SAMPLER && param.id == "root" {
+                continue;
+            }
+            if spec.instrument && ld_dsp::PLAYING.first() == Some(&param.id) {
+                sounds::playing_heading(ui);
+            }
             let (automated, shown) = lanes.iter().find(|l| l.0 == param.id).map_or((None, false), |l| (l.1, l.2));
             controls::name(ui, param.name);
             // An automated setting follows its lane instead of the slider,
@@ -425,7 +413,7 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     });
     ui.add_space(8.0);
     if ui.add(Btn::soft("Reset to defaults")).clicked() {
-        slot.params = spec.default_params();
+        slot.params = sounds::reset(spec, &slot.params);
     }
     let id = slot.id;
     for (param, height) in written {
@@ -438,11 +426,11 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     if let Some(lane) = toggle {
         automation::toggle(app, target, &lane);
     }
-    if choose_sample {
-        let picked = rfd::FileDialog::new().add_filter("Audio files", ld_media::IMPORT_EXTENSIONS).pick_file();
-        if let Some(path) = picked {
-            app.choose_sample(id, path);
-        }
+    if let Some(asked) = sound_asked {
+        sounds::apply(app, id, asked);
+    }
+    if let Some(asked) = files_asked {
+        sampler::apply(app, id, asked);
     }
 }
 
@@ -450,67 +438,6 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
 const COLUMN_GAP: f32 = 14.0;
 
 const SAMPLER: &str = "sampler";
-
-/// What the panel says about a sampler's sound file.
-struct SampleFile {
-    name: String,
-    seconds: f64,
-    lost: bool,
-    loading: bool,
-}
-
-fn sample_file(app: &App, id: FxId) -> Option<SampleFile> {
-    let project = &app.session.project;
-    let media = project.media(project.fx_slot(id)?.sample?)?;
-    Some(SampleFile {
-        name: media.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-        seconds: media.duration,
-        lost: app.failed.contains_key(&media.path) || !media.path.is_file(),
-        loading: app.loading.contains(&media.path),
-    })
-}
-
-/// The sampler's sound: its file, and a button to choose another. `column` is
-/// how wide the names of the settings below are. True when the button is pressed.
-fn sample_row(ui: &mut Ui, sample: Option<&SampleFile>, column: f32) -> bool {
-    let mut choose = false;
-    let row = Vec2::new(ui.available_width(), 34.0);
-    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-        let name = ui.scope(|ui| controls::name(ui, "Sound file")).response.rect.width();
-        ui.add_space((column - name).max(0.0) + COLUMN_GAP - ui.spacing().item_spacing.x);
-        // The button keeps its place at the end, and a long name gives way.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if sample.is_some() { "Change..." } else { "Choose..." };
-            choose = ui
-                .add(Btn::soft(label).height(30.0))
-                .on_hover_text("A sound up to a minute long. Wren copies it into the project folder.")
-                .clicked();
-            let note = sample.map(|file| {
-                if file.lost {
-                    "not found".to_string()
-                } else if file.loading {
-                    "reading...".to_string()
-                } else {
-                    format!("{:.1} s", file.seconds)
-                }
-            });
-            if let Some(note) = note {
-                ui.label(RichText::new(note).color(theme::c().dim));
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| match sample {
-                Some(file) => ui.add(egui::Label::new(controls::strong(&file.name)).truncate()),
-                None => ui.label(RichText::new("None yet").color(theme::c().dim)),
-            });
-        });
-    });
-    ui.label(
-        RichText::new("Plays the file at its own pitch on the Root note. Turn off Follow keys for drums.")
-            .color(theme::c().dim)
-            .small(),
-    );
-    ui.add_space(6.0);
-    choose
-}
 
 /// Picks the track whose sound drives an effect. `owner` is the track the
 /// effect is on, `None` for the master. `column` is how wide the names of the

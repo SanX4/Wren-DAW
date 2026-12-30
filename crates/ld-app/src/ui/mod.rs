@@ -27,7 +27,9 @@ mod piano;
 mod metronome;
 mod practice;
 mod song;
+mod sampler;
 mod song_trainer;
+mod sounds;
 #[cfg(feature = "ui-test")]
 mod screenshot;
 mod shortcuts;
@@ -453,6 +455,16 @@ impl App {
         }
     }
 
+    /// Writes the settings after the user's own sounds changed.
+    fn sounds_changed(&mut self) {
+        // Tests leave the real settings file alone.
+        if cfg!(not(test))
+            && let Err(e) = self.settings.save()
+        {
+            self.report_error(format!("Your sounds could not be saved: {e}"));
+        }
+    }
+
     fn info(&mut self, message: impl Into<String>) {
         self.status = Some((message.into(), Instant::now(), false));
     }
@@ -601,8 +613,9 @@ impl App {
     }
 
     /// Reads the file at `path` for the sampler `fx`, copying it into the
-    /// project folder like an import.
-    fn choose_sample(&mut self, fx: FxId, path: PathBuf) {
+    /// project folder like an import. With `add` it plays it beside the files
+    /// it has.
+    fn choose_sample(&mut self, fx: FxId, path: PathBuf, add: bool) {
         let path = std::path::absolute(&path).unwrap_or(path);
         self.failed.remove(&path);
         self.loader.request(Request {
@@ -610,7 +623,7 @@ impl App {
             sample_rate: self.audio.rate(),
             mix_down: false,
             generation: self.generation,
-            purpose: Purpose::Sample { fx },
+            purpose: Purpose::Sample { fx, add },
             copy_to: None,
         });
     }
@@ -698,8 +711,13 @@ impl App {
                         .place_audio(path, duration, channels, source_rate, track, position, "Import audio");
                     self.batch_ends.insert(batch, position + duration);
                 }
-                Purpose::Sample { fx } => {
-                    if self.session.set_sample(fx, path.clone(), duration, channels, source_rate) {
+                Purpose::Sample { fx, add } => {
+                    let done = if add {
+                        self.session.add_sample_file(fx, path.clone(), duration, channels, source_rate)
+                    } else {
+                        self.session.set_sample(fx, path.clone(), duration, channels, source_rate)
+                    };
+                    if done {
                         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                         self.info(format!("The sampler plays {name}"));
                     }

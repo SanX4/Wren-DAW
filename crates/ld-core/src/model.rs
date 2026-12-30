@@ -62,6 +62,10 @@ pub struct Project {
     /// Automation points move with the items over them. Off unless chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub automation_follows_items: bool,
+    /// The user's own instrument sounds that its instruments use, so that they
+    /// keep their names on a computer that does not have them. Needs format 7.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<SavedSound>,
     /// Source of every id in the project. It only ever grows, so an id is never
     /// reused for a different object, not even after undo.
     pub(crate) next_id: u64,
@@ -81,6 +85,7 @@ impl Default for Project {
             markers: Vec::new(),
             song: None,
             automation_follows_items: false,
+            sounds: Vec::new(),
             next_id: 1,
         }
     }
@@ -435,6 +440,43 @@ pub struct FxSlot {
     /// copied in, found again and kept like any other. Needs format 6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<MediaId>,
+    /// A sampler's files when it has several, or one with a loop, each with
+    /// the keys and velocities that play it. When there are any, they take
+    /// the place of `sample`. Like it, each is one of the project's files.
+    /// Needs format 7.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<SampleZone>,
+}
+
+impl FxSlot {
+    /// The project's files that this sampler plays.
+    pub fn sample_media(&self) -> impl Iterator<Item = MediaId> + '_ {
+        self.sample.into_iter().chain(self.zones.iter().map(|z| z.media))
+    }
+}
+
+/// One of a sampler's files, with the keys and velocities that play it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampleZone {
+    pub media: MediaId,
+    /// The key that plays the file as it was recorded.
+    pub root: u8,
+    /// The lowest and highest key, and velocity, that play it.
+    pub keys: (u8, u8),
+    pub velocities: (u8, u8),
+    /// Where it loops while a note sounds, from and to, in seconds of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looped: Option<[f64; 2]>,
+}
+
+/// A sound the user saved for a built-in instrument: its settings by name, as
+/// in [`FxSlot::params`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedSound {
+    /// The instrument it is for, such as `synth`.
+    pub kind: String,
+    pub name: String,
+    pub params: BTreeMap<String, f32>,
 }
 
 fn is_false(value: &bool) -> bool {

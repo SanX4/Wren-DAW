@@ -567,11 +567,34 @@ impl ld_dsp::SampleSource for Held {
     }
 }
 
-/// The sound a sampler in `slot` plays, if it has one and it is in memory.
-fn sampler_sound(slot: &FxSlot, media: &[ld_core::Media], library: &MediaLibrary) -> Option<Arc<LoadedMedia>> {
-    let id = slot.sample?;
-    let path = &media.iter().find(|m| m.id == id)?.path;
-    library.get(path).filter(|loaded| matches!(loaded.audio, ld_media::Samples::Memory(_))).cloned()
+/// A sampler's files that are in memory, with the keys and velocities that
+/// play each, and a number that changes whenever any of that does.
+struct SamplerSounds {
+    zones: Vec<ld_dsp::Zone>,
+    token: u64,
+}
+
+/// The sounds a sampler in `slot` plays: its zones, or its one file on every
+/// key. Files that are not in memory are left out.
+fn sampler_sounds(slot: &FxSlot, media: &[ld_core::Media], library: &MediaLibrary, sample_rate: u32) -> Option<SamplerSounds> {
+    use std::hash::{Hash, Hasher};
+    let loaded = |id: ld_core::MediaId| {
+        let path = &media.iter().find(|m| m.id == id)?.path;
+        library.get(path).filter(|loaded| matches!(loaded.audio, ld_media::Samples::Memory(_))).cloned()
+    };
+    // The one file plays on every key, from the sampler's Root note.
+    let whole = slot.zones.is_empty().then_some(slot.sample).flatten().map(|id| (id, None, (0, 127), (0, 127), None));
+    let rate = f64::from(sample_rate);
+    let zones = slot.zones.iter().map(|z| (z.media, Some(z.root), z.keys, z.velocities, z.looped.map(|[a, b]| (a * rate, b * rate))));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut made = Vec::new();
+    for (id, root, keys, velocities, looped) in whole.into_iter().chain(zones) {
+        let Some(sound) = loaded(id) else { continue };
+        (Arc::as_ptr(&sound) as usize, root, keys, velocities).hash(&mut hasher);
+        looped.map(|(a, b): (f64, f64)| (a.to_bits(), b.to_bits())).hash(&mut hasher);
+        made.push(ld_dsp::Zone { sound: Arc::new(Held(sound)), root, keys, velocities, looped });
+    }
+    (!made.is_empty()).then(|| SamplerSounds { zones: made, token: hasher.finish() })
 }
 
 fn built_in(
@@ -580,18 +603,19 @@ fn built_in(
     live_fx: &HashSet<FxKey>,
     sample_rate: u32,
     automated: bool,
-    sound: Option<Arc<LoadedMedia>>,
+    sounds: Option<SamplerSounds>,
 ) -> Option<FxNode> {
     let index = ld_dsp::EFFECTS.iter().position(|e| e.kind == slot.kind)?;
     let spec = &ld_dsp::EFFECTS[index];
-    // A sampler given another sound is another instance, made with it.
-    let token = sound.as_ref().map_or(0, |s| ((Arc::as_ptr(s) as usize as u64 >> 3) & ((1 << 46) - 1)) << 16);
+    // A sampler given other sounds, or other keys for them, is another
+    // instance, made with them.
+    let token = sounds.as_ref().map_or(0, |s| (s.token & ((1 << 46) - 1)).max(1) << 16);
     let key = (slot.id, index as u64 | token);
     let params = spec.resolve_params(&slot.params);
     let effect = (!live_fx.contains(&key)).then(|| {
         let mut effect = spec.instantiate(sample_rate);
-        if let Some(sound) = sound {
-            effect.set_sample(Some(Arc::new(Held(sound))));
+        if let Some(sounds) = sounds {
+            effect.set_zones(sounds.zones);
         }
         // The first settings an effect is given take effect at once, so an
         // automated one waits for the automation's.
@@ -653,8 +677,8 @@ fn compile_chain(
                 plugin(slot, tempo, context, sample_rate)?
             } else {
                 let automated = automation.iter().any(|e| matches!(&e.target, AutoTarget::Param { fx, .. } if *fx == slot.id));
-                let sound = sampler_sound(slot, media, context.library);
-                built_in(slot, tempo, context.live_fx, sample_rate, automated, sound)?
+                let sounds = sampler_sounds(slot, media, context.library, sample_rate);
+                built_in(slot, tempo, context.live_fx, sample_rate, automated, sounds)?
             };
             live.insert(node.key);
             Some(node)

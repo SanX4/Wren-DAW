@@ -111,6 +111,10 @@ pub struct Settings {
     /// The version of Wren last opened, to show what is new after an update.
     /// Wren 0.8.1 and older did not note it.
     pub seen_version: Option<String>,
+    /// Sounds the user saved for the built-in instruments, offered in every
+    /// project.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub my_sounds: Vec<ld_core::SavedSound>,
 }
 
 /// A project with a practice song in it.

@@ -161,3 +161,24 @@ before had their automation stay put when items moved, and a lane covers many it
 project carries a switch, off by default and saved only when on, which needs format 7. With it on,
 the points over each moved item go with it, the points where it lands are replaced, and a copy made
 with Ctrl leaves the points where they are.
+
+## 29. Instruments in older songs keep to the controllers they followed
+The synth and the sampler now follow volume, pan and aftertouch, and the sampler the mod wheel and
+expression. A part recorded from a keyboard may hold these already, unheard, and following them would
+change a song made before. So following them is a setting, **All controllers**, that is on in every new
+instrument and off in one loaded from an older file, which lacks the setting. Resetting an instrument or
+choosing a sound keeps it as it is.
+
+## 30. Your own sounds are kept for you, and a copy with each project
+A sound saved for the synth belongs to the person, so it is kept with Wren's settings and offered in
+every project. A project holds all of its settings anyway; it also keeps a copy of each of the person's
+sounds that it uses, so that on another computer the sound is named and can be added there. Copies that
+no instrument uses any more are dropped when sounds are chosen or saved.
+
+## 31. A sampler with one file is saved as before
+A sampler can play several files, each on keys and velocities of its own, and loop part of one. These
+are kept as zones (`FxSlot::zones`), which only a build that reads format 7 plays. A sampler whose
+files come down to one, on every key and with no loop, goes back to being saved as its one file
+(`FxSlot::sample`) with its Root note, so that a song which uses none of this opens in an older build
+as it did. Each file is one of the project's files like the single one, so collecting, finding missing
+files and clean-up treat them all the same.

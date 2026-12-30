@@ -306,11 +306,28 @@ works on audio tracks: turn it off to record notes on an instrument track.
 3. Double-click a MIDI item to open its notes again.
 4. In the synth's window, the **Sound** row picks one of eight ready sounds:
    Keys, Pluck, Lead, Pad, Bass, Organ, Strings and Bell. Change any setting
-   after that to make it your own; the row then says *Custom*.
+   after that to make it your own; the row then says *Custom*. **Save
+   sound...** keeps it under a name of your own, in the **Yours** row of every
+   project. A project keeps a copy of each of your sounds it uses, so on
+   another computer it plays the same and the sound is still named there:
+   right-click it to **Add to your sounds**, or right-click one of yours to
+   delete it.
+   Under **Playing**, **Bend range** sets how far the pitch wheel bends, and
+   **All controllers** makes the synth and the sampler follow volume, pan and
+   aftertouch too (the sampler also the mod wheel and expression). It is on in
+   every new instrument and off in instruments from songs made before, so they
+   sound as they did. Choosing a sound keeps both settings.
 5. To play a sound file from the keys, open the track's menu and choose
    **Instrument > Sampler**, then **Choose...** a file of up to a minute. On its
-   **Root note** it plays as recorded. Switch off **Follow keys** for drums, so
+   **Root** it plays as recorded. Switch off **Follow keys** for drums, so
    every key plays it the same, and set **Plays** to **To the end** for a one-shot.
+   **Add file...** plays more files beside it. Give each the **Keys** that play
+   it, for a file per range of keys, and the **Velocity**, how hard they are
+   played, for a soft and a loud take of the same note. Where two files share a
+   key and velocity, both play. Switch on **Loop** to go round part of a file
+   while the note is held, from and to the times shown; let go, it goes on
+   round as it fades over the **Release**. **Remove file** takes a file away from the sampler; the file
+   stays in the project folder until **File > Clean up project folder** offers it.
 6. To use a plugin, open the track's menu and choose **Instrument**. The same
    menu goes back to the synth.
 7. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
