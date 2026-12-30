@@ -212,7 +212,7 @@ table is old.
 
 | Operation | Does | Inputs | Gives back | Errors | State | Phase |
 |---|---|---|---|---|---|---|
-| `export.start` | Makes an audio file of a project | file, type, quality, sample rate, all or the loop, tail | A job number | `nothing_to_export`, `too_long` (three hours), `missing_audio`, `plugin_failed`, `no_mp3_encoder`, `busy` (two at once) | Small | 1 |
+| `export.start` | Makes an audio file of a project | file, type, quality, sample rate, all or the loop, tail | A job number | `nothing_to_export`, `too_long` (a WAV file over 4 GB), `missing_audio`, `plugin_failed`, `no_mp3_encoder`, `busy` (two at once) | Small | 1 |
 | `export.status` | Says how far it is | job | Percent, or the finished file, its length and its loudest peak in dBFS | – | Small | 1 |
 | `export.cancel` | Stops it | job | – | – | Small | 1 |
 

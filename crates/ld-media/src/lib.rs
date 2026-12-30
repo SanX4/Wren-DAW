@@ -5,6 +5,7 @@ mod decode;
 mod disk;
 mod downmix;
 mod export;
+mod export_stream;
 mod flac;
 mod midi_file;
 mod mp4;
@@ -24,6 +25,7 @@ pub use open::{Opened, Samples, open};
 pub use peaks::{Extent, Peaks};
 pub use resample::resample;
 pub use stretch::{stretch, stretch_part};
+pub use export_stream::{ExportWriter, Written};
 pub use export::{ExportFormat, FLAC_MAX_RATE, FileType, MP3_BIT_RATES, MP3_RATES, write_audio};
 pub use wav::{WavFormat, write_wav};
 
