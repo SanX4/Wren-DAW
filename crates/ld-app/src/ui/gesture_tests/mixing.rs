@@ -206,6 +206,28 @@ fn a_closed_folder_shows_the_items_of_its_tracks_in_its_lane() {
 }
 
 #[test]
+fn tracks_in_a_closed_folder_do_not_cover_each_other() {
+    let (mut h, first, second, clip) = Harness::new();
+    h.app.session.project.set_folder(second, true);
+    h.app.session.project.place_track(first, Some(second), None);
+    let inner = h.app.session.project.add_track("Inner");
+    h.app.session.project.place_track(inner, Some(second), None);
+    let deep = add_item(&mut h, inner, 2.0);
+    h.app.session.project.set_collapsed(second, true);
+    h.settle();
+    let place = |h: &Harness, row: usize, item: ClipId| super::super::arrange::lane_item_rect(&h.app.view, &h.app.session.project, row, item).unwrap();
+    let (above, below) = (place(&h, 0, clip), place(&h, 0, deep));
+    assert!(above.x_range().intersects(below.x_range()), "they play at the same time");
+    assert!(above.bottom() <= below.top(), "{above:?} and {below:?}");
+    let (top, bottom) = (h.app.view.row_top(0), h.app.view.row_top(0) + h.app.view.track_height);
+    assert!(above.top() >= top && below.bottom() <= bottom, "both within the folder's lane");
+
+    // One track with items has the lane to itself, as an ordinary track does.
+    h.app.session.project.remove_clip(deep);
+    assert!(place(&h, 0, clip).height() > h.app.view.track_height - 5.0);
+}
+
+#[test]
 fn the_mixer_folds_a_closed_folder() {
     let (mut h, first, second, _) = Harness::new();
     h.app.session.project.set_folder(second, true);

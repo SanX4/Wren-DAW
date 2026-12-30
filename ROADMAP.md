@@ -24,8 +24,7 @@ Ordered by what a person using Wren would miss first. See
 
 ## 3. Mixing
 
-- Folder tracks: drag several tracks at once, and show the items of a closed
-  folder's tracks in its lane.
+- Edit the items of a closed folder's tracks in its lane.
 - Automation: record fader and knob moves while playing, curved lines, select
   and move several points, and let automation move with items.
 - Render stems (one file per track).
@@ -35,8 +34,6 @@ Ordered by what a person using Wren would miss first. See
 MIDI items, a piano roll, MIDI keyboard recording, `.mid` import, a built-in
 synth and VST3 and CLAP instruments work today. Next:
 
-- Show the sustain pedal, pitch bend and controllers in the piano roll, and
-  draw them there.
 - Saving your own synth sounds, and key zones for the sampler.
 - Quantize, and drawing several notes in one drag.
 - Export MIDI items as `.mid` files.

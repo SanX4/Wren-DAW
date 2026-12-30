@@ -272,9 +272,9 @@ works on audio tracks: turn it off to record notes on an instrument track.
    folder's fader and effects work on all of them, like a bus.
 3. The arrow beside a folder's name closes it to hide its tracks. Drag a track
    between other tracks to move it, or use **Folder > Move out of folder**.
-   A closed folder's lane shows its tracks' items, each in its track's colour;
-   open the folder to edit them. In the mixer the folder's strip has the same
-   arrow, and its tracks' strips fold away with it.
+   A closed folder's lane shows its tracks' items, a strip for each track in its
+   own colour; open the folder to edit them. In the mixer the folder's strip has
+   the same arrow, and its tracks' strips fold away with it.
 4. **Folder > Make an ordinary track** ends a folder and keeps its tracks.
 
 ## Change an item's speed or pitch

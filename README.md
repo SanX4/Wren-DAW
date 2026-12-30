@@ -233,7 +233,7 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 ### Known gaps
 
 - Windows only, and no code signing.
-- MIDI's sustain pedal, pitch bend and controllers are played but cannot be drawn in the piano roll. No VST2.
+- No VST2.
 - The sampler plays one sound across the keys, with no key zones, and your own synth sounds cannot be saved yet.
 - Automation is drawn with the mouse; moving a fader does not record it.
 - An AI assistant works only on projects that are closed in Wren, and cannot mix or record.

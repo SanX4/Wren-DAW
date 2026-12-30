@@ -10,6 +10,16 @@ release may change how things work.
 ### Added
 
 - **Opus files** open, as `.opus` and inside `.ogg`.
+- **Pause where the song is.** **Enter** and the Pause button stop there, and **Enter**
+  plays on from there. **Space** and Stop go back to where playing started, as before.
+- **Several tracks at once.** Pan, mute, solo, arming, the mixer's faders and a track's
+  menu work on all selected tracks, each change as one undo step. Drag one of them by its
+  name and they all move.
+- **A lane for the sustain pedal, pitch bend and controllers** under the piano roll: click
+  to add a point, drag to move it, right-click to delete it.
+- **Aftertouch and program changes** are recorded from a keyboard, read from `.mid` files
+  and played back.
+- **Closed folders** show their tracks' items in their lane, and fold away in the mixer.
 
 ### Changed
 
@@ -17,6 +27,12 @@ release may change how things work.
   load. An export first tries each plugin in a process of its own.
 - **Copies of one plugin are lined up as soon as playing stops**, also after a change
   made in a plugin window that is still open.
+- A group of tracks pulled all the way down gets its balance back when it is brought up
+  again.
+- A note held over the start of a MIDI item is heard from there. Items from older projects
+  leave it out as before, unless you switch it on in **Item properties**.
+- A project that uses aftertouch, program changes or such a held note is saved in a newer
+  file format, which earlier versions of Wren refuse to open.
 - `wren-cli render` runs plugins in processes of their own; `--inside` runs them inside
   the command.
 - A plugin in a process of its own uses no processor time while its window is closed

@@ -49,22 +49,23 @@
   interface or in its driver that is not part of the setup's name keeps the old
   figure.
 - Of MIDI, Wren takes notes and how hard they are played, the sustain pedal,
-  pitch bend and controllers, but no program changes or aftertouch. The pedal,
-  bend and controllers are not shown in the piano roll and cannot be drawn
-  there; **Remove pedal and bend** takes them all off an item. A project with
-  any of them is saved in a newer file format, which earlier versions of Wren
+  pitch bend, controllers, channel and key aftertouch, and program changes. Key
+  aftertouch is not shown in the piano roll and cannot be drawn there. A project
+  with any of these but the notes is saved in a newer file format, which earlier versions of Wren
   refuse to open.
 - The built-in synth follows the sustain pedal, pitch bend (two semitones each
   way), the mod wheel and expression, and no other controller; the sampler
-  follows the pedal and pitch bend only. A VST 3 plugin
-  gets a controller only if it assigns one of its settings to it, and a CLAP
-  plugin only if it takes MIDI.
+  follows the pedal and pitch bend only. Neither follows aftertouch or program
+  changes. A VST 3 plugin gets a controller only if it assigns one of its
+  settings to it, and no program change; a CLAP plugin gets them only if it
+  takes MIDI.
 - One MIDI input works at a time, and it plays only armed tracks with an
   instrument. Recording round a loop puts every time round in one item, and a
   recording without any note makes no item. A `.mid` file's tempo changes set
   when its notes play; an empty project takes its first tempo. MIDI items are
-  not stretched or faded, and a note that starts before an item's start is not
-  heard.
+  not stretched or faded. In items made with version 0.11 or earlier, a note
+  that starts before the item's start is not heard unless that is switched on in
+  **Item properties**.
 - The built-in synth has eight ready sounds and no way to save your own as a
   ninth: a changed sound stays with its track. The sampler plays one file, of up
   to a minute, across all the keys; there are no key zones, velocity layers or
@@ -83,14 +84,11 @@
   new speed to be ready before it moves on. A project with a practice song is
   saved in a newer file format, which earlier versions of Wren refuse to
   open.
-- Stopping and pausing go back to where playing started. There is no pause that
-  leaves the playhead where the song was.
-- Tracks selected together share the volume fader in the track list only. Pan,
-  mute, solo, arming, the mixer's faders and the **Track** menu work on one track.
-  A group whose fader was let go at the bottom keeps no balance to come back to,
-  except with undo.
-- Only one track is dragged at a time. A closed folder does not show the items
-  of the tracks inside it. The mixer lists every track, closed folders' too.
+- Renaming, inserting a track and automation work on one track even with several
+  selected. The balance of a group pulled all the way down is kept only while
+  Wren is open and the project is not changed for another.
+- The items of a closed folder's tracks are shown in its lane but cannot be
+  selected, moved or edited there.
 - Automation is drawn with the mouse. Moving a fader or knob while playing does
   not record it. Points are joined by straight lines. Plugin settings cannot be
   automated, nor can the switches and lists of the built-in effects, such as the

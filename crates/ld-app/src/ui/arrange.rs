@@ -465,6 +465,23 @@ pub(super) fn lane_items(project: &Project, row: usize) -> Vec<(TrackId, ClipId)
     items
 }
 
+/// Where an item in track `row`'s lane is drawn. In a closed folder each track
+/// that has items gets a strip of the lane, in the order of the list, so that
+/// tracks playing at the same time do not cover each other.
+pub(super) fn lane_item_rect(view: &View, project: &Project, row: usize, item: ClipId) -> Option<Rect> {
+    let items = lane_items(project, row);
+    let owner = items.iter().find(|(_, id)| *id == item)?.0;
+    let whole = clip_rect(view, row, project.clip(item)?);
+    // The tracks with items, each once: they come one track after another.
+    let mut owners: Vec<TrackId> = items.iter().map(|(track, _)| *track).collect();
+    owners.dedup();
+    let place = owners.iter().position(|&t| t == owner)?;
+    let height = whole.height() / owners.len() as f32;
+    let top = whole.top() + height * place as f32;
+    let gap = if place + 1 < owners.len() { 1.0 } else { 0.0 };
+    Some(Rect::from_min_max(Pos2::new(whole.left(), top), Pos2::new(whole.right(), top + height - gap)))
+}
+
 /// Calls off a box being drawn and brings back the selection from before it.
 pub(super) fn cancel_box(app: &mut App) -> bool {
     if !matches!(app.drag, Some(Drag::Box { .. })) {
@@ -1515,7 +1532,9 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
                 let color = theme::color(owner.color);
                 if owner.mute || track.mute { muted(color) } else { color }
             };
-            let bounds = clip_rect(view, row, clip);
+            // Only a closed folder's lane is shared.
+            let shared = track.folder && track.collapsed;
+            let bounds = if shared { lane_item_rect(view, project, row, clip.id) } else { None }.unwrap_or_else(|| clip_rect(view, row, clip));
             if !bounds.intersects(rect) {
                 continue;
             }
@@ -1658,15 +1677,24 @@ fn paint_clip(
     waiting: bool,
 ) {
     let t = theme::c();
-    let radius = CLIP_RADIUS.min(bounds.width() / 2.0).min(bounds.height() / 2.0);
+    // One of several tracks sharing a closed folder's lane: too low for a name.
+    let strip = bounds.height() < 34.0;
+    let radius = CLIP_RADIUS.min(bounds.width() / 2.0).min(bounds.height() / if strip { 4.0 } else { 2.0 });
     let body = |rest: f32, chosen: f32| theme::mix(t.island, base, rest + (chosen - rest) * lit);
     controls::gradient_round(painter, bounds, radius, body(0.24, 0.36), body(0.16, 0.27));
     // Low lanes, such as takes, have less room for the name.
-    let header = if bounds.height() < 60.0 { CLIP_HEADER - 5.0 } else { CLIP_HEADER };
+    let header = if strip {
+        1.0
+    } else if bounds.height() < 60.0 {
+        CLIP_HEADER - 5.0
+    } else {
+        CLIP_HEADER
+    };
+    let foot = if strip { 1.0 } else { 6.0 };
     let side = if bounds.width() > 24.0 { 5.0 } else { 1.0 };
     let wave = Rect::from_min_max(
         Pos2::new(bounds.left() + side, bounds.top() + header),
-        Pos2::new(bounds.right() - side, bounds.bottom() - 6.0),
+        Pos2::new(bounds.right() - side, bounds.bottom() - foot),
     );
     let visible = wave.intersect(painter.clip_rect());
     match media {
@@ -1770,7 +1798,7 @@ fn paint_clip(
     // The name stays readable when the clip starts off-screen.
     let text_x = painter.clip_rect().left().max(bounds.left()) + 12.0;
     let title = Rect::from_min_max(Pos2::new(text_x, bounds.top()), Pos2::new(bounds.right() - 8.0, bounds.top() + header));
-    if title.is_positive() {
+    if title.is_positive() && !strip {
         let words = controls::one_line(painter, &label, theme::medium(11.5), ink, title.width());
         let top = bounds.top() + header * 0.5 + 2.0 - words.size().y / 2.0;
         painter.with_clip_rect(title.intersect(painter.clip_rect())).galley(Pos2::new(text_x, top), words, ink);
