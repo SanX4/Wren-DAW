@@ -10,10 +10,12 @@ use std::path::PathBuf;
 /// version 4 takes ([`Track::takes`]) and automation ([`Track::automation`]),
 /// version 5 a song to practise ([`Project::song`]), version 6 more than 12
 /// loops in it, a sampler's sound ([`FxSlot::sample`]) or a MIDI item's pedal,
-/// bend and controllers ([`Clip::controls`]).
+/// bend and controllers ([`Clip::controls`]), version 7 a MIDI item that plays
+/// a note held over its start ([`Clip::plays_held_notes`]), aftertouch or a
+/// program change ([`Project::needs_format_7`]).
 /// A project is written in the oldest version that holds what it uses, so
 /// older builds can open it when nothing would be lost.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 /// Faders at or below this level are treated as silent.
 pub const MIN_VOLUME_DB: f32 = -90.0;
@@ -267,6 +269,11 @@ pub struct Clip {
     /// time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<crate::midi::Control>,
+    /// A MIDI item plays a note that starts before its start and is still
+    /// held there, from its start. Items from before Wren 0.12 do not, so
+    /// that they sound as they did. See [`Clip::heard_notes`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plays_held_notes: bool,
     pub source: ClipSource,
 }
 

@@ -1,5 +1,5 @@
-//! MIDI keyboards: what is played on one (notes, the sustain pedal, pitch bend
-//! and controllers) goes to the armed instrument tracks, and is recorded while
+//! MIDI keyboards: what is played on one (notes, the sustain pedal, pitch bend,
+//! controllers, aftertouch and program changes) goes to the armed instrument tracks, and is recorded while
 //! recording.
 
 use crate::processor::{MidiFeed, RecordedMidi};
@@ -63,8 +63,9 @@ pub fn open_midi_input(name: &str) -> Result<(MidiInputPort, MidiFeed), String> 
     Ok((port, MidiFeed::new(from_input, to_editor)))
 }
 
-/// A note on or off, a controller or a pitch bend from any channel, as a
-/// message on channel 1, with a note off always velocity 0. Anything else is
+/// A note on or off, a controller, a pitch bend, aftertouch or a program
+/// change from any channel, as a message on channel 1, with a note off always
+/// velocity 0 and the third byte of a two-byte message 0. Anything else is
 /// `None`.
 pub fn keyboard_message(message: &[u8]) -> Option<[u8; 3]> {
     let (&status, rest) = message.split_first()?;
@@ -76,6 +77,8 @@ pub fn keyboard_message(message: &[u8]) -> Option<[u8; 3]> {
         // Controllers from 120 up change how a device listens, not the music.
         0xB0 if first < 120 => Some([0xB0, first, second? & 0x7F]),
         0xE0 => Some([0xE0, first & 0x7F, second? & 0x7F]),
+        0xA0 => Some([0xA0, first & 0x7F, second? & 0x7F]),
+        0xC0 | 0xD0 => Some([status & 0xF0, first & 0x7F, 0]),
         _ => None,
     }
 }
@@ -93,7 +96,10 @@ mod tests {
         assert_eq!(keyboard_message(&[0xE1, 0, 64]), Some([0xE0, 0, 64]));
         assert_eq!(keyboard_message(&[0xB0, 123, 0]), None, "channel mode messages are not playing");
         assert_eq!(keyboard_message(&[0xB0, 64]), None, "cut short");
-        assert_eq!(keyboard_message(&[0xC0, 5]), None);
+        assert_eq!(keyboard_message(&[0xC3, 5]), Some([0xC0, 5, 0]), "a program change");
+        assert_eq!(keyboard_message(&[0xD1, 90]), Some([0xD0, 90, 0]), "channel aftertouch");
+        assert_eq!(keyboard_message(&[0xA1, 60, 30]), Some([0xA0, 60, 30]), "key aftertouch");
+        assert_eq!(keyboard_message(&[0xC0]), None, "cut short");
         assert_eq!(keyboard_message(&[0xF8]), None);
         assert_eq!(keyboard_message(&[]), None);
     }

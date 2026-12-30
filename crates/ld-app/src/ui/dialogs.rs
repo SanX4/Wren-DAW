@@ -1465,6 +1465,19 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
                 }
             });
             ui.end_row();
+            name(ui, "Held notes");
+            let mut held = clip.plays_held_notes;
+            let switch = controls::check(ui, &mut held, "Play notes held over its start").on_hover_text(
+                "A note that starts before the item's start and is still held there sounds from the start. \
+                 Items made by earlier versions of Wren leave such notes out, as they did then.",
+            );
+            if switch.changed() {
+                app.session.begin("Held notes");
+                if let Some(c) = app.session.project.clip_mut(id) {
+                    c.plays_held_notes = held;
+                }
+            }
+            ui.end_row();
             return;
         }
         name(ui, "Volume");

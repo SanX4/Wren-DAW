@@ -1,5 +1,8 @@
 //! The piano roll: a window for drawing and editing a MIDI item's notes, with
-//! a lane below for how hard each note is played.
+//! a lane below for how hard each note is played, or for the sustain pedal,
+//! pitch bend or a controller (see `lane`).
+
+mod lane;
 
 use super::controls;
 use super::{App, theme};
@@ -15,6 +18,8 @@ use std::collections::BTreeSet;
 const ROW: f32 = 11.0;
 const KEYS_WIDTH: f32 = 46.0;
 const VELOCITY_HEIGHT: f32 = 70.0;
+/// The row above the lower lane that says what it shows.
+const LANE_BAR: f32 = 30.0;
 /// How close to a note's right end the pointer must be to lengthen it.
 const GRAB: f32 = 5.0;
 const MIN_ZOOM: f64 = 10.0;
@@ -39,6 +44,8 @@ pub(super) struct PianoRoll {
     /// Length of the next note drawn, in seconds; 0 means one grid step.
     length: f64,
     velocity: u8,
+    /// What the lower lane shows: a control number, or `None` for velocity.
+    lane: Option<u8>,
     drag: Option<NoteDrag>,
     /// Whether keys like Delete and Ctrl+C go here rather than to the timeline:
     /// true after a click inside the window.
@@ -57,6 +64,8 @@ enum NoteDrag {
     Select { origin: Pos2, kept: BTreeSet<usize> },
     /// Setting how hard notes are played.
     Velocity { notes: Vec<usize> },
+    /// Moving a point in the lower lane, by its place in the item's controls.
+    Point { index: usize },
 }
 
 impl PianoRoll {
@@ -72,6 +81,7 @@ impl PianoRoll {
             snap: true,
             length: 0.0,
             velocity: NEW_VELOCITY,
+            lane: None,
             drag: None,
             active: true,
             layout: None,
@@ -91,6 +101,13 @@ impl PianoRoll {
     pub(super) fn velocity_point(&self, time: f64, fraction: f32) -> Pos2 {
         let (frame, lane) = self.layout.as_ref().expect("drawn");
         Pos2::new(frame.x(time) + 1.0, lane.bottom() - (lane.height() - 4.0) * fraction)
+    }
+
+    /// A point in a controller's lane at `time`, `fraction` of the way up.
+    #[cfg(test)]
+    pub(super) fn lane_point(&self, time: f64, fraction: f32) -> Pos2 {
+        let (frame, lane) = self.layout.as_ref().expect("drawn");
+        Pos2::new(frame.x(time), lane::y_of(*lane, fraction))
     }
 }
 
@@ -177,10 +194,11 @@ fn contents(app: &mut App, ui: &mut Ui) {
     let Some(clip) = app.session.project.clip(piano.clip) else { return };
     let (offset, length) = (clip.offset, clip.length);
 
-    let notes_area = Rect::from_min_max(area.min, Pos2::new(area.right(), area.bottom() - VELOCITY_HEIGHT - 8.0));
+    let notes_area = Rect::from_min_max(area.min, Pos2::new(area.right(), area.bottom() - VELOCITY_HEIGHT - LANE_BAR - 10.0));
     let keys = Rect::from_min_max(notes_area.min, Pos2::new(notes_area.left() + KEYS_WIDTH, notes_area.bottom()));
     let grid = Rect::from_min_max(Pos2::new(keys.right(), notes_area.top()), notes_area.max);
-    let velocity = Rect::from_min_max(Pos2::new(grid.left(), notes_area.bottom() + 8.0), area.max);
+    let bar = Rect::from_min_max(Pos2::new(grid.left(), notes_area.bottom() + 6.0), Pos2::new(area.right(), notes_area.bottom() + 6.0 + LANE_BAR));
+    let velocity = Rect::from_min_max(Pos2::new(grid.left(), bar.bottom() + 4.0), area.max);
     if piano.zoom == 0.0 {
         piano.zoom = (f64::from(grid.width()) / length.max(0.1)).clamp(MIN_ZOOM, MAX_ZOOM);
         piano.scroll = offset;
@@ -191,11 +209,19 @@ fn contents(app: &mut App, ui: &mut Ui) {
     let frame = Frame { grid, zoom: piano.zoom, scroll: piano.scroll, top: piano.top };
     piano.layout = Some((frame.clone(), velocity));
 
+    let shown = piano.lane;
     paint_keys(ui, &frame, keys);
     notes_input(app, ui, &frame);
-    velocity_input(app, ui, &frame, velocity);
+    lane::bar(app, ui, bar);
+    match shown {
+        None => velocity_input(app, ui, &frame, velocity),
+        Some(number) => lane::input(app, ui, &frame, velocity, number),
+    }
     paint_grid(app, ui, &frame);
-    paint_velocity(app, ui, &frame, velocity);
+    match shown {
+        None => paint_velocity(app, ui, &frame, velocity),
+        Some(number) => lane::paint(app, ui, &frame, velocity, number),
+    }
     // Rounded like everything else, with the window showing at the corners.
     let edge = Stroke::new(6.0, theme::c().window);
     ui.painter().rect_stroke(notes_area, CornerRadius::same(12), edge, StrokeKind::Outside);
@@ -242,7 +268,7 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
             ui.add_space(12.0);
             remove = ui
                 .button("Remove pedal and bend")
-                .on_hover_text("This item's sustain pedal, pitch bend and controllers, which are played but not shown here")
+                .on_hover_text("This item's sustain pedal, pitch bend, controllers, aftertouch and program changes")
                 .clicked();
         }
     });
@@ -531,7 +557,7 @@ fn update_drag(app: &mut App, frame: &Frame, notes: &[Note], p: Pos2, free: bool
                 piano.selected = chosen;
             }
         }
-        NoteDrag::Velocity { .. } => {}
+        NoteDrag::Velocity { .. } | NoteDrag::Point { .. } => {}
     }
 }
 

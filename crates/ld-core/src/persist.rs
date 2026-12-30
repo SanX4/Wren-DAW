@@ -58,7 +58,9 @@ impl From<serde_json::Error> for PersistError {
 pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
     let mut stored = project.clone();
     // The oldest format that holds everything, so older builds open what they can.
-    stored.format_version = if project.needs_format_6() {
+    stored.format_version = if project.needs_format_7() {
+        7
+    } else if project.needs_format_6() {
         6
     } else if project.song.is_some() {
         5
@@ -268,6 +270,7 @@ pub(crate) fn sanitize(project: &mut Project) {
                 } else {
                     clip.notes.clear();
                     clip.controls.clear();
+                    clip.plays_held_notes = false;
                 }
                 clip.length = time(clip.length).max(MIN_CLIP_LENGTH);
                 clip.fit_part();
@@ -660,8 +663,8 @@ pub(crate) mod tests {
         let value: serde_json::Value = serde_json::from_str(r#"{"format_version": 5}"#).unwrap();
         let found = value.get("format_version").and_then(|v| v.as_u64()).unwrap();
         assert!(found > 4 && found <= u64::from(FORMAT_VERSION));
-        let newer: serde_json::Value = serde_json::from_str(r#"{"format_version": 7}"#).unwrap();
-        assert!(matches!(check_version(&newer), Err(PersistError::NewerFormat { found: 7 })));
+        let newer: serde_json::Value = serde_json::from_str(r#"{"format_version": 8}"#).unwrap();
+        assert!(matches!(check_version(&newer), Err(PersistError::NewerFormat { found: 8 })));
     }
 
     #[test]
@@ -769,6 +772,51 @@ pub(crate) mod tests {
         fs::write(&file, text).unwrap();
         let loaded = load(&file).unwrap();
         assert_eq!(loaded.tracks[0].clips.iter().find(|c| c.is_midi()).unwrap().controls, [pedal], "kept in range");
+    }
+
+    #[test]
+    fn an_older_midi_item_keeps_leaving_out_a_note_held_over_its_start() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        // As Wren 0.11 wrote it: a note from 0 to 2 s, the item's start at 1 s.
+        fs::write(
+            &file,
+            r#"{"format_version": 4, "next_id": 9, "tracks": [{"id": 1, "clips": [
+                {"id": 2, "name": "m", "start": 0, "length": 3, "offset": 1, "source": {"type": "midi"},
+                 "notes": [{"pitch": 60, "velocity": 90, "start": 0, "length": 2}]}
+            ]}]}"#,
+        )
+        .unwrap();
+        let project = load(&file).unwrap();
+        let clip = &project.tracks[0].clips[0];
+        assert!(!clip.plays_held_notes);
+        assert_eq!(clip.heard_notes().count(), 0, "it sounds as it did");
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 4, "and is saved as it was");
+        assert!(!fs::read_to_string(&file).unwrap().contains("plays_held_notes"));
+    }
+
+    #[test]
+    fn a_note_held_over_an_items_start_aftertouch_and_programs_need_format_7() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        let notes = vec![crate::Note { pitch: 60, velocity: 90, start: 0.0, length: 2.0 }];
+        let c = project.add_midi_clip_with(t, 0.0, 3.0, "Keys".into(), notes).unwrap();
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 4, "a new item that holds nothing over its start reads anywhere");
+        project.trim_clip_start(c, 1.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would leave the held note out");
+        assert_eq!(load(&file).unwrap(), project);
+
+        project.trim_clip_start(c, 0.0);
+        let program = crate::Control { time: 0.0, number: crate::midi::PROGRAM, value: 4 };
+        project.set_controls(c, vec![program]);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would drop the program change");
+        assert_eq!(load(&file).unwrap(), project);
     }
 
     #[test]

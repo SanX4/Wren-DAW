@@ -129,3 +129,13 @@ when the track used is one of them, and on that track alone when it is not, so s
 itself is a click away in either place. Each change is one undo step. A group pulled to the bottom
 is remembered while Wren is open, so bringing the same tracks back up brings their balance back;
 it is not saved, as a project should not carry a mix it no longer plays.
+
+## 25. Old MIDI items keep leaving out notes held over their start
+A note that starts before a MIDI item and is still held at its start now sounds from the start, as a
+held note should when an item is cut or slipped. Doing that for every item would change songs made
+before, where such notes were silent and the part was arranged around that. So the item carries a
+switch: new items have it on, and items from older files have it off, which is what they did. The
+switch is saved only when it is on, and the file needs format 7 only if an item with it on really has
+a note held over its start. A song that makes no use of it is saved as before. If an older build saves
+the file, it drops the switch, and the item goes back to what it did there; that changes nothing that
+was made with that build.

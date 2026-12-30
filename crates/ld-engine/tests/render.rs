@@ -514,16 +514,46 @@ mod midi {
     }
 
     #[test]
-    fn notes_outside_the_item_are_not_heard_and_the_item_end_cuts_them() {
+    fn in_an_item_from_an_older_wren_notes_outside_it_are_not_heard_and_its_end_cuts_them() {
         let mut f = Fixture::new();
         let track = synth_track(&mut f);
         let notes = vec![note(60, 0.0, 0.5), note(64, 0.75, 2.0), note(67, 1.5, 0.2)];
         let clip = f.project.add_midi_clip_with(track, 0.0, 1.0, "m".into(), notes).unwrap();
+        f.project.clip_mut(clip).unwrap().plays_held_notes = false;
         f.project.trim_clip_start(clip, 0.25);
         let (left, _) = f.render_to(2.0);
         assert!(silent(&left[..3 * S / 4]), "the first note began before the trimmed start");
         assert!(!silent(&left[3 * S / 4 + 10..S - 10]));
         assert!(silent(&left[S + S / 50..]), "the long note stops at the item's end, and the last is past it");
+    }
+
+    #[test]
+    fn a_note_held_over_a_new_items_start_is_heard_from_there() {
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        let clip = f.project.add_midi_clip_with(track, 0.0, 2.0, "m".into(), vec![note(69, 0.0, 1.0)]).unwrap();
+        f.project.trim_clip_start(clip, 0.5);
+        let (left, _) = f.render_to(1.5);
+        assert!(silent(&left[..S / 2]), "nothing before the item");
+        assert!((pitch(&left[S / 2 + S / 20..S - S / 20]) - 440.0).abs() < 8.0, "the rest of the note, from the start");
+        assert!(silent(&left[S + S / 50..]), "until its own end");
+    }
+
+    #[test]
+    fn aftertouch_and_program_changes_are_found_when_playing_from_the_middle() {
+        use ld_core::midi::{CHANNEL_PRESSURE, KEY_PRESSURE, PROGRAM, key_pressure};
+        let mut f = Fixture::new();
+        let track = synth_track(&mut f);
+        let clip = f.project.add_midi_clip_with(track, 0.0, 2.0, "m".into(), vec![note(69, 1.0, 0.5)]).unwrap();
+        f.project.set_controls(clip, vec![
+            control(0.1, PROGRAM, 3),
+            control(0.2, CHANNEL_PRESSURE, 90),
+            control(0.3, KEY_PRESSURE, key_pressure(69, 40)),
+            control(0.4, BEND, 16383),
+        ]);
+        let options = RenderOptions { start: 0.5, end: 2.0, include_tail: false, sample_rate: SR };
+        let left = render(&f.project, &f.library, options, |_| true).unwrap().audio.left().to_vec();
+        assert!((pitch(&left[S / 2 + S / 20..S - S / 20]) - 493.9).abs() < 4.0, "the bend after them is still found");
     }
 
     #[test]

@@ -3373,3 +3373,5 @@ fn escape_closes_an_open_menu_and_leaves_the_loop() {
     h.key(Key::Escape);
     assert!(h.app.session.project.loop_region.is_none(), "the next press clears it");
 }
+
+mod piano_lane;
