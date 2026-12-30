@@ -4,6 +4,7 @@ mod appearance;
 mod arrange;
 mod assistants;
 mod audio;
+mod auto_write;
 mod automation;
 mod autosave;
 mod calibrate;
@@ -147,6 +148,12 @@ pub struct App {
     menu_take: Option<(TrackId, usize, Option<(f64, f64)>)>,
     /// The automation lane a context menu was opened on.
     menu_auto: Option<automation::LaneKey>,
+    /// Moving a fader, knob or effect setting while playing writes it into
+    /// its automation lane. Off until switched on; not saved.
+    auto_write: bool,
+    auto_pass: Option<auto_write::Pass>,
+    /// Points chosen in one automation lane, to move or delete together.
+    auto_chosen: Option<(automation::LaneKey, Vec<usize>)>,
     /// A track being dragged by its header in the track panel.
     track_drag: Option<TrackId>,
     /// A drag across the track panel, selecting the tracks it passes.
@@ -357,6 +364,9 @@ impl App {
             menu_clip: None,
             menu_take: None,
             menu_auto: None,
+            auto_write: false,
+            auto_pass: None,
+            auto_chosen: None,
             track_drag: None,
             track_sweep: None,
             volume_hold: None,
@@ -465,6 +475,8 @@ impl App {
         self.window_wanted = None;
         self.plugin_failures_told.clear();
         self.plugin_restarts = Default::default();
+        self.auto_pass = None;
+        self.auto_chosen = None;
         self.session = session;
         self.save_when_song_read = false;
         self.audio.forget_others(&self.session.project);
@@ -1568,7 +1580,11 @@ impl App {
                     self.split_at_cursor();
                 }
             }
-            Action::Delete => self.session.delete_selection(),
+            Action::Delete => {
+                if !automation::delete_chosen(self) {
+                    self.session.delete_selection();
+                }
+            }
             Action::SelectAll => self.session.select_all(),
             Action::Marker => {
                 let cursor = self.session.cursor;
@@ -1601,6 +1617,8 @@ impl App {
     }
 
     fn undo(&mut self) {
+        auto_write::finish(self);
+        self.auto_chosen = None;
         if self.recording_from.is_none() {
             self.capture_plugins();
             match self.session.undo() {
@@ -1612,6 +1630,8 @@ impl App {
     }
 
     fn redo(&mut self) {
+        auto_write::finish(self);
+        self.auto_chosen = None;
         if self.recording_from.is_none() {
             self.capture_plugins();
             match self.session.redo() {
@@ -1722,6 +1742,7 @@ impl App {
         let plugins = self.plugins.poll(&mut self.session.project);
         self.note_plugin_changes();
 
+        auto_write::after_frame(self, ctx.input(|i| i.pointer.any_down()));
         // A gesture ends when the pointer is up and no text is being typed.
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
         if !busy {

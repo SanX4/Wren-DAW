@@ -1,6 +1,7 @@
 //! Automation: settings that change as the song plays. Each setting that
 //! changes has an envelope, a list of points in a lane under its track (or the
-//! master); between points the value moves in a straight line.
+//! master); between points the value moves along a line, straight unless the
+//! point before bends it.
 //!
 //! Values are stored as heights in the lane, from 0.0 at the bottom to 1.0 at
 //! the top, so one envelope type serves every setting:
@@ -60,6 +61,30 @@ pub struct AutoPoint {
     pub time: f64,
     /// Height in the lane, 0.0 to 1.0.
     pub value: f32,
+    /// How the line to the next point bends, from -1.0 to 1.0: 0.0 is
+    /// straight, above it the line moves fast first and slows down, below it
+    /// starts slowly. See [`bent`].
+    #[serde(default, skip_serializing_if = "is_straight")]
+    pub bend: f32,
+}
+
+fn is_straight(bend: &f32) -> bool {
+    *bend == 0.0
+}
+
+impl AutoPoint {
+    pub fn new(time: f64, value: f32) -> Self {
+        AutoPoint { time, value, bend: 0.0 }
+    }
+}
+
+/// How far along a line bent by `bend` it is at `t`, both from 0.0 to 1.0.
+/// The audio thread uses this too, so playing and exporting agree.
+pub fn bent(t: f32, bend: f32) -> f32 {
+    if bend == 0.0 {
+        return t;
+    }
+    t.clamp(0.0, 1.0).powf(2.0_f32.powf(-3.0 * bend.clamp(-1.0, 1.0)))
 }
 
 /// The points of one automated setting, in time order. An envelope always has
@@ -68,21 +93,38 @@ pub struct AutoPoint {
 pub struct Envelope {
     pub target: AutoTarget,
     pub points: Vec<AutoPoint>,
+    /// A switch or a list, which moves in steps ([`Envelope::step_at`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steps: bool,
 }
 
 impl Envelope {
     /// The height at `time`. Before the first point and after the last, the
     /// nearest point's value holds. Two points at the same time make a jump.
+    /// One that moves in steps holds each point's value until the next.
     pub fn value_at(&self, time: f64) -> f32 {
+        if self.steps {
+            return self.step_at(time);
+        }
         let after = self.points.partition_point(|p| p.time <= time);
         match (after.checked_sub(1).map(|i| self.points[i]), self.points.get(after)) {
             (Some(a), Some(b)) => {
                 let t = ((time - a.time) / (b.time - a.time)) as f32;
-                a.value + (b.value - a.value) * t
+                a.value + (b.value - a.value) * bent(t, a.bend)
             }
             (Some(a), None) => a.value,
             (None, Some(b)) => b.value,
             (None, None) => 0.0,
+        }
+    }
+
+    /// The height at `time` for a switch or a list, which goes in steps: each
+    /// point's value holds until the next point.
+    pub fn step_at(&self, time: f64) -> f32 {
+        let after = self.points.partition_point(|p| p.time <= time);
+        match after.checked_sub(1) {
+            Some(i) => self.points[i].value,
+            None => self.points.first().map_or(0.0, |p| p.value),
         }
     }
 }
@@ -107,7 +149,7 @@ impl Project {
         self.automation(owner)?.iter().find(|e| e.target == *target)
     }
 
-    fn envelope_mut(&mut self, owner: Option<TrackId>, target: &AutoTarget) -> Option<&mut Envelope> {
+    pub(crate) fn envelope_mut(&mut self, owner: Option<TrackId>, target: &AutoTarget) -> Option<&mut Envelope> {
         self.automation_mut(owner)?.iter_mut().find(|e| e.target == *target)
     }
 
@@ -133,12 +175,12 @@ impl Project {
         if !self.can_automate(owner, target) {
             return None;
         }
-        let point = AutoPoint { time: time.max(0.0), value: value.clamp(0.0, 1.0) };
+        let point = AutoPoint::new(time.max(0.0), value.clamp(0.0, 1.0));
         let automation = self.automation_mut(owner)?;
         let envelope = match automation.iter().position(|e| e.target == *target) {
             Some(i) => &mut automation[i],
             None => {
-                automation.push(Envelope { target: target.clone(), points: Vec::new() });
+                automation.push(Envelope { target: target.clone(), points: Vec::new(), steps: false });
                 automation.last_mut()?
             }
         };
@@ -156,7 +198,8 @@ impl Project {
         }
         let earliest = index.checked_sub(1).map_or(0.0, |i| envelope.points[i].time);
         let latest = envelope.points.get(index + 1).map_or(f64::MAX, |p| p.time);
-        envelope.points[index] = AutoPoint { time: time.clamp(earliest, latest), value: value.clamp(0.0, 1.0) };
+        let bend = envelope.points[index].bend;
+        envelope.points[index] = AutoPoint { time: time.clamp(earliest, latest), value: value.clamp(0.0, 1.0), bend };
     }
 
     /// Removes a point, and the envelope with its last point.
@@ -203,7 +246,8 @@ mod tests {
     fn envelope(points: &[(f64, f32)]) -> Envelope {
         Envelope {
             target: AutoTarget::Volume,
-            points: points.iter().map(|&(time, value)| AutoPoint { time, value }).collect(),
+            steps: false,
+            points: points.iter().map(|&(time, value)| AutoPoint::new(time, value)).collect(),
         }
     }
 

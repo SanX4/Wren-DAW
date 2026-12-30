@@ -340,8 +340,30 @@ works on audio tracks: turn it off to record notes on an instrument track.
    to ignore the grid. Right-click a point to delete it.
 3. The setting follows the line from point to point. The track's fader and pan
    knob still work: they move the whole line up or down.
-4. **X** on the lane hides it; its points still play. Right-click the lane for
+4. Hold **Alt** and drag a line up or down to bend it.
+5. **Ctrl+click** points, or hold **Ctrl** and drag a box around them, to choose
+   several in one lane. Drag one of them to move them all; **Delete** deletes
+   them.
+6. A switch or a list, such as **Invert phase** or a filter's type, changes in
+   steps: it stays as it is until the next point.
+7. **X** on the lane hides it; its points still play. Right-click the lane for
    **Delete all points**.
+8. To keep the points with the music when items move, right-click a lane and
+   tick **Points move with items**. It is for the whole project and off until
+   ticked. Moving an item then takes the points over it along, on every lane of
+   its track; a copy made with **Ctrl** leaves them.
+
+### Write automation while playing
+
+1. Press the red button with the sliders, beside Record. The timeline gets a red
+   frame and says **Writing automation**.
+2. Play, and move a fader, a pan knob, a send or an effect setting. What you do
+   is written into its lane while you hold it; let go and the lane goes back to
+   what it had. A switch or a list keeps its new value until you stop.
+3. While writing is on, the faders and knobs show what their lanes play.
+4. Stop. **Ctrl+Z** takes back everything written in that pass at once.
+5. Press the button again to switch writing off. Faders and knobs then move as
+   before, even while playing.
 
 ## Practise
 

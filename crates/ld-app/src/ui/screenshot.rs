@@ -4,7 +4,7 @@
 //! `wren project.wren --screenshot out.png
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
-//!     |automation|song|piano|properties|appearance|assistants|reopen|unsaved|changed|missing|whats-new|whats-new-menu
+//!     |automation|automation-shapes|song|piano|properties|appearance|assistants|reopen|unsaved|changed|missing|whats-new|whats-new-menu
 //!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
@@ -316,6 +316,27 @@ impl App {
             Some("automation") => {
                 let first = self.session.project.tracks.first().map(|t| t.id);
                 super::automation::toggle(self, first, &ld_core::automation::AutoTarget::Volume);
+            }
+            // Bent lines, a switch in steps, chosen points and writing on.
+            Some("automation-shapes") => {
+                use ld_core::AutoTarget;
+                let project = &mut self.session.project;
+                let Some(first) = project.tracks.first().map(|t| t.id) else { return };
+                let volume = AutoTarget::Volume;
+                for (time, value) in [(0.5, 0.75), (2.0, 0.3), (3.0, 0.9), (5.0, 0.5), (6.0, 0.6)] {
+                    project.add_auto_point(Some(first), &volume, time, value);
+                }
+                project.set_auto_bend(Some(first), &volume, 0, 0.7);
+                project.set_auto_bend(Some(first), &volume, 2, -0.6);
+                if let Some(fx) = project.add_fx(Some(first), "gain", Default::default()) {
+                    let invert = AutoTarget::Param { fx, param: "invert".into() };
+                    for (time, value) in [(0.0, 0.0), (2.5, 1.0), (4.0, 0.0)] {
+                        project.add_auto_point(Some(first), &invert, time, value);
+                    }
+                    project.set_auto_steps(Some(first), &invert);
+                }
+                self.auto_chosen = Some(((Some(first), volume), vec![2, 3]));
+                self.auto_write = true;
             }
             Some("song") => {
                 self.screen = super::practice::Screen::Practice;

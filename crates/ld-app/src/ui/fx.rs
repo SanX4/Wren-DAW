@@ -2,7 +2,7 @@
 //! parameter list, so new effects need no UI code.
 
 use super::controls::{self, Btn, Icon, Tone};
-use super::{App, automation, theme};
+use super::{App, auto_write, automation, theme};
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use ld_core::{AutoTarget, FxId, FxSlot, Project, TrackId};
 use ld_dsp::{ParamSpec, Scale};
@@ -339,6 +339,9 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         })
         .unwrap_or_default();
     let sample = app.fx_selected.and_then(|id| sample_file(app, id));
+    // While writing automation, a setting moved goes into its lane.
+    let writing = auto_write::writing(app);
+    let mut written: Vec<(String, f32)> = Vec::new();
     let mut choose_sample = false;
     let mut toggle = None;
     let Some(slot) = app
@@ -404,16 +407,18 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
             controls::name(ui, param.name);
             // An automated setting follows its lane instead of the slider,
             // which shows where the lane is at the playhead.
-            let edited = ui.add_enabled_ui(automated.is_none(), |ui| control(ui, param, automated.unwrap_or(current)));
+            let edited = ui.add_enabled_ui(automated.is_none() || writing, |ui| control(ui, param, automated.unwrap_or(current)));
             edited.response.on_disabled_hover_text("This setting follows its automation lane under the track.");
-            if let Some(value) = edited.inner {
-                slot.params.insert(param.id.to_string(), value);
-            }
-            if param.continuous() {
-                let hint = if shown { "Hide the automation lane" } else { "Show the automation lane, to change this setting over time" };
-                if controls::chip(ui, automated.is_some() || shown, "A", hint) {
-                    toggle = Some(AutoTarget::Param { fx: slot.id, param: param.id.to_string() });
+            match edited.inner {
+                Some(value) if writing => written.push((param.id.to_string(), param.normalize(value))),
+                Some(value) => {
+                    slot.params.insert(param.id.to_string(), value);
                 }
+                None => {}
+            }
+            let hint = if shown { "Hide the automation lane" } else { "Show the automation lane, to change this setting over time" };
+            if controls::chip(ui, automated.is_some() || shown, "A", hint) {
+                toggle = Some(AutoTarget::Param { fx: slot.id, param: param.id.to_string() });
             }
             ui.end_row();
         }
@@ -423,6 +428,9 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         slot.params = spec.default_params();
     }
     let id = slot.id;
+    for (param, height) in written {
+        auto_write::touch(app, target, &AutoTarget::Param { fx: id, param }, height);
+    }
     if spec.keyed {
         ui.add_space(8.0);
         sidechain(app, ui, target, id, column);

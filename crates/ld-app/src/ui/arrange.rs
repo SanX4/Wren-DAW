@@ -2,13 +2,13 @@
 
 use super::automation::{self, LaneKey};
 use super::toolbar::{GAP, MARGIN};
-use super::{Action, App, controls, theme, tracks};
+use super::{Action, App, auto_write, controls, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use ld_core::time::format_clock;
-use ld_core::{AutoTarget, Clip, ClipId, MarkerId, Project, TrackId};
+use ld_core::{AutoPoint, AutoTarget, Clip, ClipId, MarkerId, Project, TrackId};
 use ld_dsp::util::db_to_gain;
 use ld_engine::LoadedMedia;
 use std::collections::{BTreeSet, HashSet};
@@ -366,6 +366,8 @@ pub enum Drag {
         primary: ClipId,
         /// `(clip, track row, start)` when the drag began.
         origins: Vec<(ClipId, usize, f64)>,
+        /// Copies are moved, and the originals stay.
+        copy: bool,
     },
     TrimStart(ClipId),
     TrimEnd(ClipId),
@@ -392,6 +394,13 @@ pub enum Drag {
     Comp { track: TrackId, lane: usize, anchor: f64, to: f64, before: Vec<Clip> },
     /// Moves a point of an automation lane.
     Point { owner: Option<TrackId>, target: AutoTarget, index: usize },
+    /// Moves the chosen points of a lane together: `index` is the one held,
+    /// and `origins` the lane's points as they were.
+    Points { owner: Option<TrackId>, target: AutoTarget, index: usize, chosen: Vec<usize>, from: Pos2, origins: Vec<AutoPoint> },
+    /// Bends the line of a lane after point `index`.
+    Bend { owner: Option<TrackId>, target: AutoTarget, index: usize, from_y: f32, from_bend: f32, rising: bool },
+    /// Draws a box in a lane, choosing the points in it.
+    PointBox { owner: Option<TrackId>, target: AutoTarget, from: Pos2, to: Pos2 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -576,6 +585,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         // Over the panel's edge, so that both show whole at the song's start.
         automation::paint_points(app, ui, lanes);
         paint_cursors(app, ui, ruler.union(lanes));
+        auto_write::show_writing(app, ui, lanes);
         horizontal_scrollbar(app, ui);
         vertical_scrollbar(app, ui);
 
@@ -882,6 +892,11 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
             let top = app.session.project.tracks.iter().find(|t| t.clips.iter().any(|c| selection.contains(&c.id)));
             app.session.selected_track = top.map(|t| t.id).or(app.session.selected_track);
         }
+        // Before crossfades change where items end.
+        if let Some(Drag::Move { origins, copy: false, .. }) = &app.drag {
+            let origins = origins.clone();
+            automation::follow_items(app, &origins);
+        }
         if app.settings.layout.crossfade {
             let moved: Vec<ClipId> = match &app.drag {
                 Some(Drag::Move { .. }) => app.session.selection.iter().copied().collect(),
@@ -1127,7 +1142,7 @@ pub(super) fn take_menu(app: &mut App, ui: &mut Ui, track: TrackId, lane: usize,
 }
 
 fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
-    if automation::start_drag(app, origin, modifiers.shift) {
+    if automation::start_drag(app, origin, modifiers) {
         return;
     }
     let anchor_time = app.view.time(origin.x);
@@ -1210,7 +1225,7 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
                     Some((id, row, project.tracks[row].clips[index].start))
                 })
                 .collect();
-            Drag::Move { anchor_time, anchor_row: app.view.row_at(origin.y), primary, origins }
+            Drag::Move { anchor_time, anchor_row: app.view.row_at(origin.y), primary, origins, copy: modifiers.command }
         }
     });
 }
@@ -1233,7 +1248,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
     let time = app.view.time(pointer.x);
     let snapped = app.snapped(time, free);
     let row = app.view.row_at(pointer.y);
-    if matches!(app.drag, Some(Drag::Point { .. })) {
+    if app.drag.as_ref().is_some_and(automation::owns) {
         automation::update_drag(app, pointer, free);
         return;
     }
@@ -1257,7 +1272,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         return;
     }
     match &drag {
-        Drag::Move { anchor_time, anchor_row, primary, origins } => {
+        Drag::Move { anchor_time, anchor_row, primary, origins, .. } => {
             if let Some(&(_, _, primary_start)) = origins.iter().find(|o| o.0 == *primary) {
                 let target = app.snapped(primary_start + (time - anchor_time), free);
                 let earliest = origins.iter().map(|o| o.2).fold(f64::MAX, f64::min);
@@ -1316,7 +1331,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
             }
         }
         Drag::Select { anchor } => app.session.set_loop(*anchor, snapped),
-        Drag::Box { .. } | Drag::Comp { .. } | Drag::Point { .. } => {}
+        Drag::Box { .. } | Drag::Comp { .. } | Drag::Point { .. } | Drag::Points { .. } | Drag::Bend { .. } | Drag::PointBox { .. } => {}
     }
     app.drag = Some(drag);
 }

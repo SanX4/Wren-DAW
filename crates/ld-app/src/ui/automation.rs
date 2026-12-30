@@ -4,6 +4,10 @@
 //! A lane shows the setting as it is heard. Volume and pan envelopes are
 //! added to the fader and pan knob, so a lane draws their sum and turns a
 //! height the user picks back into what the envelope must hold.
+//!
+//! Alt+drag on a line bends it. Ctrl+click and Ctrl+drag choose several points
+//! of a lane, which then move and are deleted together. A switch or a list
+//! goes in steps.
 
 use super::controls::{self, Icon, Tone};
 use super::arrange::Drag;
@@ -13,10 +17,10 @@ use eframe::egui::{
     UiBuilder, Vec2,
 };
 use ld_core::{
-    AutoTarget, Envelope, MAX_VOLUME_DB, MIN_VOLUME_DB, Project, TrackId, db_to_fader, fader_to_db, lane_to_pan,
-    pan_to_lane,
+    AutoPoint, AutoTarget, Carried, ClipId, Envelope, MAX_VOLUME_DB, MIN_VOLUME_DB, Project, TrackId, db_to_fader,
+    fader_to_db, lane_to_pan, pan_to_lane,
 };
-use ld_dsp::ParamSpec;
+use ld_dsp::{ParamSpec, Scale};
 use std::collections::HashSet;
 
 /// A track, or `None` for the master.
@@ -47,7 +51,7 @@ pub(super) fn targets(project: &Project, owner: Owner) -> Vec<(AutoTarget, Strin
         // The same effect twice in a chain is told apart by its place.
         let twice = chain.iter().filter(|s| s.kind == slot.kind).count() > 1;
         let effect = if twice { format!("{} {}", spec.name, index + 1) } else { spec.name.to_string() };
-        for param in spec.params.iter().filter(|p| p.continuous()) {
+        for param in spec.params {
             all.push((AutoTarget::Param { fx: slot.id, param: param.id.to_string() }, format!("{effect}: {}", param.name)));
         }
     }
@@ -89,7 +93,7 @@ pub(super) fn toggle(app: &mut App, owner: Owner, target: &AutoTarget) {
 
 /// How a lane's height turns into the setting.
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     /// A level in dB with the fader (or send level) it is added to.
     Level(f32),
     /// A pan with the pan knob it is added to.
@@ -98,7 +102,7 @@ enum Kind {
     Param(&'static ParamSpec, f32),
 }
 
-fn kind(project: &Project, owner: Owner, target: &AutoTarget) -> Option<Kind> {
+pub(super) fn kind(project: &Project, owner: Owner, target: &AutoTarget) -> Option<Kind> {
     match target {
         AutoTarget::Volume => match owner {
             Some(id) => project.track(id).map(|t| Kind::Level(t.volume_db)),
@@ -116,8 +120,13 @@ fn kind(project: &Project, owner: Owner, target: &AutoTarget) -> Option<Kind> {
     }
 }
 
+/// A switch or a list, which goes in steps.
+pub(super) fn is_steps(kind: Kind) -> bool {
+    matches!(kind, Kind::Param(spec, _) if !spec.continuous())
+}
+
 /// The height drawn for what an envelope holds.
-fn shown_height(kind: Kind, stored: f32) -> f32 {
+pub(super) fn shown_height(kind: Kind, stored: f32) -> f32 {
     match kind {
         Kind::Level(fader) if stored <= 0.0 || fader <= MIN_VOLUME_DB => 0.0,
         Kind::Level(fader) => db_to_fader((fader_to_db(stored) + fader).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB)),
@@ -126,19 +135,21 @@ fn shown_height(kind: Kind, stored: f32) -> f32 {
     }
 }
 
-/// What an envelope must hold to be drawn at `height`.
-fn stored_height(kind: Kind, height: f32) -> f32 {
+/// What an envelope must hold to be drawn at `height`. A switch or a list
+/// takes a whole step.
+pub(super) fn stored_height(kind: Kind, height: f32) -> f32 {
     match kind {
         Kind::Level(_) if height <= 0.0 => 0.0,
         Kind::Level(fader) if fader <= MIN_VOLUME_DB => height,
         Kind::Level(fader) => db_to_fader((fader_to_db(height) - fader).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB)),
         Kind::Pan(knob) => pan_to_lane((lane_to_pan(height) - knob).clamp(-1.0, 1.0)),
+        Kind::Param(spec, _) if !spec.continuous() => spec.normalize(spec.denormalize(height).round()),
         Kind::Param(..) => height.clamp(0.0, 1.0),
     }
 }
 
 /// The height of the setting as it is without automation.
-fn resting_height(kind: Kind) -> f32 {
+pub(super) fn resting_height(kind: Kind) -> f32 {
     match kind {
         Kind::Level(fader) => db_to_fader(fader),
         Kind::Pan(knob) => pan_to_lane(knob),
@@ -155,6 +166,14 @@ fn describe(kind: Kind, height: f32) -> String {
             v if v < 0 => format!("L{}", -v),
             v => format!("R{v}"),
         },
+        Kind::Param(spec, _) if spec.scale == Scale::Toggle => {
+            if spec.denormalize(height) >= 0.5 { "On" } else { "Off" }.to_string()
+        }
+        Kind::Param(spec, _) if matches!(spec.scale, Scale::Choice(_)) => {
+            let Scale::Choice(options) = spec.scale else { return String::new() };
+            let index = (spec.denormalize(height).round() as usize).min(options.len().saturating_sub(1));
+            options.get(index).map_or_else(String::new, |o| o.to_string())
+        }
         Kind::Param(spec, _) => {
             let value = spec.denormalize(height);
             let decimals = if spec.max - spec.min >= 100.0 { 0 } else { 2 };
@@ -231,22 +250,83 @@ fn add_point(app: &mut App, owner: Owner, target: &AutoTarget, lane: Rect, point
     let kind = kind(&app.session.project, owner, target)?;
     let time = app.snapped(app.view.time(pointer.x), free).max(0.0);
     let value = stored_height(kind, height_of(lane, pointer.y));
-    app.session.project.add_auto_point(owner, target, time, value)
+    let index = app.session.project.add_auto_point(owner, target, time, value);
+    if is_steps(kind) {
+        app.session.project.set_auto_steps(owner, target);
+    }
+    index
 }
 
-/// Starts dragging a point, adding one if none is under the pointer. False if
-/// the press was not in a lane.
-pub(super) fn start_drag(app: &mut App, origin: Pos2, free: bool) -> bool {
+/// The line under the pointer, from point `index` to the next, and whether it
+/// rises as drawn.
+fn line_at(app: &App, owner: Owner, target: &AutoTarget, lane: Rect, pointer: Pos2) -> Option<(usize, bool)> {
+    let positions = point_positions(app, owner, target, lane);
+    let index = positions.iter().rposition(|p| p.x <= pointer.x)?;
+    let next = positions.get(index + 1).filter(|n| n.x > positions[index].x)?;
+    Some((index, next.y < positions[index].y))
+}
+
+/// The chosen points of a lane, if any are chosen there.
+fn chosen<'a>(app: &'a App, owner: Owner, target: &AutoTarget) -> &'a [usize] {
+    match &app.auto_chosen {
+        Some(((o, t), points)) if *o == owner && t == target => points,
+        _ => &[],
+    }
+}
+
+/// Deletes the chosen points. False if none were chosen.
+pub(super) fn delete_chosen(app: &mut App) -> bool {
+    let Some(((owner, target), points)) = app.auto_chosen.take() else { return false };
+    if points.is_empty() {
+        return false;
+    }
+    app.session.begin("Delete automation points");
+    app.session.project.remove_auto_points(owner, &target, &points);
+    true
+}
+
+/// Whether a drag is one of a lane's.
+pub(super) fn owns(drag: &Drag) -> bool {
+    matches!(drag, Drag::Point { .. } | Drag::Points { .. } | Drag::Bend { .. } | Drag::PointBox { .. })
+}
+
+/// Starts dragging a point, adding one if none is under the pointer. Alt
+/// bends the line instead, and Ctrl from where there is no point draws a box to
+/// choose points. Several chosen points move together. False if the press was
+/// not in a lane.
+pub(super) fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) -> bool {
     let Some((owner, target, lane)) = lane_at(app, origin) else { return false };
     app.session.selected_track = owner.or(app.session.selected_track);
-    let index = match point_at(app, owner, &target, lane, origin) {
+    let on_point = point_at(app, owner, &target, lane, origin);
+    if modifiers.alt {
+        if let Some((index, rising)) = line_at(app, owner, &target, lane, origin) {
+            let from_bend = app.session.project.envelope(owner, &target).map_or(0.0, |e| e.points[index].bend);
+            app.session.begin("Bend automation line");
+            app.drag = Some(Drag::Bend { owner, target, index, from_y: origin.y, from_bend, rising });
+        }
+        return true;
+    }
+    if modifiers.command && on_point.is_none() {
+        app.auto_chosen = None;
+        app.drag = Some(Drag::PointBox { owner, target, from: origin, to: origin });
+        return true;
+    }
+    let together = chosen(app, owner, &target).to_vec();
+    if let Some(index) = on_point.filter(|i| together.len() > 1 && together.contains(i)) {
+        let origins = app.session.project.envelope(owner, &target).map(|e| e.points.clone()).unwrap_or_default();
+        app.session.begin("Move automation points");
+        app.drag = Some(Drag::Points { owner, target, index, chosen: together, from: origin, origins });
+        return true;
+    }
+    app.auto_chosen = None;
+    let index = match on_point {
         Some(index) => {
             app.session.begin("Move automation point");
             Some(index)
         }
         None => {
             app.session.begin("Add automation point");
-            add_point(app, owner, &target, lane, origin, free)
+            add_point(app, owner, &target, lane, origin, modifiers.shift)
         }
     };
     if let Some(index) = index {
@@ -255,15 +335,83 @@ pub(super) fn start_drag(app: &mut App, origin: Pos2, free: bool) -> bool {
     true
 }
 
-/// Moves the point being dragged to the pointer. Shift ignores snap.
+/// Applies the pointer to the drag in progress in a lane. Shift ignores snap.
 pub(super) fn update_drag(app: &mut App, pointer: Pos2, free: bool) {
-    let Some(Drag::Point { owner, target, index }) = &app.drag else { return };
-    let (owner, target, index) = (*owner, target.clone(), *index);
-    let Some(lane) = lanes_on_screen(app).into_iter().find(|l| l.0 == owner && l.1 == target).map(|l| l.2) else { return };
-    let Some(kind) = kind(&app.session.project, owner, &target) else { return };
-    let time = app.snapped(app.view.time(pointer.x), free).max(0.0);
-    let value = stored_height(kind, height_of(lane, pointer.y));
-    app.session.project.move_auto_point(owner, &target, index, time, value);
+    let Some(drag) = app.drag.take() else { return };
+    let (owner, target) = match &drag {
+        Drag::Point { owner, target, .. }
+        | Drag::Points { owner, target, .. }
+        | Drag::Bend { owner, target, .. }
+        | Drag::PointBox { owner, target, .. } => (*owner, target.clone()),
+        _ => {
+            app.drag = Some(drag);
+            return;
+        }
+    };
+    let lane = lanes_on_screen(app).into_iter().find(|l| l.0 == owner && l.1 == target).map(|l| l.2);
+    let (Some(lane), Some(kind)) = (lane, kind(&app.session.project, owner, &target)) else {
+        app.drag = Some(drag);
+        return;
+    };
+    let mut drag = drag;
+    match &mut drag {
+        Drag::Point { index, .. } => {
+            let time = app.snapped(app.view.time(pointer.x), free).max(0.0);
+            let value = stored_height(kind, height_of(lane, pointer.y));
+            app.session.project.move_auto_point(owner, &target, *index, time, value);
+        }
+        Drag::Points { index, chosen, from, origins, .. } => {
+            let Some(grabbed) = origins.get(*index).copied() else { return };
+            // Each step starts again from where the points were.
+            if let Some(envelope) = app.session.project.automation_mut(owner).and_then(|a| a.iter_mut().find(|e| e.target == target)) {
+                envelope.points = origins.clone();
+            }
+            let to = app.snapped(grabbed.time + app.view.time(pointer.x) - app.view.time(from.x), free);
+            let raised = shown_height(kind, grabbed.value) + height_of(lane, pointer.y) - height_of(lane, from.y);
+            let by_value = stored_height(kind, raised.clamp(0.0, 1.0)) - grabbed.value;
+            app.session.project.move_auto_points(owner, &target, chosen, to - grabbed.time, by_value);
+        }
+        Drag::Bend { index, from_y, from_bend, rising, .. } => {
+            // Pulled up, a line bows up; the whole height of the lane is the
+            // whole range.
+            let up = (*from_y - pointer.y) / (lane.height() - 2.0 * PAD).max(1.0) * 2.0;
+            let bend = if *rising { *from_bend + up } else { *from_bend - up };
+            app.session.project.set_auto_bend(owner, &target, *index, bend);
+        }
+        Drag::PointBox { from, to, .. } => {
+            *to = pointer;
+            let area = Rect::from_two_pos(*from, *to);
+            let inside: Vec<usize> = point_positions(app, owner, &target, lane)
+                .into_iter()
+                .enumerate()
+                .filter(|(_, p)| area.contains(*p))
+                .map(|(i, _)| i)
+                .collect();
+            app.auto_chosen = Some(((owner, target.clone()), inside));
+        }
+        _ => {}
+    }
+    app.drag = Some(drag);
+}
+
+/// Points move with the items moved over them, when the project says so.
+/// `origins` are the items' tracks (by row) and starts before the move.
+pub(super) fn follow_items(app: &mut App, origins: &[(ClipId, usize, f64)]) {
+    let project = &app.session.project;
+    if !project.automation_follows_items {
+        return;
+    }
+    let moves: Vec<Carried> = origins
+        .iter()
+        .filter_map(|&(clip, row, start)| {
+            let from = project.tracks.get(row)?.id;
+            let (now_row, index) = project.locate_clip(clip)?;
+            let moved = &project.tracks[now_row].clips[index];
+            let to = project.tracks[now_row].id;
+            Some(Carried { from, to, start, end: start + moved.length, shift: moved.start - start })
+        })
+        .collect();
+    app.session.project.carry_automation_of(&moves);
 }
 
 /// Clicks and the pointer in automation lanes. True if the pointer is in one,
@@ -277,9 +425,28 @@ pub(super) fn input(app: &mut App, ui: &Ui, response: &egui::Response, free: boo
         let icon = if on_point.is_some() { CursorIcon::Grab } else { CursorIcon::Crosshair };
         ui.ctx().set_cursor_icon(icon);
     }
-    if response.clicked() && on_point.is_none() {
-        app.session.begin("Add automation point");
-        add_point(app, owner, &target, lane, pointer, free);
+    if response.clicked() {
+        let key = (owner, target.clone());
+        match on_point {
+            // Ctrl+click adds a point to those chosen, or takes it out.
+            Some(index) if ui.input(|i| i.modifiers.command) => {
+                let mut points = chosen(app, owner, &target).to_vec();
+                match points.iter().position(|&p| p == index) {
+                    Some(at) => {
+                        points.remove(at);
+                    }
+                    None => points.push(index),
+                }
+                points.sort_unstable();
+                app.auto_chosen = Some((key, points));
+            }
+            Some(index) => app.auto_chosen = Some((key, vec![index])),
+            None => {
+                app.auto_chosen = None;
+                app.session.begin("Add automation point");
+                add_point(app, owner, &target, lane, pointer, free);
+            }
+        }
     }
     if response.secondary_clicked() {
         app.menu_clip = None;
@@ -290,6 +457,7 @@ pub(super) fn input(app: &mut App, ui: &Ui, response: &egui::Response, free: boo
                 app.session.begin("Delete automation point");
                 app.session.project.remove_auto_point(owner, &target, index);
                 app.menu_auto = None;
+                app.auto_chosen = None;
                 return true;
             }
             None => app.menu_auto = Some((owner, target)),
@@ -311,7 +479,22 @@ pub(super) fn lane_menu(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoT
         ui.close();
     }
     ui.separator();
-    for hint in ["Click to add a point.", "Drag a point to move it.", "Right-click a point to delete it."] {
+    let follows = app.session.project.automation_follows_items;
+    let line = controls::menu_line(ui, Some(follows), "Points move with items", "", true)
+        .on_hover_text("For this project: moving an item takes the points over it along, on every lane of its track.");
+    if line.clicked() {
+        app.session.begin("Points move with items");
+        app.session.project.automation_follows_items = !follows;
+        ui.close();
+    }
+    ui.separator();
+    for hint in [
+        "Click to add a point.",
+        "Drag a point to move it.",
+        "Right-click a point to delete it.",
+        "Alt+drag a line to bend it.",
+        "Ctrl+click or Ctrl+drag to choose several points.",
+    ] {
         controls::menu_note(ui, hint);
     }
 }
@@ -451,6 +634,9 @@ pub(super) fn paint_points(app: &App, ui: &Ui, rect: Rect) {
             paint_lane_points(app, &painter, rect, owner, &target, lane);
         }
     }
+    if let Some(Drag::PointBox { from, to, .. }) = &app.drag {
+        controls::select_box(&painter, Rect::from_two_pos(*from, *to));
+    }
 }
 
 fn paint_lane_points(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &AutoTarget, lane: Rect) {
@@ -462,6 +648,7 @@ fn paint_lane_points(app: &App, painter: &Painter, rect: Rect, owner: Owner, tar
         _ => None,
     };
     let hovered = painter.ctx().pointer_hover_pos().filter(|p| lane.contains(*p));
+    let chosen = chosen(app, owner, target);
     for (index, point) in point_positions(app, owner, target, lane).into_iter().enumerate() {
         if point.x < rect.left() - 0.5 || !rect.expand(GRAB).contains(point) {
             continue;
@@ -469,7 +656,8 @@ fn paint_lane_points(app: &App, painter: &Painter, rect: Rect, owner: Owner, tar
         let near = hovered.is_some_and(|p| p.distance(point) <= GRAB);
         let active = dragged == Some(index) || near;
         let radius = if active { 6.0 } else { 4.5 };
-        painter.circle(point, radius, theme::c().point, Stroke::new(2.0, line));
+        let fill = if chosen.contains(&index) { line } else { theme::c().point };
+        painter.circle(point, radius, fill, Stroke::new(2.0, line));
         if active {
             let height = shown_height(kind, envelope.points[index].value);
             let label = describe(kind, height);
@@ -484,9 +672,11 @@ fn paint_lane_points(app: &App, painter: &Painter, rect: Rect, owner: Owner, tar
 /// line, which would otherwise slope across one sampling step.
 fn add_jumps(samples: &mut Vec<Pos2>, envelope: &Envelope, view: &super::arrange::View, kind: Kind, lane: Rect, rect: Rect) {
     for pair in envelope.points.windows(2) {
-        if pair[0].time != pair[1].time {
+        // In steps, every point is a jump.
+        if pair[0].time != pair[1].time && !envelope.steps {
             continue;
         }
+        let pair = [AutoPoint { time: pair[1].time, ..pair[0] }, pair[1]];
         let x = view.x(pair[0].time);
         if x < rect.left() || x > rect.right() {
             continue;

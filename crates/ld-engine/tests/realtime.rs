@@ -135,7 +135,8 @@ fn the_audio_callback_never_allocates_or_frees() {
         }
         for slot in f.project.tracks[4].fx.clone() {
             let Some(spec) = ld_dsp::find(&slot.kind) else { continue };
-            for param in spec.params.iter().filter(|p| p.continuous()) {
+            // Switches and lists too, which go in steps.
+            for param in spec.params {
                 let target = AutoTarget::Param { fx: slot.id, param: param.id.to_string() };
                 f.project.add_auto_point(Some(ids[4]), &target, time, value).unwrap();
             }
@@ -143,6 +144,11 @@ fn the_audio_callback_never_allocates_or_frees() {
         f.project.add_auto_point(None, &AutoTarget::Volume, time, value).unwrap();
         let limiter = AutoTarget::Param { fx: f.project.master.fx[1].id, param: "ceiling".into() };
         f.project.add_auto_point(None, &limiter, time, value).unwrap();
+    }
+    // Bent lines.
+    for target in [AutoTarget::Volume, AutoTarget::Pan] {
+        f.project.set_auto_bend(Some(ids[0]), &target, 0, 0.7);
+        f.project.set_auto_bend(Some(ids[0]), &target, 1, -0.4);
     }
 
     let (mut controller, mut processor) = engine(SR);

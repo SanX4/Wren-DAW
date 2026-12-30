@@ -8,7 +8,7 @@ use crate::processor::MAX_BLOCK;
 use crate::stream::{Plan, PlanClip, Stream, Streamer};
 use ld_core::{
     AutoTarget, ClipSource, Envelope, FxId, FxSlot, InputRouting, MAX_VOLUME_DB, MIN_VOLUME_DB, Project, TrackId, fader_to_db,
-    lane_to_pan,
+    bent, lane_to_pan,
 };
 use ld_dsp::{Effect, ParamSpec};
 use ld_dsp::util::db_to_gain;
@@ -64,19 +64,24 @@ pub(crate) struct FxNode {
 
 /// An envelope in samples, ready for the audio thread.
 pub(crate) struct Curve {
-    points: Vec<(i64, f32)>,
+    /// Each point's sample, height and the bend of the line after it.
+    points: Vec<(i64, f32, f32)>,
+    /// A switch or a list: each point holds until the next.
+    steps: bool,
 }
 
 impl Curve {
-    fn new(envelope: &Envelope, rate: f64) -> Self {
-        Curve { points: envelope.points.iter().map(|p| ((p.time * rate).round() as i64, p.value)).collect() }
+    fn new(envelope: &Envelope, rate: f64, steps: bool) -> Self {
+        let points = envelope.points.iter().map(|p| ((p.time * rate).round() as i64, p.value, p.bend)).collect();
+        Curve { points, steps: steps || envelope.steps }
     }
 
     /// The height in the lane at `sample`, as [`Envelope::value_at`] gives it.
     pub fn at(&self, sample: i64) -> f32 {
         let after = self.points.partition_point(|p| p.0 <= sample);
         match (after.checked_sub(1).map(|i| self.points[i]), self.points.get(after)) {
-            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * ((sample - a.0) as f64 / (b.0 - a.0) as f64) as f32,
+            (Some(a), _) if self.steps => a.1,
+            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * bent(((sample - a.0) as f64 / (b.0 - a.0) as f64) as f32, a.2),
             (Some(a), None) => a.1,
             (None, Some(b)) => b.1,
             (None, None) => 0.0,
@@ -94,6 +99,15 @@ pub(crate) struct ParamCurve {
     /// Samples between a timeline position and the sound the effect is given
     /// for it, because of plugin delay.
     pub lag: i64,
+}
+
+impl ParamCurve {
+    /// The setting at `sample` on the timeline. A switch or a list takes a
+    /// whole step.
+    pub fn value(&self, sample: i64) -> f32 {
+        let value = self.spec.denormalize(self.curve.at(sample - self.lag));
+        if self.spec.continuous() { value } else { value.round() }
+    }
 }
 
 /// What of a strip follows automation.
@@ -664,20 +678,21 @@ fn compile_automation(
     let mut automation =
         Automation { volume: None, pan: None, fader_db: knobs.0, pan_knob: knobs.1, heard, fader_lag: 0, sends: Vec::new(), params: Vec::new() };
     for envelope in envelopes.iter().filter(|e| !e.points.is_empty()) {
-        let curve = Curve::new(envelope, rate);
+        let curve = |steps| Curve::new(envelope, rate, steps);
         match &envelope.target {
-            AutoTarget::Volume => automation.volume = Some(curve),
-            AutoTarget::Pan => automation.pan = Some(curve),
+            AutoTarget::Volume => automation.volume = Some(curve(false)),
+            AutoTarget::Pan => automation.pan = Some(curve(false)),
             AutoTarget::Send { target } => {
                 if let Some(index) = sends.iter().position(|s| s.0 == Some(*target)) {
-                    automation.sends.push((index, curve, sends[index].1));
+                    automation.sends.push((index, curve(false), sends[index].1));
                 }
             }
             AutoTarget::Param { fx: id, param } => {
                 let Some(place) = fx.iter().position(|n| n.key.0 == *id && n.key.1 & PLUGIN_KEY == 0) else { continue };
                 let Some(spec) = ld_dsp::EFFECTS.get((fx[place].key.1 & EFFECT_INDEX) as usize) else { continue };
-                let Some(index) = spec.params.iter().position(|p| p.id == param && p.continuous()) else { continue };
-                automation.params.push(ParamCurve { fx: place, param: index, spec: &spec.params[index], curve, lag: 0 });
+                let Some(index) = spec.params.iter().position(|p| p.id == param) else { continue };
+                let steps = !spec.params[index].continuous();
+                automation.params.push(ParamCurve { fx: place, param: index, spec: &spec.params[index], curve: curve(steps), lag: 0 });
             }
         }
     }

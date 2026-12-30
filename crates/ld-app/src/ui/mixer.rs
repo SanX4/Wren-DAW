@@ -2,9 +2,9 @@
 
 use super::controls::{self, Bit};
 use super::toolbar::MARGIN;
-use super::{App, theme, tracks};
+use super::{App, auto_write, theme, tracks};
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
-use ld_core::TrackId;
+use ld_core::{AutoTarget, TrackId, db_to_fader};
 
 const STRIP_WIDTH: f32 = 172.0;
 const MASTER_WIDTH: f32 = 132.0;
@@ -74,9 +74,9 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     let width = if id.is_some() { STRIP_WIDTH } else { MASTER_WIDTH };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let (name, color, db) = match id {
-        None => ("Master".to_string(), t.master, app.session.project.master.volume_db),
+        None => ("Master".to_string(), t.master, auto_write::heard_volume(app, None, app.session.project.master.volume_db)),
         Some(id) => match app.session.project.track(id) {
-            Some(track) => (track.name.clone(), theme::color(track.color), track.volume_db),
+            Some(track) => (track.name.clone(), theme::color(track.color), auto_write::heard_volume(app, Some(id), track.volume_db)),
             None => return,
         },
     };
@@ -149,7 +149,7 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     }
     if let Some(id) = id {
         routing(app, &mut left, id);
-        let Some(mut pan) = app.session.project.track(id).map(|t| t.pan) else { return };
+        let Some(mut pan) = app.session.project.track(id).map(|t| auto_write::heard_pan(app, Some(id), t.pan)) else { return };
         let before = pan;
         left.horizontal(|ui| {
             controls::pan_knob(ui, &mut pan, color);
@@ -190,13 +190,17 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     match id {
         // A track's fader moves every selected track with it.
         Some(id) => {
-            let Some(mut volume) = app.session.project.track(id).map(|t| t.volume_db) else { return };
+            let mut volume = db;
             if controls::fader(&mut fader, &mut volume, place.size(), color).changed() {
                 tracks::set_volume(app, id, volume);
             }
         }
         None => {
-            controls::fader(&mut fader, &mut app.session.project.master.volume_db, place.size(), color);
+            let mut volume = db;
+            let moved = controls::fader(&mut fader, &mut volume, place.size(), color).changed();
+            if moved && !auto_write::touch(app, None, &AutoTarget::Volume, db_to_fader(volume)) {
+                app.session.project.master.volume_db = volume;
+            }
         }
     }
 }
@@ -251,10 +255,16 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add_sized([80.0, 28.0], egui::Label::new(name.as_str()).truncate());
-                let Some(send) = app.session.project.send_mut(id, *target) else { return };
-                controls::fader(ui, &mut send.volume_db, Vec2::new(120.0, 22.0), theme::c().violet);
-                ui.add_sized([56.0, 28.0], egui::Label::new(theme::format_db(send.volume_db)));
-                let mut pre = send.pre_fader;
+                let Some(send) = app.session.project.send(id, *target) else { return };
+                let (mut level, mut pre) = (send.volume_db, send.pre_fader);
+                let moved = controls::fader(ui, &mut level, Vec2::new(120.0, 22.0), theme::c().violet).changed();
+                let lane = AutoTarget::Send { target: *target };
+                if moved && !auto_write::touch(app, Some(id), &lane, db_to_fader(level)) {
+                    if let Some(send) = app.session.project.send_mut(id, *target) {
+                        send.volume_db = level;
+                    }
+                }
+                ui.add_sized([56.0, 28.0], egui::Label::new(theme::format_db(level)));
                 if controls::check(ui, &mut pre, "Pre").on_hover_text("Taken before the fader and pan").changed() {
                     app.session.begin("Change send");
                     if let Some(send) = app.session.project.send_mut(id, *target) {

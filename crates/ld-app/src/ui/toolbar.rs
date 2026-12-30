@@ -402,6 +402,11 @@ fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
     if controls::round(ui, Icon::Record, size, Tone::Record { on: recording }, &hint).clicked() {
         app.toggle_record();
     }
+    let writing = app.auto_write;
+    let hint = "Write automation while playing";
+    if controls::round(ui, Icon::Sliders, size, Tone::Red { on: writing }, hint).clicked() {
+        app.auto_write = !writing;
+    }
 
     ui.add_space(if tight { 2.0 } else { 10.0 });
     clock(app, ui, if tight { 104.0 } else { 118.0 });
