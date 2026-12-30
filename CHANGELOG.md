@@ -23,6 +23,8 @@ release may change how things work.
 
 ### Changed
 
+- **Count-in works for playing too.** With **Count-in** on, play counts first and the
+  song starts on the beat after the last click. Turn it off for play to start at once.
 - **Long exports.** An export is written as it is mixed, so it needs little memory and
   can be longer than three hours. MP3 is encoded while the song is mixed, which makes
   it quicker. A WAV file over 4 GB is refused before mixing starts.
@@ -46,6 +48,8 @@ release may change how things work.
 
 ### Fixed
 
+- The clicks of a count-in are as late as plugins make the song, so the song comes in
+  exactly one beat after the last one.
 - **M4A files from iTunes start where they should.** The encoder's silence is left out
   when the file gives it in an `iTunSMPB` tag, too.
 - A preset loaded just before a plugin crashes is kept more often.

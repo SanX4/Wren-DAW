@@ -89,7 +89,7 @@ pub struct Settings {
     /// Leave imported audio where it is, instead of copying it into the
     /// project's folder.
     pub link_imports: bool,
-    /// Bars of clicks before a recording starts from standing still; 0 is none.
+    /// Bars of clicks before playing or recording starts from standing still; 0 is none.
     pub count_in_bars: u32,
     /// The input and effects of the last audio track recorded on, which "Record
     /// idea" gives a new Idea track.

@@ -139,3 +139,9 @@ switch is saved only when it is on, and the file needs format 7 only if an item 
 a note held over its start. A song that makes no use of it is saved as before. If an older build saves
 the file, it drops the switch, and the item goes back to what it did there; that changes nothing that
 was made with that build.
+
+## 26. Count-in counts before playing as well as recording
+It used to count only before a recording, and someone who chose it and pressed play heard nothing and
+took it for broken. A count is for coming in on time, which playing along needs as much. It is off
+until chosen, so play starts at once for everyone else. Loops on the Practice screen are not counted
+in: a song there has a tempo of its own, which the project's clicks would not fit.

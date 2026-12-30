@@ -245,3 +245,46 @@ fn the_mixer_folds_a_closed_folder() {
     h.click(in_mixer(&h, "Open the folder (1 track inside)")[0]);
     assert_eq!(in_mixer(&h, "Volume").len(), 3);
 }
+
+#[test]
+fn play_counts_in_first_and_then_the_song_starts_where_it_stood() {
+    let (mut h, ..) = Harness::new();
+    let counting = |h: &Harness| h.app.audio.controller.as_ref().unwrap().counting_in();
+    // Off, playing starts at once, as it always has.
+    h.key(Key::Space);
+    run(&mut h, 10);
+    assert!(counting(&h).is_none() && h.app.position() > 0.05);
+    h.key(Key::Space);
+
+    // One bar at 120 BPM: two seconds, 120 frames.
+    h.app.settings.count_in_bars = 1;
+    h.app.session.cursor = 2.5;
+    h.settle();
+    for key in [Key::Space, Key::Enter] {
+        h.loudest = 0.0;
+        h.key(key);
+        run(&mut h, 40);
+        assert!(h.app.playing && counting(&h).is_some_and(|beat| beat >= 2), "{key:?} counts: {:?}", counting(&h));
+        close(h.app.position(), 2.5, 1.0e-9);
+        assert!(h.loudest > 0.1, "the clicks are heard with the metronome off");
+        run(&mut h, 110);
+        assert!(counting(&h).is_none() && h.app.position() > 2.6, "then the song plays: {}", h.app.position());
+        h.key(Key::Space);
+        close(h.app.session.cursor, 2.5, 1.0e-9);
+        run(&mut h, 5);
+    }
+
+    // Stopped while it counts.
+    h.key(Key::Space);
+    run(&mut h, 20);
+    h.key(Key::Space);
+    run(&mut h, 5);
+    assert!(!h.app.playing && counting(&h).is_none());
+    close(h.app.session.cursor, 2.5, 1.0e-9);
+
+    // The loops of the Practice screen keep a tempo of their own.
+    h.ctrl(Key::P);
+    h.app.play();
+    run(&mut h, 10);
+    assert!(counting(&h).is_none() && h.app.position() > 2.5);
+}

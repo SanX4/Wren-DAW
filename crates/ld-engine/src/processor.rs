@@ -44,7 +44,8 @@ pub(crate) enum Command {
     /// so a change of the loop's speed lands on its first sample. While not
     /// playing round a loop it takes over at once.
     GraphAtLoop(Box<Graph>),
-    Play,
+    /// With the count-in before it, if one is set.
+    Play { counted_in: bool },
     /// Play and capture input.
     Record,
     Stop,
@@ -301,6 +302,15 @@ impl Processor {
         self.publish();
     }
 
+    /// Has the clicks of the count-in go before what is about to start.
+    fn begin_count_in(&mut self) {
+        if self.graph.count_in_bars > 0 {
+            let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar);
+            let total = (beats * self.graph.samples_per_beat).round().max(1.0) as usize;
+            self.count_in = Some(CountIn { done: 0, total });
+        }
+    }
+
     /// Whether the playhead is moving.
     fn rolling(&self) -> bool {
         self.playing && self.waiting.is_none()
@@ -424,9 +434,12 @@ impl Processor {
                     let old = std::mem::replace(&mut self.monitor, feed);
                     self.retire(Garbage::Monitor(old));
                 }
-                Command::Play => {
+                Command::Play { counted_in } => {
                     if !self.playing {
                         self.waiting = Some(Waiting { frames: 0, record: false });
+                        if counted_in {
+                            self.begin_count_in();
+                        }
                     }
                     self.start();
                 }
@@ -436,10 +449,8 @@ impl Processor {
                     // Only a start from standing still is counted in.
                     let fresh = !self.playing;
                     self.start();
-                    if fresh && self.graph.count_in_bars > 0 {
-                        let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar);
-                        let total = (beats * self.graph.samples_per_beat).round().max(1.0) as usize;
-                        self.count_in = Some(CountIn { done: 0, total });
+                    if fresh {
+                        self.begin_count_in();
                     }
                     if wait {
                         self.waiting = Some(Waiting { frames: 0, record: true });
@@ -760,7 +771,9 @@ impl Processor {
         // what the player follows, so it goes out as soon as possible.
         self.practice.render(left, right);
         if let Some(count) = &self.count_in {
-            add_click(&self.graph, self.sample_rate, count.done as i64, left, right, &ALWAYS[..frames]);
+            // As late as plugins make the song, so that it comes in on the beat.
+            let heard = count.done as i64 - self.graph.latency as i64;
+            add_click(&self.graph, self.sample_rate, heard, left, right, &ALWAYS[..frames]);
         }
     }
 

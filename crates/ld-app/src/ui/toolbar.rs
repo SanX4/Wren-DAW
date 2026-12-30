@@ -459,7 +459,7 @@ fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
 
 fn count_in_button(app: &mut App, ui: &mut Ui, size: f32) {
     let chosen = app.settings.count_in_bars;
-    let hint = format!("{}. Clicks before recording starts, so you can get ready.", count_in_label(chosen));
+    let hint = format!("{}. Clicks before playing or recording starts, so you can get ready.", count_in_label(chosen));
     let button = controls::round(ui, Icon::CountIn, size, Tone::Quiet { on: chosen > 0 }, &hint);
     let mut bars = chosen;
     controls::menu_under(&button, |ui| {

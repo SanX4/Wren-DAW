@@ -7,7 +7,7 @@
 - [Keep a song's audio with the song](#keep-a-songs-audio-with-the-song)
 - [Play your guitar through an amp sim](#play-your-guitar-through-an-amp-sim)
 - [Line up your recordings](#line-up-your-recordings)
-- [Get ready before a recording starts](#get-ready-before-a-recording-starts)
+- [Count in before playing or recording](#count-in-before-playing-or-recording)
 - [Record an idea in one press](#record-an-idea-in-one-press)
 - [Fix a mistake without recording it all again (punch-in)](#fix-a-mistake-without-recording-it-all-again-punch-in)
 - [Record several takes and keep the best parts](#record-several-takes-and-keep-the-best-parts)
@@ -199,18 +199,24 @@ The figure is kept for that setup: its driver type, devices and sample rate, and
 with ASIO or exclusive mode its buffer size. You can also type it there by hand.
 Your song is not heard while the window is open.
 
-## Get ready before a recording starts
+<a id="get-ready-before-a-recording-starts"></a>
 
-Click **Count-in** (the four dots) among the transport buttons and choose **1 bar**, **2 bars** or
-**4 bars**. Then when you press record with the song standing still, Wren plays
-that many bars of clicks, with a higher one on the first beat, and the clock
-counts the beats of each bar (**Count-in 3**, with **bar 1/2** when there is more
-than one). Nothing is recorded and the song does not
-move until the last click is over, so your first note lands on the beat. The
-clicks follow the project's tempo and time signature, and you hear them even with
-the metronome off. Pressing stop during the count-in records nothing. Recording from
-the middle of playing, with the song already running, starts at once. The choice
-is kept for next time.
+## Count in before playing or recording
+
+1. Click **Count-in** (the four dots) among the transport buttons and choose
+   **1 bar** (in 4/4: 1, 2, 3, 4), **2 bars** or **4 bars**.
+2. Press play or record. Wren counts first, with a higher click on the first beat
+   of each bar, and the clock shows the beat (**Count-in 3**, with **bar 1/2** when
+   there is more than one).
+3. The song, and the recording, start on the beat after the last click.
+
+- The clicks follow the project's tempo and time signature, and you hear them even
+  with the metronome off.
+- Stop during the count, and nothing is played or recorded.
+- With the song already running, recording starts at once.
+- **Play loop** on the Practice screen starts at once: a song there has a tempo of
+  its own.
+- The choice is kept for next time. **Count-in off** makes play start at once again.
 
 ## Record an idea in one press
 

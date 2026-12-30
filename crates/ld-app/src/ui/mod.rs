@@ -783,7 +783,9 @@ impl App {
             return;
         };
         controller.seek(self.session.cursor);
-        self.playing = controller.play();
+        // A song on the Practice screen has a tempo of its own, which the
+        // project's clicks would not fit.
+        self.playing = if self.screen == practice::Screen::Arrange { controller.play_counted_in() } else { controller.play() };
         self.started_from = self.playing.then_some(self.session.cursor);
         self.view.resume_following();
     }

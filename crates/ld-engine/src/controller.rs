@@ -21,7 +21,8 @@ const RESERVED_SLOTS: usize = 16;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LiveOptions {
     pub metronome: bool,
-    /// Bars of clicks before a recording that starts from standing still. The
+    /// Bars of clicks before a recording, or playing with
+    /// [`Controller::play_counted_in`], that starts from standing still. The
     /// song and the recording wait for them. 0 is none.
     pub count_in_bars: u32,
 }
@@ -169,8 +170,14 @@ impl Controller {
         self.commands.push(command).is_ok()
     }
 
+    /// Plays at once, whatever count-in is set.
     pub fn play(&mut self) -> bool {
-        self.send(Command::Play)
+        self.send(Command::Play { counted_in: false })
+    }
+
+    /// Plays after the count-in, if one is set and nothing plays already.
+    pub fn play_counted_in(&mut self) -> bool {
+        self.send(Command::Play { counted_in: true })
     }
 
     pub(crate) fn record(&mut self) -> bool {
@@ -457,6 +464,37 @@ mod tests {
         run(&mut processor, 480);
         assert_eq!(controller.counting_in(), None);
         assert!(controller.position() > 0.0);
+    }
+
+    #[test]
+    fn playing_can_be_counted_in_and_starts_where_it_was_asked_to() {
+        let (mut controller, mut processor) = counted(1);
+        controller.seek(3.0);
+        assert!(controller.play_counted_in());
+        let first = run(&mut processor, 24_000);
+        assert!(first[..200].iter().any(|s| s.abs() > 0.1), "the first click is on the first sample");
+        assert_eq!(controller.counting_in(), Some(2));
+        assert_eq!(controller.position(), 3.0, "the song stands still");
+        run(&mut processor, 72_000 + 12_000);
+        assert_eq!(controller.counting_in(), None);
+        assert_eq!(controller.position(), 3.25, "and moves on from the last click, to the sample");
+        assert!(!controller.is_capturing(), "nothing is recorded");
+
+        // Already playing: there is nothing to count in.
+        assert!(controller.play_counted_in());
+        run(&mut processor, 480);
+        assert_eq!(controller.counting_in(), None);
+
+        // Stopped while counting: quiet, and still where it was.
+        controller.stop();
+        run(&mut processor, 24_000);
+        controller.seek(1.0);
+        assert!(controller.play_counted_in());
+        run(&mut processor, 12_000);
+        controller.stop();
+        run(&mut processor, 2_400);
+        assert_eq!((controller.counting_in(), controller.position()), (None, 1.0));
+        assert!(!controller.is_playing());
     }
 
     /// An armed track holding ten seconds of steady sound.
