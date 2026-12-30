@@ -535,14 +535,25 @@ scanning, which picks the host crate by the file's extension.
 - **Sidechain.** A VST3 plugin's first auxiliary input bus is its sidechain. The
   host activates it only for a slot that has a key, and VST3 allows that only
   while the plugin is inactive, so turning a key on or off makes a new instance
-  that carries on with the settings of the old one. A plugin without such a bus
-  is left as it is and ignores the key. A CLAP plugin's first input port that is
+  that carries on with the settings of the old one. Where the plugin has such a
+  bus, switching it is done in the running instance instead (`Plugin::switch_sidechain`):
+  the engine's half of the plugin switches it off, changes the bus and switches
+  it on again at the start of its next block, as a restart does, which takes a
+  moment in which that plugin is silent, and nothing is loaded again. A plugin
+  without such a bus is left as it is and ignores the key. A CLAP plugin's first input port that is
   not its main one is its sidechain. CLAP ports are always connected, so the
   same instance carries on, and is given silence there while it has no key.
-- **CLAP limits.** The borrowed CLAP host notes a plugin's request to be
-  restarted but does not act on it, so a new delay a plugin reports that way is
-  taken in only when it is loaded again. It does not ask for `clap.tail`, so an
-  export gives a CLAP plugin the two-second minimum tail.
+- **A plugin that asks to be restarted** (CLAP `request_restart`, as plugins do
+  when their delay or ports change) is noticed by its engine half
+  (`Plugin::restart_requested`, in the helper through the shared block) and made
+  again by `PluginHost::restart_asked`, with the settings it has now, only when
+  nothing plays, records or counts (`ui/plugin_asked.rs`). A window it had open is
+  opened again. A plugin is made again for this at most five times, so one that
+  asks every time is left as it is.
+- **Tails.** A CLAP plugin that has `clap.tail` is given the tail it reports, up
+  to 30 seconds (ten if it says it never ends), which may be shorter than two
+  seconds. A plugin that says nothing, and every VST3 plugin, still gets at least
+  two seconds in an export.
 - **`WREN_PLUGIN_FILES`** limits what scanning looks at to a list of files, written as
   `PATH` is. The tests that run `wren-cli` use it so that the plugins installed on the
   computer are never loaded.

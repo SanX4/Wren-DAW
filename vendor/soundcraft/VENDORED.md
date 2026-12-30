@@ -76,6 +76,16 @@ Copy these again if the code is ever updated.
     block for 0.6 s and then carries on, and at 0.3125 it sleeps a minute in its
     first block, to stand for a plugin that is slow for a moment and one that
     freezes.
+19. `clap-host/tests`: at a gain of 0.8125, set by a parameter event, the test
+    plugin asks its host to restart it (`request_restart`), and "Fixture Key"
+    implements `clap.tail`, reporting 7200 samples.
+20. `dsp`, for Wren's plugin host: `Plugin::reports_tail`, `restart_requested`,
+    `can_switch_sidechain` and `switch_sidechain`, all with defaults that do nothing.
+21. `clap-host`: `clap.tail` is read (`Instance::tail`, `ClapPlugin::reports_tail` and
+    `tail_samples`), and `ClapPlugin::restart_requested` gives and clears what the
+    plugin asked for with `request_restart`.
+22. `vst3-host`: `Vst3Plugin::switch_sidechain` switches the sidechain bus in the
+    running instance (`Instance::set_aux_input`: off, bus, on).
 
 ## Running its tests
 

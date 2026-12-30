@@ -914,3 +914,88 @@ fn cost_of_a_helper() {
     println!("idle helper: {:.1} ms CPU in 10 s, {memory:.1} MB working set", cpu_after - cpu_before);
     println!("this test program: {:.1} MB working set", used(std::process::id()).1);
 }
+
+/// A plugin that asks its host to restart it (as one does whose delay or ports
+/// change) is made again, with its settings, once nothing plays or records.
+fn restarts_when_asked(host: &mut PluginHost, steady: bool) {
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), host));
+    let first = host.instance(song.plugin).expect("running");
+    // At this gain the test plugin asks to be restarted.
+    assert!(host.change_setting(song.plugin, GAIN, 0.8125));
+    for _ in 0..100 {
+        gain_now(&mut processor, &mut controller);
+        if host.has_restart_request(song.plugin) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(host.has_restart_request(song.plugin), "the plugin asked");
+    assert!(host.restart_asked(&mut song.project, false).is_empty(), "not while something plays or records");
+    assert_eq!(host.instance(song.plugin), Some(first), "it carries on meanwhile");
+
+    assert_eq!(host.restart_asked(&mut song.project, true), vec![song.plugin]);
+    assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), host));
+    let second = host.instance(song.plugin).expect("running again");
+    assert_ne!(first, second, "a new instance");
+    assert!(!host.has_restart_request(song.plugin), "and it has not asked again");
+    assert!((steady_or_now(&mut processor, &mut controller, steady) - 0.8125).abs() < 1.0e-6, "with its settings");
+    assert!(host.restart_asked(&mut song.project, true).is_empty(), "once for each request");
+}
+
+fn steady_or_now(processor: &mut ld_engine::Processor, controller: &mut ld_engine::Controller, steady: bool) -> f32 {
+    if steady {
+        #[cfg(windows)]
+        return steady_gain(processor, controller);
+    }
+    gain_now(processor, controller)
+}
+
+#[test]
+fn a_clap_plugin_that_asks_to_restart_is_made_again_when_nothing_plays() {
+    restarts_when_asked(&mut PluginHost::new(catalog()), false);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_clap_plugin_in_a_helper_that_asks_to_restart_is_made_again_when_nothing_plays() {
+    restarts_when_asked(&mut outside(), true);
+}
+
+/// One that asks again and again is not restarted for ever.
+#[test]
+fn a_plugin_that_keeps_asking_to_restart_is_given_up_on() {
+    let mut host = PluginHost::new(catalog());
+    let mut song = song(Some(settings(0.5)));
+    let (mut controller, mut processor) = engine(SR);
+    let mut made = 0;
+    for _ in 0..12 {
+        assert!(controller.update_with_plugins(&song.project, &song.library, LiveOptions::default(), &mut host));
+        assert!(host.change_setting(song.plugin, GAIN, 0.8125));
+        gain_now(&mut processor, &mut controller);
+        if !host.restart_asked(&mut song.project, true).is_empty() {
+            made += 1;
+        }
+    }
+    assert!((1..=5).contains(&made), "restarted {made} times");
+    assert!(made < 12);
+}
+
+/// "Fixture Key" says it rings for 7200 samples; the others say nothing and
+/// are given the two seconds that plugins that say nothing have always had.
+#[test]
+fn a_clap_plugin_that_reports_its_tail_is_given_that_and_one_that_does_not_the_minimum() {
+    let mut host = PluginHost::new(catalog());
+    let (project, _, key, _) = key_song();
+    let tail_of = |host: &mut PluginHost, project: &Project, plugin: FxId| {
+        let slot = project.fx_slot(plugin).unwrap().clone();
+        let mut offline = host.offline();
+        let supplied = ld_engine::EffectProvider::supply(&mut offline, &slot, SR, &|_| false).expect("loaded");
+        supplied.effect.expect("an effect").tail_seconds()
+    };
+    assert!((tail_of(&mut host, &project, key) - 7_200.0 / f64::from(SR)).abs() < 1.0e-9);
+    let song = song(Some(settings(0.5)));
+    assert_eq!(tail_of(&mut host, &song.project, song.plugin), 2.0);
+    host.collect();
+}

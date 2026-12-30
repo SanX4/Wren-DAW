@@ -13,6 +13,7 @@ mod devices;
 mod dialogs;
 mod files;
 mod fx;
+mod plugin_asked;
 mod plugin_restarts;
 #[cfg(test)]
 mod gesture_tests;
@@ -1752,6 +1753,7 @@ impl App {
         self.tick_song_trainer();
         self.sync_engine();
         self.keep_twins_in_step();
+        self.restart_plugins_that_ask();
         // So that long files are ready where playing would start.
         if let (false, Some(controller)) = (self.playing, &mut self.audio.controller) {
             controller.set_cursor(self.session.cursor);

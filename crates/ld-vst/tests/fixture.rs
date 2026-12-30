@@ -622,3 +622,69 @@ fn helper_program() -> PathBuf {
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap().join(profile).join("examples").join("plugin_host.exe")
 }
+
+/// A VST3 plugin's sidechain is switched on and off in the instance that is
+/// running, with its settings, instead of loading the plugin again.
+#[test]
+fn a_vst3_sidechain_is_switched_without_loading_the_plugin_again() {
+    let mut host = PluginHost::new(catalog());
+    let (mut project, library, plugin, kick) = key_song();
+    let (mut controller, mut processor) = engine(SR);
+    let mut level = |project: &Project, host: &mut PluginHost| {
+        assert!(controller.update_with_plugins(project, &library, LiveOptions::default(), host));
+        controller.seek(0.0);
+        controller.play();
+        let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+        // The switch is made by the audio thread at the start of the next block.
+        processor.process(&mut left, &mut right);
+        processor.process(&mut left, &mut right);
+        controller.stop();
+        processor.process(&mut left.clone(), &mut right);
+        left[1_000]
+    };
+    assert!((level(&project, &mut host) - 0.25).abs() < 1.0e-6);
+    let instance = host.instance(plugin).expect("running");
+    project.set_fx_sidechain(plugin, Some(kick));
+    assert!((level(&project, &mut host) - 0.375).abs() < 1.0e-6, "the key is heard");
+    assert_eq!(host.instance(plugin), Some(instance), "the same instance");
+    project.set_fx_sidechain(plugin, None);
+    assert!((level(&project, &mut host) - 0.25).abs() < 1.0e-6, "and not heard again");
+    assert_eq!(host.instance(plugin), Some(instance), "still the same");
+    host.collect();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_vst3_sidechain_is_switched_in_place_in_a_helper_too() {
+    let mut host = PluginHost::new(catalog());
+    host.set_helper(helper_program());
+    let (mut project, library, plugin, kick) = key_song();
+    let (mut controller, mut processor) = engine(SR);
+    let mut level = |project: &Project, host: &mut PluginHost| {
+        assert!(controller.update_with_plugins(project, &library, LiveOptions::default(), host));
+        controller.seek(0.0);
+        controller.play();
+        let (mut left, mut right) = (vec![0.0; 1_024], vec![0.0; 1_024]);
+        // A block or two may be silent while the helper switches.
+        for _ in 0..100 {
+            processor.process(&mut left, &mut right);
+            if left[1_000] != 0.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let heard = left[1_000];
+        controller.stop();
+        processor.process(&mut left.clone(), &mut right);
+        heard
+    };
+    assert!((level(&project, &mut host) - 0.25).abs() < 1.0e-6);
+    let (instance, helper) = (host.instance(plugin).unwrap(), host.helper_process_id(plugin).unwrap());
+    project.set_fx_sidechain(plugin, Some(kick));
+    assert!((level(&project, &mut host) - 0.375).abs() < 1.0e-6, "the key is heard");
+    project.set_fx_sidechain(plugin, None);
+    assert!((level(&project, &mut host) - 0.25).abs() < 1.0e-6, "and not heard again");
+    assert_eq!(host.instance(plugin), Some(instance), "the same instance");
+    assert_eq!(host.helper_process_id(plugin), Some(helper), "in the same helper");
+    host.collect();
+}

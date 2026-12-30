@@ -5,7 +5,7 @@ use super::host::HostState;
 use super::{
     Arc, CLAP_AUDIO_PORT_IS_MAIN, CLAP_PROCESS_ERROR, CStr, ClapError, MAX_PARAMS, MAX_PORT_CHANNELS, MAX_PORTS, Ordering, Transport, c_char, c_void,
     clap_audio_buffer, clap_audio_port_info, clap_host, clap_input_events, clap_istream, clap_note_port_info, clap_output_events, clap_param_info,
-    clap_plugin, clap_plugin_audio_ports, clap_plugin_latency, clap_plugin_note_ports, clap_plugin_params, clap_plugin_state, clap_process,
+    clap_plugin, clap_plugin_audio_ports, clap_plugin_latency, clap_plugin_note_ports, clap_plugin_params, clap_plugin_state, clap_plugin_tail, clap_process,
     read_name,
 };
 use super::{CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME, clap_plugin_render};
@@ -98,6 +98,7 @@ pub(crate) struct Instance {
     pub(super) params: *const clap_plugin_params,
     pub(super) ports: *const clap_plugin_audio_ports,
     pub(super) latency: *const clap_plugin_latency,
+    pub(super) tail: *const clap_plugin_tail,
     pub(super) notes: *const clap_plugin_note_ports,
     pub(super) state_ext: *const clap_plugin_state,
     pub(super) render: *const clap_plugin_render,
@@ -279,6 +280,15 @@ impl Instance {
             Some(f) => unsafe { f(self.plugin) },
             None => 0,
         }
+    }
+
+    /// The tail the plugin reports through `clap.tail`, in samples (`u32::MAX` or more than
+    /// `i32::MAX` means it never ends), or `None` if it does not have the extension. (Added by Wren.)
+    pub fn tail(&self) -> Option<u32> {
+        // SAFETY: see `params`.
+        let get = unsafe { self.tail.as_ref() }?.get?;
+        // SAFETY: valid instance.
+        Some(unsafe { get(self.plugin) })
     }
 
     pub fn is_active(&self) -> bool {

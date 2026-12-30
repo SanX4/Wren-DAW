@@ -402,6 +402,22 @@ impl Instance {
         self.active = ok(unsafe { self.component.setActive(1) });
     }
 
+    /// Switches the auxiliary input bus `aux` (a sidechain) on or off in the instance that is
+    /// running: the plugin is switched off, the bus changed and the plugin switched on again, as
+    /// by [`Instance::restart`]. Settings are kept. (Added by Wren.)
+    pub fn set_aux_input(&mut self, aux: usize, on: bool) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.shutdown();
+        let (audio, din) = (sv::MediaTypes_::kAudio, sv::BusDirections_::kInput);
+        // SAFETY: valid, inactive component; `aux` is a bus index found by `configure`.
+        unsafe { self.component.activateBus(audio as sv::MediaType, din as sv::BusDirection, aux as i32, u8::from(on)) };
+        // SAFETY: as in `restart`.
+        self.active = ok(unsafe { self.component.setActive(1) });
+        self.active
+    }
+
     /// `setProcessing(false)` + `setActive(false)` when needed.
     pub fn shutdown(&mut self) {
         if self.processing {

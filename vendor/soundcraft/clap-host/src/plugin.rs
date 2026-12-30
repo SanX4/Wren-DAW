@@ -397,6 +397,18 @@ impl Plugin for ClapPlugin {
         self.latency
     }
 
+    fn reports_tail(&self) -> bool {
+        self.inst.tail().is_some()
+    }
+
+    fn tail_samples(&self) -> usize {
+        self.inst.tail().map_or(0, |t| t as usize)
+    }
+
+    fn restart_requested(&mut self) -> bool {
+        self.inst.state().restart.swap(false, Ordering::Relaxed)
+    }
+
     fn set_transport(&mut self, transport: &Transport) {
         self.transport = Some(*transport);
     }

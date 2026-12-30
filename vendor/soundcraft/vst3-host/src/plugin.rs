@@ -413,6 +413,24 @@ impl Plugin for Vst3Plugin {
         self.tail
     }
 
+    fn can_switch_sidechain(&self) -> bool {
+        self.aux_input.is_some()
+    }
+
+    fn switch_sidechain(&mut self, on: bool) -> bool {
+        let Some(aux) = self.aux_input else { return false };
+        if self.sidechain_active == on {
+            return true;
+        }
+        // The next audio block starts the plugin again, as after `reset`.
+        let done = self.inst.set_aux_input(aux, on);
+        if done {
+            self.want_sidechain = on;
+            self.sidechain_active = on;
+        }
+        done
+    }
+
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
         if note > 127 || !self.event_input {
             return;

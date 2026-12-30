@@ -30,6 +30,9 @@ pub const NOTES_OFF: u32 = 2;
 pub const RESET: u32 = 4;
 /// The transport fields are new.
 pub const TRANSPORT: u32 = 8;
+/// Switch the sidechain input on, or off, before the block (`SIDECHAIN_ON` says which).
+pub const SIDECHAIN: u32 = 16;
+pub const SIDECHAIN_ON: u32 = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -98,6 +101,10 @@ pub struct Block {
     /// Set by the helper while running.
     pub latency: AtomicU32,
     pub tail: AtomicU64,
+    /// Whether `tail` is what the plugin says, as against nothing said.
+    pub tail_reported: AtomicU32,
+    /// Set by the helper once the plugin has asked to be restarted.
+    pub restart: AtomicU32,
     pub frames: u32,
     pub flags: u32,
     pub change_count: u32,
