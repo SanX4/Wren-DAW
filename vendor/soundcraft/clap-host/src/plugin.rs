@@ -397,10 +397,6 @@ impl Plugin for ClapPlugin {
         self.latency
     }
 
-    fn reports_tail(&self) -> bool {
-        self.inst.tail().is_some()
-    }
-
     fn tail_samples(&self) -> usize {
         self.inst.tail().map_or(0, |t| t as usize)
     }

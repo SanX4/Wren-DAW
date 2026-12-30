@@ -198,6 +198,32 @@ mod tests {
         AudioData::new(vec![tone(220.0, 0.6), tone(1000.0, 0.25)], rate)
     }
 
+    /// Windows' encoder works on threads of its own, and closing the file while
+    /// it still had sound waiting lost the last three frames. At this length,
+    /// where little is left for the last block, that was one time in seven.
+    #[cfg(windows)]
+    #[test]
+    fn an_mp3_has_its_end_every_time() {
+        let tone: Vec<f32> = (0..55 * 4096 + 512).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect();
+        let audio = AudioData::new(vec![tone.clone(), tone], 44_100);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let dir = TempDir::new();
+                    let path = dir.0.join("a.mp3");
+                    let mut first: Option<Vec<u8>> = None;
+                    for run in 0..25 {
+                        write_audio(&path, &audio, ExportFormat::Mp3 { kbps: 192 }).unwrap();
+                        let file = std::fs::read(&path).unwrap();
+                        let first = first.get_or_insert_with(|| file.clone());
+                        assert_eq!(file.len(), first.len(), "run {run}");
+                        assert!(file == *first);
+                    }
+                });
+            }
+        });
+    }
+
     fn level(samples: &[f32]) -> f32 {
         (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
     }

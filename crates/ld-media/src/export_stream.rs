@@ -1,5 +1,5 @@
 //! Writing a mix to a file as it is made, so that the whole of it is never held
-//! in memory. The file is the same as [`write                let (mut l, mut r) = (vec![0; left.len()], vec![0; left.len()]);audio`](crate::write_audio) makes
+//! in memory. The file is the same as [`write_audio`](crate::write_audio) makes
 //! of the same sound, and like it replaces `path` only once it is complete: a
 //! writer that is dropped, or that fails, leaves the old file alone and removes
 //! what it made.
@@ -119,8 +119,7 @@ impl ExportWriter {
                 file.write_all(bytes)?;
             }
             Target::Flac { stream, bits } => {
-                let integers = |samples: &[f32]| samples.iter().map(|_| 0).collect::<Vec<i32>>();
-                let (mut l, mut r) = (integers(left), integers(right));
+                let (mut l, mut r) = (vec![0; left.len()], vec![0; left.len()]);
                 // Frame by frame, left first, as the dither runs through them.
                 for (i, (a, b)) in left.iter().zip(right).enumerate() {
                     l[i] = to_integer(*a, *bits, dither);

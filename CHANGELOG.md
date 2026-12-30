@@ -23,6 +23,12 @@ release may change how things work.
 
 ### Changed
 
+- **Long exports.** An export is written as it is mixed, so it needs little memory and
+  can be longer than three hours. MP3 is encoded while the song is mixed, which makes
+  it quicker. A WAV file over 4 GB is refused before mixing starts.
+- **CLAP plugins that ask to be restarted** are, as soon as nothing plays or records. An
+  export lets them ring out for as long as they say, up to 30 seconds.
+- **Turning a VST 3 plugin's sidechain on or off** no longer loads the plugin again.
 - **Exporting no longer holds the window** while plugins set to **Run inside Wren**
   load. An export first tries each plugin in a process of its own.
 - **Copies of one plugin are lined up as soon as playing stops**, also after a change
@@ -43,6 +49,8 @@ release may change how things work.
 - **M4A files from iTunes start where they should.** The encoder's silence is left out
   when the file gives it in an `iTunSMPB` tag, too.
 - A preset loaded just before a plugin crashes is kept more often.
+- **An MP3 no longer loses its end.** At some lengths, a few exports in a hundred stopped
+  0.08 seconds early.
 
 ## [0.11.0] - 2026-12-30
 

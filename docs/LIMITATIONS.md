@@ -105,20 +105,22 @@
 - A sidechain key is taken after its track's effects and before its fader, pan,
   mute and solo; there is no choice of another point. Of the built-in effects
   only the compressor takes a key. Turning a VST3 plugin's sidechain on or off
-  loads the plugin again, which takes as long as adding it.
+  silences that plugin for a moment.
 - A key that goes through more plugin delay than the audio it drives reaches the
   effect late by the difference.
 - Sends are stereo and have a level but no pan of their own.
 - A CLAP plugin that asks to be restarted, as some do when their delay changes,
-  is restarted only when it is loaded again, such as when the project is opened.
-- An export gives a CLAP plugin two seconds after the end to ring out, as CLAP
-  plugins cannot tell Wren how long they need.
+  is restarted once nothing plays or records, at most five times while the
+  project is open.
+- An export gives a plugin as long to ring out as it says it needs, from two to
+  30 seconds, and ten seconds if it says it never stops.
 - A file of up to five minutes is held in memory, about 23 MB per minute of
   stereo at 48 kHz. A longer one is copied to the Windows temporary folder and
   played from there; the copy takes that much disk space per minute for as long
   as the project is open.
-- Export builds the whole mix in memory before writing it, about 23 MB per minute
-  at 48 kHz, and takes at most three hours. Wren plays in mono or stereo.
+- A WAV file cannot be larger than 4 GB, which is about 3.1 hours of 32-bit float
+  or 4.1 hours of 24-bit stereo at 48 kHz; FLAC and MP3 have no such limit. Wren
+  plays in mono or stereo.
 - ASIO uses one driver for both input and output, and its control panel opens only
   while Wren is running that driver. When a driver stops asking for audio without
   asking to be restarted, Wren says so but does not restart it by itself.

@@ -173,7 +173,6 @@ fn run(mut replies: File) -> Result<(), String> {
     unsafe {
         (*mapping.block()).latency.store(plugin.latency() as u32, Relaxed);
         (*mapping.block()).tail.store(plugin.tail_samples() as u64, Relaxed);
-        (*mapping.block()).tail_reported.store(u32::from(plugin.reports_tail()), Relaxed);
     }
     let ready = wire::write_info(Writer::new(wire::READY), info)
         .bool(warning)
@@ -469,8 +468,9 @@ fn audio_thread(
             if b.flags & RESET != 0 {
                 plugin.reset();
             }
-            if b.flags & SIDECHAIN != 0 {
-                plugin.switch_sidechain(b.flags & SIDECHAIN_ON != 0);
+            if b.flags & SIDECHAIN != 0 && !plugin.switch_sidechain(b.flags & SIDECHAIN_ON != 0) {
+                // It may be left switched off, which is silence: make it again.
+                b.restart.store(1, Relaxed);
             }
             if b.flags & NOTES_OFF != 0 {
                 plugin.all_notes_off();
@@ -508,7 +508,6 @@ fn audio_thread(
             }
             b.latency.store(plugin.latency() as u32, Relaxed);
             b.tail.store(plugin.tail_samples() as u64, Relaxed);
-            b.tail_reported.store(u32::from(plugin.reports_tail()), Relaxed);
             if plugin.restart_requested() {
                 b.restart.store(1, Relaxed);
             }

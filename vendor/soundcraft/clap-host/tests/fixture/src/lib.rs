@@ -639,9 +639,9 @@ unsafe extern "C" fn render_set(p: *const clap_plugin, mode: clap_plugin_render_
 
 static RENDER: clap_plugin_render = clap_plugin_render { has_hard_realtime_requirement: Some(render_hard_realtime), set: Some(render_set) };
 
-/// "Fixture Key" rings for 7200 samples (added by Wren). The others say nothing.
+/// "Fixture Key" rings for 144 000 samples (added by Wren). The others say nothing.
 unsafe extern "C" fn tail_get(_p: *const clap_plugin) -> u32 {
-    7_200
+    144_000
 }
 
 static TAIL: clap_plugin_tail = clap_plugin_tail { get: Some(tail_get) };

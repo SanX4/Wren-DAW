@@ -982,8 +982,8 @@ fn a_plugin_that_keeps_asking_to_restart_is_given_up_on() {
     assert!(made < 12);
 }
 
-/// "Fixture Key" says it rings for 7200 samples; the others say nothing and
-/// are given the two seconds that plugins that say nothing have always had.
+/// "Fixture Key" says it rings for 144 000 samples; the others say nothing and
+/// are given the two seconds every plugin gets at least.
 #[test]
 fn a_clap_plugin_that_reports_its_tail_is_given_that_and_one_that_does_not_the_minimum() {
     let mut host = PluginHost::new(catalog());
@@ -994,7 +994,7 @@ fn a_clap_plugin_that_reports_its_tail_is_given_that_and_one_that_does_not_the_m
         let supplied = ld_engine::EffectProvider::supply(&mut offline, &slot, SR, &|_| false).expect("loaded");
         supplied.effect.expect("an effect").tail_seconds()
     };
-    assert!((tail_of(&mut host, &project, key) - 7_200.0 / f64::from(SR)).abs() < 1.0e-9);
+    assert!((tail_of(&mut host, &project, key) - 144_000.0 / f64::from(SR)).abs() < 1.0e-9);
     let song = song(Some(settings(0.5)));
     assert_eq!(tail_of(&mut host, &song.project, song.plugin), 2.0);
     host.collect();

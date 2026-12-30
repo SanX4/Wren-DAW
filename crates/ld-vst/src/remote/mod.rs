@@ -635,11 +635,6 @@ impl Plugin for RemotePlugin {
         unsafe { (*self.block()).tail.load(Relaxed) as usize }
     }
 
-    fn reports_tail(&self) -> bool {
-        // SAFETY: an atomic in the mapping.
-        unsafe { (*self.block()).tail_reported.load(Relaxed) != 0 }
-    }
-
     fn restart_requested(&mut self) -> bool {
         // SAFETY: an atomic in the mapping.
         unsafe { (*self.block()).restart.swap(0, Relaxed) != 0 }

@@ -219,11 +219,6 @@ pub trait Plugin: Send {
     fn tail_samples(&self) -> usize {
         0
     }
-    /// Whether [`Plugin::tail_samples`] is what the plugin itself says, so that 0 means it has
-    /// no tail, as against a plugin that cannot say. (Added by Wren.)
-    fn reports_tail(&self) -> bool {
-        false
-    }
     /// Whether the plugin has asked to be restarted (made again) since this was last called, as
     /// CLAP plugins do when their delay or ports change. Clears the request. (Added by Wren.)
     fn restart_requested(&mut self) -> bool {

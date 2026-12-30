@@ -111,7 +111,11 @@ impl PluginEffect {
                 }
                 Change::Sidechain(on) => {
                     // Switches the plugin off and on again, as a restart does.
-                    plugin.switch_sidechain(on);
+                    // One that refuses may be left off, which is silence, so it
+                    // is made again.
+                    if !plugin.switch_sidechain(on) {
+                        self.restart.store(true, Relaxed);
+                    }
                     any = true;
                 }
             }
@@ -200,13 +204,8 @@ impl Effect for PluginEffect {
         if samples >= i32::MAX as usize {
             return ENDLESS_TAIL_SECONDS;
         }
-        let seconds = samples as f64 / f64::from(self.sample_rate.max(1));
-        // A plugin that says how long it rings is believed, up to a limit. Many
-        // say nothing although they ring on, and get the minimum.
-        if self.plugin.as_ref().is_some_and(|p| p.reports_tail()) {
-            return seconds.min(LONGEST_TAIL_SECONDS);
-        }
-        seconds.max(MIN_TAIL_SECONDS)
+        // An export cuts the silence at its end, so the minimum costs nothing.
+        (samples as f64 / f64::from(self.sample_rate.max(1))).clamp(MIN_TAIL_SECONDS, LONGEST_TAIL_SECONDS)
     }
 }
 
@@ -317,9 +316,8 @@ mod tests {
         assert_eq!(taken(), ["off", "[176, 64, 0]", "[224, 0, 64]", "[208, 0, 0]"]);
     }
 
-    /// A plugin with a tail of its own to report, or none.
+    /// A plugin with a tail to report, and no sidechain it could switch.
     struct Rings {
-        reports: bool,
         samples: usize,
     }
 
@@ -348,28 +346,34 @@ mod tests {
         fn tail_samples(&self) -> usize {
             self.samples
         }
-        fn reports_tail(&self) -> bool {
-            self.reports
-        }
     }
 
-    fn tail_of(reports: bool, samples: usize) -> f64 {
+    fn tail_of(samples: usize) -> f64 {
         let (graveyard, _keep) = std::sync::mpsc::channel();
-        PluginEffect::new(Box::new(Rings { reports, samples }), 48_000, graveyard).tail_seconds()
+        PluginEffect::new(Box::new(Rings { samples }), 48_000, graveyard).tail_seconds()
     }
 
     #[test]
-    fn a_tail_a_plugin_reports_is_used_and_one_it_does_not_report_gets_the_minimum() {
-        // Nothing said: the two seconds that have always been given.
-        assert_eq!(tail_of(false, 0), 2.0);
-        assert_eq!(tail_of(false, 48_000), 2.0);
-        // Said, so believed: shorter and longer than the minimum, and none at all.
-        assert_eq!(tail_of(true, 24_000), 0.5);
-        assert_eq!(tail_of(true, 5 * 48_000), 5.0);
-        assert_eq!(tail_of(true, 0), 0.0);
+    fn a_plugin_that_refuses_the_sidechain_switch_is_made_again() {
+        let (graveyard, _keep) = std::sync::mpsc::channel();
+        let mut effect = PluginEffect::new(Box::new(Rings { samples: 0 }), 48_000, graveyard);
+        let (mut changes, incoming) = rtrb::RingBuffer::new(4);
+        effect.take_changes_from(incoming);
+        let asked = effect.restart_asked();
+        changes.push(Change::Sidechain(true)).unwrap();
+        effect.process(&mut [0.0; 64], &mut [0.0; 64]);
+        assert!(asked.load(Relaxed), "it may be left switched off, which would be silence");
+    }
+
+    #[test]
+    fn a_plugin_gets_the_tail_it_reports_and_never_less_than_the_minimum() {
+        assert_eq!(tail_of(5 * 48_000), 5.0);
+        // Many say none, or a short one, although they ring on.
+        assert_eq!(tail_of(0), 2.0);
+        assert_eq!(tail_of(24_000), 2.0);
         // A limit: a very long tail is cut, and one that never ends gets ten seconds.
-        assert_eq!(tail_of(true, 90 * 48_000), 30.0);
-        assert_eq!(tail_of(true, u32::MAX as usize), 10.0);
-        assert_eq!(tail_of(true, i32::MAX as usize), 10.0);
+        assert_eq!(tail_of(90 * 48_000), 30.0);
+        assert_eq!(tail_of(u32::MAX as usize), 10.0);
+        assert_eq!(tail_of(i32::MAX as usize), 10.0);
     }
 }

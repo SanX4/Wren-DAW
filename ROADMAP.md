@@ -46,14 +46,11 @@ Next:
 - Check each commonly used plugin's window.
 - Keep a plugin's window above Wren's while it runs in its own process.
 - Automation of plugin settings (built-in effects can be automated today).
-- Restart a CLAP plugin when it asks to be, and ask CLAP plugins how long
-  they ring out.
 - Follow fixes to the borrowed host code (see
   [VENDORED.md](vendor/soundcraft/VENDORED.md)).
 
 ## 6. Larger projects
 
-- Export a long mix without holding all of it in memory.
 - Process independent tracks on several CPU cores while playing, as export
   already does.
 - Time-stretching: items that follow a change of tempo, markers to stretch one

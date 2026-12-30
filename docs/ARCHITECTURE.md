@@ -550,10 +550,9 @@ scanning, which picks the host crate by the file's extension.
   nothing plays, records or counts (`ui/plugin_asked.rs`). A window it had open is
   opened again. A plugin is made again for this at most five times, so one that
   asks every time is left as it is.
-- **Tails.** A CLAP plugin that has `clap.tail` is given the tail it reports, up
-  to 30 seconds (ten if it says it never ends), which may be shorter than two
-  seconds. A plugin that says nothing, and every VST3 plugin, still gets at least
-  two seconds in an export.
+- **Tails.** In an export a plugin is given the tail it reports, from two to 30
+  seconds, and ten if it says it never ends. The minimum is for the many that
+  report none although they ring on; silence at the end is cut anyway.
 - **`WREN_PLUGIN_FILES`** limits what scanning looks at to a list of files, written as
   `PATH` is. The tests that run `wren-cli` use it so that the plugins installed on the
   computer are never loaded.
@@ -746,12 +745,6 @@ into a bus inside it, in the track list.
 Add envelopes to the model, compile them to sample positions, and evaluate them in
 blocks. Faders are already smoothed; each effect needs checking for how it handles
 fast parameter changes.
-
-### Long exports
-
-`PreparedRender::run` collects the whole mix before it is trimmed, converted and
-written. Writing it in pieces would need the tail to be found, and the rate
-converted, as it goes (`StreamResampler` in `ld-media` does the latter).
 
 ## Testing the editor
 

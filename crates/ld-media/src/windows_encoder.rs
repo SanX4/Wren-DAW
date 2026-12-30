@@ -5,10 +5,11 @@
 use crate::MediaError;
 use crate::export::{ExportFormat, Layout};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaType, IMFSinkWriter, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_SINK_WRITER_DISABLE_THROTTLING, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION, MFAudioFormat_FLAC,
+    MF_MT_SUBTYPE, MF_SINK_WRITER_DISABLE_THROTTLING, MF_SINK_WRITER_STATISTICS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION, MFAudioFormat_FLAC,
     MFAudioFormat_MP3, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio, MFSTARTUP_LITE, MFShutdown, MFStartup,
     MFTranscodeContainerType_FLAC, MFTranscodeContainerType_MP3,
@@ -17,6 +18,9 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::core::{GUID, HSTRING, PCWSTR, w};
 
+/// The longest that wait may be. It takes a few milliseconds as a rule, and
+/// after this the last block is handed over whatever the encoder says.
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
 const MISSING: &str = "Windows Media Foundation is not installed, so only WAV can be written. \
                        Windows N editions get it from the Media Feature Pack";
 /// Samples handed over at a time.
@@ -129,8 +133,12 @@ unsafe fn write<B: AsRef<[u8]>>(
 
         let ticks = |frames: usize| (frames as u128 * TICKS_PER_SECOND / u128::from(layout.sample_rate)) as i64;
         let mut frames_done = 0;
-        for block in blocks {
+        let mut blocks = blocks.into_iter().peekable();
+        while let Some(block) = blocks.next() {
             let block = block.as_ref();
+            if blocks.peek().is_none() {
+                wait_until_taken_in(&writer, stream)?;
+            }
             let length = block.len() as u32;
             let buffer = MFCreateMemoryBuffer(length)?;
             let mut target = std::ptr::null_mut();
@@ -148,6 +156,27 @@ unsafe fn write<B: AsRef<[u8]>>(
         }
         // Writes what is left and closes the file.
         writer.Finalize()
+    }
+}
+
+/// Waits until the encoder has worked through all it was handed so far. Done
+/// before the last block: when that one was handed over while others were
+/// still waiting, the MP3 encoder now and then left the last three frames of
+/// the sound out of the file. Waiting after it, before closing the file, does
+/// not help.
+///
+/// # Safety
+/// Media Foundation must be running on this thread.
+unsafe fn wait_until_taken_in(writer: &IMFSinkWriter, stream: u32) -> windows::core::Result<()> {
+    let began = Instant::now();
+    loop {
+        let mut now = MF_SINK_WRITER_STATISTICS { cb: size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+        // SAFETY: `now` is of the size it says.
+        unsafe { writer.GetStatistics(stream, &mut now)? };
+        if (now.dwByteCountQueued == 0 && now.qwNumSamplesProcessed >= now.qwNumSamplesReceived) || began.elapsed() > LONGEST_WAIT {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
