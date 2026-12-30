@@ -59,6 +59,10 @@ pub struct Project {
     /// The song on the Practice screen, with its loops. See [`crate::song`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub song: Option<PracticeSong>,
+    /// The user's own instrument sounds that its instruments use, so that they
+    /// keep their names on a computer that does not have them. Needs format 7.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<SavedSound>,
     /// Source of every id in the project. It only ever grows, so an id is never
     /// reused for a different object, not even after undo.
     pub(crate) next_id: u64,
@@ -77,6 +81,7 @@ impl Default for Project {
             loop_enabled: false,
             markers: Vec::new(),
             song: None,
+            sounds: Vec::new(),
             next_id: 1,
         }
     }
@@ -431,6 +436,16 @@ pub struct FxSlot {
     /// copied in, found again and kept like any other. Needs format 6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<MediaId>,
+}
+
+/// A sound the user saved for a built-in instrument: its settings by name, as
+/// in [`FxSlot::params`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedSound {
+    /// The instrument it is for, such as `synth`.
+    pub kind: String,
+    pub name: String,
+    pub params: BTreeMap<String, f32>,
 }
 
 fn is_false(value: &bool) -> bool {

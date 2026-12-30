@@ -2,7 +2,7 @@
 //! parameter list, so new effects need no UI code.
 
 use super::controls::{self, Btn, Icon, Tone};
-use super::{App, automation, theme};
+use super::{App, automation, sounds, theme};
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use ld_core::{AutoTarget, FxId, FxSlot, Project, TrackId};
 use ld_dsp::{ParamSpec, Scale};
@@ -339,6 +339,8 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         })
         .unwrap_or_default();
     let sample = app.fx_selected.and_then(|id| sample_file(app, id));
+    let project_sounds = app.session.project.sounds.clone();
+    let mut sound_asked = None;
     let mut choose_sample = false;
     let mut toggle = None;
     let Some(slot) = app
@@ -364,35 +366,11 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     let width = |name: &str| ui.painter().layout_no_wrap(name.to_string(), name_font.clone(), theme::c().dim).size().x;
     let column = spec.params.iter().map(|p| width(p.name)).fold(0.0, f32::max);
     let values = spec.resolve_params(&slot.params);
-    // Ready-made sounds: picking one sets every setting; changing any after
-    // makes it the user's own.
-    let sounds = ld_dsp::sounds(&slot.kind);
-    if !sounds.is_empty() {
-        let current = sounds.iter().position(|s| s.is(spec, &values));
-        let mut picked = None;
-        ui.horizontal_top(|ui| {
-            // In line with the settings below, on as many lines as it takes.
-            ui.allocate_ui_with_layout(egui::vec2(column, 26.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_min_size(egui::vec2(column, 26.0));
-                controls::name(ui, "Sound");
-            });
-            ui.add_space(COLUMN_GAP - ui.spacing().item_spacing.x);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for (i, sound) in sounds.iter().enumerate() {
-                    if controls::chip_response(ui, current == Some(i), sound.name, 0.0).clicked() {
-                        picked = Some(i);
-                    }
-                }
-                if current.is_none() {
-                    ui.label(RichText::new("Custom").color(theme::c().dim));
-                }
-            });
-        });
-        ui.add_space(6.0);
-        if let Some(i) = picked {
-            slot.params = sounds[i].params(spec);
-        }
+    // Ready-made sounds and the user's own: picking one sets every setting
+    // but how it is played; changing any after makes it a new one.
+    if !ld_dsp::sounds(&slot.kind).is_empty() {
+        sound_asked = sounds::rows(ui, slot.id, spec, &values, &app.settings.my_sounds, &project_sounds, column, COLUMN_GAP);
+        ui.add_space(8.0);
     }
     if slot.kind == SAMPLER {
         choose_sample = sample_row(ui, sample.as_ref(), column);
@@ -400,6 +378,9 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     let values = spec.resolve_params(&slot.params);
     egui::Grid::new(("fx-params", slot.id)).num_columns(3).spacing([COLUMN_GAP, 8.0]).show(ui, |ui| {
         for (param, current) in spec.params.iter().zip(values) {
+            if spec.instrument && ld_dsp::PLAYING.first() == Some(&param.id) {
+                sounds::playing_heading(ui);
+            }
             let (automated, shown) = lanes.iter().find(|l| l.0 == param.id).map_or((None, false), |l| (l.1, l.2));
             controls::name(ui, param.name);
             // An automated setting follows its lane instead of the slider,
@@ -420,7 +401,7 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     });
     ui.add_space(8.0);
     if ui.add(Btn::soft("Reset to defaults")).clicked() {
-        slot.params = spec.default_params();
+        slot.params = sounds::reset(spec, &slot.params);
     }
     let id = slot.id;
     if spec.keyed {
@@ -429,6 +410,9 @@ fn parameters(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     }
     if let Some(lane) = toggle {
         automation::toggle(app, target, &lane);
+    }
+    if let Some(asked) = sound_asked {
+        sounds::apply(app, id, asked);
     }
     if choose_sample {
         let picked = rfd::FileDialog::new().add_filter("Audio files", ld_media::IMPORT_EXTENSIONS).pick_file();

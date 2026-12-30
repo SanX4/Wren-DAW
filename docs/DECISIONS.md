@@ -145,3 +145,16 @@ It used to count only before a recording, and someone who chose it and pressed p
 took it for broken. A count is for coming in on time, which playing along needs as much. It is off
 until chosen, so play starts at once for everyone else. Loops on the Practice screen are not counted
 in: a song there has a tempo of its own, which the project's clicks would not fit.
+
+## 24. Instruments in older songs keep to the controllers they followed
+The synth and the sampler now follow volume, pan and aftertouch, and the sampler the mod wheel and
+expression. A part recorded from a keyboard may hold these already, unheard, and following them would
+change a song made before. So following them is a setting, **All controllers**, that is on in every new
+instrument and off in one loaded from an older file, which lacks the setting. Resetting an instrument or
+choosing a sound keeps it as it is.
+
+## 25. Your own sounds are kept for you, and a copy with each project
+A sound saved for the synth belongs to the person, so it is kept with Wren's settings and offered in
+every project. A project holds all of its settings anyway; it also keeps a copy of each of the person's
+sounds that it uses, so that on another computer the sound is named and can be added there. Copies that
+no instrument uses any more are dropped when sounds are chosen or saved.

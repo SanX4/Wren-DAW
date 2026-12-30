@@ -820,6 +820,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_sound_and_an_instrument_that_follows_more_need_format_7() {
+        let dir = TempDir::new();
+        let file = dir.0.join("song.wren");
+        let mut project = sample_project(&dir.0);
+        let t = project.tracks[0].id;
+        let notes = vec![crate::Note { pitch: 60, velocity: 90, start: 0.0, length: 1.0 }];
+        let c = project.add_midi_clip_with(t, 0.0, 2.0, "Keys".into(), notes).unwrap();
+        let synth = project.set_instrument(t, "synth", None).unwrap();
+        project.fx_slot_mut(synth).unwrap().params.insert("controllers".into(), 1.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 4, "with no volume, pan or aftertouch to follow, it sounds the same anywhere");
+
+        let pan = crate::Control { time: 0.5, number: 10, value: 0 };
+        project.set_controls(c, vec![pan]);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would leave the pan out");
+        project.fx_slot_mut(synth).unwrap().params.insert("controllers".into(), 0.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 6, "switched off, it plays as before");
+
+        let bend = crate::Control { time: 0.5, number: crate::midi::PITCH_BEND, value: 16383 };
+        project.set_controls(c, vec![bend]);
+        project.fx_slot_mut(synth).unwrap().params.insert("bend_range".into(), 12.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would bend two semitones");
+        project.fx_slot_mut(synth).unwrap().params.insert("bend_range".into(), 2.0);
+        project.set_controls(c, Vec::new());
+
+        let warm = SavedSound { kind: "synth".into(), name: "Warm".into(), params: [("cutoff".to_string(), 900.0)].into() };
+        project.sounds.push(warm);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would drop the sound's name");
+        assert_eq!(load(&file).unwrap(), project);
+    }
+
+    #[test]
     fn folders_are_saved_in_the_routing_format_and_put_in_order_on_load() {
         let dir = TempDir::new();
         let file = dir.0.join("song.wren");

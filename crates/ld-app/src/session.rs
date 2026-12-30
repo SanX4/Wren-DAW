@@ -693,7 +693,7 @@ impl Session {
     pub fn add_effect(&mut self, track: Option<TrackId>, kind: &str) -> Option<ld_core::FxId> {
         let spec = ld_dsp::find(kind)?;
         self.begin("Add effect");
-        let id = self.project.add_fx(track, spec.kind, spec.default_params());
+        let id = self.project.add_fx(track, spec.kind, spec.new_params());
         self.checkpoint();
         id
     }
@@ -716,7 +716,7 @@ impl Session {
     fn instrument(&mut self, track: TrackId, kind: &str, name: Option<String>) -> Option<FxId> {
         let id = self.project.set_instrument(track, kind, name)?;
         if let (Some(spec), Some(slot)) = (ld_dsp::find(kind), self.project.fx_slot_mut(id)) {
-            slot.params = spec.default_params();
+            slot.params = spec.new_params();
         }
         Some(id)
     }

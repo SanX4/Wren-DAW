@@ -1,10 +1,14 @@
 //! A built-in sampler: plays one sound file from the keys, at their pitch or
 //! the same on every key (for drums), while a key is held or to the end. It
-//! follows the sustain pedal and the pitch wheel (two semitones each way).
+//! follows the sustain pedal and the pitch wheel (two semitones each way unless
+//! set otherwise). With **All controllers** on, as in every newly added
+//! sampler, it follows volume, pan, expression, and the mod wheel and
+//! aftertouch as vibrato.
 //!
 //! The sound is handed in, in memory and at the engine's rate, before the
 //! sampler first runs (see [`Effect::set_sample`]).
 
+use crate::synth::{balance, pan_of};
 use crate::util::{Smoothed, db_to_gain};
 use crate::{Effect, ParamSpec, SampleSource, Scale};
 use std::sync::Arc;
@@ -33,14 +37,19 @@ pub(crate) const SAMPLER_PARAMS: &[ParamSpec] = &[
     ParamSpec::log("attack_ms", "Attack", 1.0, 2000.0, 2.0, "ms"),
     ParamSpec::log("release_ms", "Release", 1.0, 5000.0, 150.0, "ms"),
     ParamSpec::linear("volume_db", "Volume", -40.0, 6.0, 0.0, "dB"),
+    // How it is played, kept when a sound is chosen (`crate::PLAYING`).
+    crate::BEND_RANGE,
+    ParamSpec::toggle(crate::CONTROLLERS, "All controllers", 0.0),
 ];
 
 /// The longest sound a sampler takes, in seconds.
 pub const MAX_SAMPLE_SECONDS: f64 = 60.0;
 const VOICES: usize = 16;
 const EVENTS: usize = 256;
-/// How far the pitch wheel goes, in semitones.
-const BEND_SEMITONES: f64 = 2.0;
+/// How fast the mod wheel's and aftertouch's vibrato wobbles, in Hz, and how
+/// far at most, in semitones.
+const VIBRATO_HZ: f64 = 5.5;
+const VIBRATO_SEMITONES: f64 = 0.5;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -62,10 +71,13 @@ struct Voice {
     age: u64,
     /// The key is up and only the pedal keeps it sounding.
     pedalled: bool,
+    /// Its key's aftertouch, 0 to 1.
+    touch: f64,
 }
 
 impl Voice {
-    const SILENT: Voice = Voice { pitch: 0, gain: 0.0, at: 0.0, step: 1.0, level: 0.0, stage: Stage::Off, age: 0, pedalled: false };
+    const SILENT: Voice =
+        Voice { pitch: 0, gain: 0.0, at: 0.0, step: 1.0, level: 0.0, stage: Stage::Off, age: 0, pedalled: false, touch: 0.0 };
 }
 
 #[derive(Clone, Copy)]
@@ -93,10 +105,28 @@ pub(crate) struct Sampler {
     pedal: bool,
     /// What the pitch wheel multiplies every voice's speed by.
     bend: f64,
+    /// Where the pitch wheel is, from -1 to 1, and how far it bends.
+    wheel_at: f64,
+    bend_range: f64,
+    /// Volume, pan, expression, the mod wheel and aftertouch are followed.
+    controllers: bool,
+    /// The volume and expression controllers' gain.
+    channel_volume: Smoothed,
+    expression: Smoothed,
+    pan: Smoothed,
+    /// The mod wheel and channel aftertouch, 0 to 1.
+    wheel: f64,
+    touch: f64,
+    vibrato_phase: f64,
 }
 
 impl Sampler {
     pub(crate) fn boxed(sample_rate: f32) -> Box<dyn Effect> {
+        let full = || {
+            let mut level = Smoothed::new(0.01, sample_rate);
+            level.set(1.0);
+            level
+        };
         Box::new(Sampler {
             sample_rate,
             sound: None,
@@ -114,6 +144,15 @@ impl Sampler {
             started: 0,
             pedal: false,
             bend: 1.0,
+            wheel_at: 0.0,
+            bend_range: 2.0,
+            controllers: false,
+            channel_volume: full(),
+            expression: full(),
+            pan: Smoothed::new(0.01, sample_rate),
+            wheel: 0.0,
+            touch: 0.0,
+            vibrato_phase: 0.0,
         })
     }
 
@@ -147,6 +186,7 @@ impl Sampler {
             stage: Stage::Attack,
             age: self.started,
             pedalled: false,
+            touch: 0.0,
         };
     }
 
@@ -180,9 +220,25 @@ impl Sampler {
             0x90 if second > 0 => self.start(first, second),
             0x80 | 0x90 => self.stop(first),
             0xB0 if first == 64 => self.pedal(second >= 64),
+            0xB0 if self.controllers => {
+                let level = f32::from(second.min(127)) / 127.0;
+                match first {
+                    1 => self.wheel = f64::from(level),
+                    7 => self.channel_volume.set(level * level),
+                    10 => self.pan.set(pan_of(second)),
+                    11 => self.expression.set(level * level),
+                    _ => {}
+                }
+            }
             0xE0 => {
-                let wheel = (f64::from(second & 0x7F) * 128.0 + f64::from(first & 0x7F) - 8192.0) / 8192.0;
-                self.bend = 2_f64.powf(wheel * BEND_SEMITONES / 12.0);
+                self.wheel_at = (f64::from(second & 0x7F) * 128.0 + f64::from(first & 0x7F) - 8192.0) / 8192.0;
+                self.bend = 2_f64.powf(self.wheel_at * self.bend_range / 12.0);
+            }
+            0xD0 if self.controllers => self.touch = f64::from(first.min(127)) / 127.0,
+            0xA0 if self.controllers => {
+                for voice in self.voices.iter_mut().filter(|v| v.pitch == first && v.stage != Stage::Off) {
+                    voice.touch = f64::from(second.min(127)) / 127.0;
+                }
             }
             _ => {}
         }
@@ -218,6 +274,10 @@ impl Effect for Sampler {
         self.release = self.rate(v[5]);
         self.release_seconds = v[5] * 0.001;
         self.volume.set(db_to_gain(v[6]));
+        // Older projects have neither: two semitones, and only pedal and bend.
+        self.bend_range = f64::from(v.get(7).copied().unwrap_or(2.0));
+        self.bend = 2_f64.powf(self.wheel_at * self.bend_range / 12.0);
+        self.controllers = v.get(8).is_some_and(|&on| on >= 0.5);
     }
 
     fn set_sample(&mut self, sample: Option<Arc<dyn SampleSource>>) {
@@ -239,8 +299,15 @@ impl Effect for Sampler {
         self.pending = 0;
         self.pedal = false;
         self.bend = 1.0;
+        self.wheel_at = 0.0;
+        self.channel_volume.set(1.0);
+        self.expression.set(1.0);
+        self.pan.set(0.0);
+        self.wheel = 0.0;
+        self.touch = 0.0;
         for voice in &mut self.voices {
             voice.pedalled = false;
+            voice.touch = 0.0;
             if voice.stage != Stage::Off {
                 voice.stage = Stage::Release;
             }
@@ -258,6 +325,15 @@ impl Effect for Sampler {
             }
             let Some(sound) = &sound else { continue };
             let (l, r) = (sound.left(), sound.right());
+            // The mod wheel and aftertouch wobble the pitch; a key's own
+            // pressure only its note's.
+            let wheel = self.wheel.max(self.touch);
+            let wobbling = wheel > 0.0 || self.voices.iter().any(|v| v.touch > 0.0 && v.stage != Stage::Off);
+            let mut wobble = 0.0;
+            if wobbling {
+                self.vibrato_phase = (self.vibrato_phase + VIBRATO_HZ / f64::from(self.sample_rate)).fract();
+                wobble = (self.vibrato_phase * std::f64::consts::TAU).sin();
+            }
             let (mut sum_left, mut sum_right) = (0.0, 0.0);
             for voice in self.voices.iter_mut().filter(|v| v.stage != Stage::Off) {
                 match voice.stage {
@@ -280,15 +356,18 @@ impl Effect for Sampler {
                 let gain = voice.level * voice.gain;
                 sum_left += read(l, voice.at) * gain;
                 sum_right += read(r, voice.at) * gain;
-                voice.at += voice.step * self.bend;
+                let depth = wheel.max(voice.touch) * VIBRATO_SEMITONES;
+                let vibrato = if depth > 0.0 { 2_f64.powf(depth * wobble / 12.0) } else { 1.0 };
+                voice.at += voice.step * self.bend * vibrato;
                 // The sound has ended.
                 if voice.at >= l.len() as f64 {
                     voice.stage = Stage::Off;
                 }
             }
-            let volume = self.volume.tick();
-            left[i] += sum_left * volume;
-            right[i] += sum_right * volume;
+            let volume = self.volume.tick() * self.channel_volume.tick() * self.expression.tick();
+            let (to_left, to_right) = balance(self.pan.tick());
+            left[i] += sum_left * volume * to_left;
+            right[i] += sum_right * volume * to_right;
         }
         while next < self.pending {
             self.apply(self.events[next]);
@@ -399,6 +478,40 @@ mod tests {
         s.midi(0, [0xE0, 127, 127]);
         s.note(0, 60, 127);
         assert!((pitch(&play(s.as_mut(), 24_000)) - 493.9).abs() < 6.0, "two semitones up");
+    }
+
+    #[test]
+    fn the_bend_range_is_a_setting() {
+        let mut s = sampler(&[("bend_range", 12.0)]);
+        s.midi(0, [0xE0, 127, 127]);
+        s.note(0, 60, 127);
+        assert!((pitch(&play(s.as_mut(), 12_000)) - 880.0).abs() < 8.0, "an octave up");
+    }
+
+    #[test]
+    fn controllers_are_followed_only_when_switched_on() {
+        let level = |controllers: f32, message: [u8; 3]| {
+            let mut s = sampler(&[("controllers", controllers)]);
+            s.midi(0, message);
+            s.note(0, 60, 127);
+            let (mut left, mut right) = (vec![0.0; 24_000], vec![0.0; 24_000]);
+            for (l, r) in left.chunks_mut(256).zip(right.chunks_mut(256)) {
+                s.process(l, r);
+            }
+            (peak(&left[4800..]), peak(&right[4800..]), left)
+        };
+        let (plain, _, plain_wave) = level(1.0, [0xB0, 7, 127]);
+        for down in [[0xB0, 7, 0], [0xB0, 11, 0]] {
+            assert!(level(1.0, down).0 < plain * 0.01, "{down:?} turns it down");
+            assert!(level(0.0, down).0 > plain * 0.9, "{down:?} is not followed in a song from before");
+        }
+        let (left, right, _) = level(1.0, [0xB0, 10, 127]);
+        assert!(right > left * 3.0, "panned right");
+        for wobble in [[0xB0, 1, 127], [0xD0, 127, 0]] {
+            let moved = level(1.0, wobble).2;
+            assert!(moved.iter().zip(&plain_wave).any(|(a, b)| (a - b).abs() > 0.01), "{wobble:?} adds vibrato");
+            assert_eq!(level(0.0, wobble).2, plain_wave);
+        }
     }
 
     #[test]

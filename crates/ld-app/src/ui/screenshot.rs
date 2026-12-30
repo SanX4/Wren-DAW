@@ -226,6 +226,25 @@ impl App {
             Some("fx") => {
                 self.fx_window = Some(self.session.project.tracks.first().map(|t| t.id));
             }
+            // The synth on the first track, with a sound of the user's chosen and
+            // one that only the project has.
+            Some("synth") => {
+                let Some(track) = self.session.project.tracks.first().map(|t| t.id) else { return };
+                let sound = |name: &str, params: &[(&str, f32)]| ld_core::SavedSound {
+                    kind: "synth".into(),
+                    name: name.into(),
+                    params: params.iter().map(|(id, v)| (id.to_string(), *v)).collect(),
+                };
+                let mine = sound("Warm pad", &[("attack_ms", 400.0), ("cutoff", 900.0), ("detune", 12.0)]);
+                self.settings.my_sounds = vec![mine.clone(), sound("Glass", &[("wave", 3.0), ("cutoff", 9000.0)])];
+                let synth = self.session.set_instrument(track, "synth", None);
+                if let Some(slot) = synth.and_then(|id| self.session.project.fx_slot_mut(id)) {
+                    slot.params.extend(mine.params.clone());
+                }
+                self.session.project.sounds = vec![mine, sound("From the band", &[("wave", 1.0), ("cutoff", 2500.0)])];
+                self.fx_window = Some(Some(track));
+                self.fx_selected = synth;
+            }
             // The first plugin, with its own window.
             Some("plugin") => {
                 let found = self.session.project.tracks.iter().find_map(|t| {

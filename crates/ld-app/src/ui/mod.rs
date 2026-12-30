@@ -27,6 +27,7 @@ mod metronome;
 mod practice;
 mod song;
 mod song_trainer;
+mod sounds;
 #[cfg(feature = "ui-test")]
 mod screenshot;
 mod shortcuts;
@@ -440,6 +441,16 @@ impl App {
             && let Err(e) = self.settings.save()
         {
             self.report_error(format!("The window's layout could not be saved: {e}"));
+        }
+    }
+
+    /// Writes the settings after the user's own sounds changed.
+    fn sounds_changed(&mut self) {
+        // Tests leave the real settings file alone.
+        if cfg!(not(test))
+            && let Err(e) = self.settings.save()
+        {
+            self.report_error(format!("Your sounds could not be saved: {e}"));
         }
     }
 

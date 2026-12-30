@@ -306,7 +306,17 @@ works on audio tracks: turn it off to record notes on an instrument track.
 3. Double-click a MIDI item to open its notes again.
 4. In the synth's window, the **Sound** row picks one of eight ready sounds:
    Keys, Pluck, Lead, Pad, Bass, Organ, Strings and Bell. Change any setting
-   after that to make it your own; the row then says *Custom*.
+   after that to make it your own; the row then says *Custom*. **Save
+   sound...** keeps it under a name of your own, in the **Yours** row of every
+   project. A project keeps a copy of each of your sounds it uses, so on
+   another computer it plays the same and the sound is still named there:
+   right-click it to **Add to your sounds**, or right-click one of yours to
+   delete it.
+   Under **Playing**, **Bend range** sets how far the pitch wheel bends, and
+   **All controllers** makes the synth and the sampler follow volume, pan and
+   aftertouch too (the sampler also the mod wheel and expression). It is on in
+   every new instrument and off in instruments from songs made before, so they
+   sound as they did. Choosing a sound keeps both settings.
 5. To play a sound file from the keys, open the track's menu and choose
    **Instrument > Sampler**, then **Choose...** a file of up to a minute. On its
    **Root note** it plays as recorded. Switch off **Follow keys** for drums, so

@@ -1,6 +1,8 @@
 //! A small built-in synthesizer, so MIDI items make sound without plugins. It
-//! follows the sustain pedal, the pitch wheel (two semitones each way), the mod
-//! wheel (vibrato) and expression.
+//! follows the sustain pedal, the pitch wheel (two semitones each way unless
+//! set otherwise), the mod wheel (vibrato) and expression. With **All
+//! controllers** on, as in every newly added synth, it follows volume,
+//! pan and aftertouch too, which adds vibrato like the mod wheel.
 
 use crate::util::{Smoothed, db_to_gain, flush};
 use crate::{Effect, ParamSpec, Scale};
@@ -25,6 +27,9 @@ pub(crate) const SYNTH_PARAMS: &[ParamSpec] = &[
     ParamSpec::linear("tone_env", "Tone envelope", 0.0, 1.0, 0.0, ""),
     ParamSpec::linear("vibrato", "Vibrato", 0.0, 1.0, 0.0, ""),
     ParamSpec::linear("width", "Width", 0.0, 1.0, 0.0, ""),
+    // How it is played, kept when a sound is chosen (`crate::PLAYING`).
+    crate::BEND_RANGE,
+    ParamSpec::toggle(crate::CONTROLLERS, "All controllers", 0.0),
 ];
 
 /// A ready-made sound: the settings that differ from the defaults.
@@ -164,8 +169,6 @@ const MOST_PAN: f32 = 0.7;
 const VOICES: usize = 16;
 /// Note and controller events kept for one block. More are dropped.
 const EVENTS: usize = 256;
-/// How far the pitch wheel goes, in semitones.
-const BEND_SEMITONES: f32 = 2.0;
 /// How far the mod wheel's vibrato goes with the wheel all the way, in semitones.
 const WHEEL_SEMITONES: f32 = 0.5;
 
@@ -201,6 +204,8 @@ struct Voice {
     bright: f32,
     /// Where it sits, from -1 (left) to 1 (right), before width.
     side: f32,
+    /// Its key's aftertouch, 0 to 1.
+    touch: f32,
 }
 
 impl Voice {
@@ -219,6 +224,7 @@ impl Voice {
         peak: [0.0; 2],
         bright: 0.0,
         side: 0.0,
+        touch: 0.0,
     };
 }
 
@@ -260,15 +266,28 @@ pub(crate) struct Synth {
     pedal: bool,
     /// What the pitch wheel multiplies every frequency by.
     bend: f32,
+    /// Where the pitch wheel is, from -1 to 1, and how far it bends.
+    wheel_at: f32,
+    bend_range: f32,
     /// The mod wheel, 0 to 1.
     wheel: f32,
     expression: Smoothed,
+    /// Volume, pan and aftertouch are followed.
+    controllers: bool,
+    /// The volume controller's gain.
+    channel_volume: Smoothed,
+    /// From -1 (left) to 1 (right).
+    pan: Smoothed,
+    /// Channel aftertouch, 0 to 1.
+    touch: f32,
 }
 
 impl Synth {
     pub(crate) fn boxed(sample_rate: f32) -> Box<dyn Effect> {
         let mut expression = Smoothed::new(0.01, sample_rate);
         expression.set(1.0);
+        let mut channel_volume = Smoothed::new(0.01, sample_rate);
+        channel_volume.set(1.0);
         Box::new(Synth {
             sample_rate,
             wave: 0,
@@ -295,8 +314,14 @@ impl Synth {
             started: 0,
             pedal: false,
             bend: 1.0,
+            wheel_at: 0.0,
+            bend_range: 2.0,
             wheel: 0.0,
             expression,
+            controllers: false,
+            channel_volume,
+            pan: Smoothed::new(0.01, sample_rate),
+            touch: 0.0,
         })
     }
 
@@ -331,6 +356,7 @@ impl Synth {
             peak: [0.0; 2],
             bright: 1.0,
             side,
+            touch: 0.0,
         };
     }
 
@@ -366,11 +392,22 @@ impl Synth {
                     self.expression.set(level * level);
                 }
                 64 => self.pedal(second >= 64),
+                7 if self.controllers => {
+                    let level = f32::from(second.min(127)) / 127.0;
+                    self.channel_volume.set(level * level);
+                }
+                10 if self.controllers => self.pan.set(pan_of(second)),
                 _ => {}
             },
             0xE0 => {
-                let wheel = (f32::from(second & 0x7F) * 128.0 + f32::from(first & 0x7F) - 8192.0) / 8192.0;
-                self.bend = 2_f32.powf(wheel * BEND_SEMITONES / 12.0);
+                self.wheel_at = (f32::from(second & 0x7F) * 128.0 + f32::from(first & 0x7F) - 8192.0) / 8192.0;
+                self.bend = 2_f32.powf(self.wheel_at * self.bend_range / 12.0);
+            }
+            0xD0 if self.controllers => self.touch = f32::from(first.min(127)) / 127.0,
+            0xA0 if self.controllers => {
+                for voice in self.voices.iter_mut().filter(|v| v.pitch == first && v.stage != Stage::Off) {
+                    voice.touch = f32::from(second.min(127)) / 127.0;
+                }
             }
             _ => {}
         }
@@ -386,6 +423,16 @@ impl Synth {
         self.events[at] = Event { offset, message };
         self.pending += 1;
     }
+}
+
+/// Where the pan controller puts the sound, from -1 (left) to 1 (right).
+pub(crate) fn pan_of(value: u8) -> f32 {
+    ((f32::from(value.min(127)) - 64.0) / 63.0).clamp(-1.0, 1.0)
+}
+
+/// What a pan of -1 to 1 leaves of the left and the right: the middle keeps both.
+pub(crate) fn balance(pan: f32) -> (f32, f32) {
+    ((1.0 - pan).min(1.0), (1.0 + pan).min(1.0))
 }
 
 /// Smooths the jump in a saw or square wave, which would otherwise alias.
@@ -439,6 +486,9 @@ impl Effect for Synth {
         self.bright_fall = (-1.0 / (v[2] * 0.001 * self.sample_rate).max(1.0)).exp();
         self.vibrato = extra(12);
         self.width = extra(13) * MOST_PAN;
+        self.bend_range = v.get(14).copied().unwrap_or(2.0);
+        self.bend = 2_f32.powf(self.wheel_at * self.bend_range / 12.0);
+        self.controllers = extra(15) >= 0.5;
     }
 
     fn note(&mut self, offset: usize, pitch: u8, velocity: u8) {
@@ -455,10 +505,15 @@ impl Effect for Synth {
         self.pending = 0;
         self.pedal = false;
         self.bend = 1.0;
+        self.wheel_at = 0.0;
         self.wheel = 0.0;
         self.expression.set(1.0);
+        self.channel_volume.set(1.0);
+        self.pan.set(0.0);
+        self.touch = 0.0;
         for voice in &mut self.voices {
             voice.pedalled = false;
+            voice.touch = 0.0;
             if voice.stage != Stage::Off {
                 voice.stage = Stage::Release;
             }
@@ -477,10 +532,16 @@ impl Effect for Synth {
             // Vibrato, the sound's own and the mod wheel's, and the pitch wheel
             // bend every note alike.
             let mut bend = self.bend;
-            let depth = self.vibrato * VIBRATO_DEPTH + self.wheel * WHEEL_SEMITONES;
-            if depth > 0.0 {
+            // Aftertouch adds vibrato like the mod wheel; a key's own pressure
+            // only to its note.
+            let wheel = self.wheel.max(self.touch);
+            let depth = self.vibrato * VIBRATO_DEPTH + wheel * WHEEL_SEMITONES;
+            let touched = self.voices.iter().any(|v| v.touch > wheel && v.stage != Stage::Off);
+            let mut wobble = 0.0;
+            if depth > 0.0 || touched {
                 self.vibrato_phase = (self.vibrato_phase + VIBRATO_HZ / self.sample_rate).fract();
-                bend *= 2_f32.powf(depth * (self.vibrato_phase * tau).sin() / 12.0);
+                wobble = (self.vibrato_phase * tau).sin();
+                bend *= 2_f32.powf(depth * wobble / 12.0);
             }
             let a = self.cutoff.tick();
             let (mut sum_left, mut sum_right) = (0.0, 0.0);
@@ -510,7 +571,12 @@ impl Effect for Synth {
                     }
                     Stage::Off => {}
                 }
-                let step = (voice.step * bend).min(0.49);
+                let step = if voice.touch > wheel {
+                    let own = self.vibrato * VIBRATO_DEPTH + voice.touch * WHEEL_SEMITONES;
+                    (voice.step * self.bend * 2_f32.powf(own * wobble / 12.0)).min(0.49)
+                } else {
+                    (voice.step * bend).min(0.49)
+                };
                 let mut wave = oscillator(self.wave, voice.phase, step);
                 if let Some(second) = self.wave2 {
                     let step2 = (step * self.detune_ratio).min(0.49);
@@ -556,9 +622,10 @@ impl Effect for Synth {
                 sum_left += out * (1.0 - pan);
                 sum_right += out * (1.0 + pan);
             }
-            let gain = self.volume.tick() * self.expression.tick() * 0.3;
-            left[i] += sum_left * gain;
-            right[i] += sum_right * gain;
+            let gain = self.volume.tick() * self.expression.tick() * self.channel_volume.tick() * 0.3;
+            let (to_left, to_right) = balance(self.pan.tick());
+            left[i] += sum_left * gain * to_left;
+            right[i] += sum_right * gain * to_right;
         }
         // Events past the end of a short block play at the start of the next.
         while next < self.pending {
@@ -768,6 +835,63 @@ mod tests {
         synth.midi(0, [0xB0, 11, 0]);
         play(synth.as_mut(), SR as usize / 4);
         assert!(rms(&play(synth.as_mut(), 4096)) < level * 0.01);
+    }
+
+    #[test]
+    fn the_bend_range_is_a_setting() {
+        let mut synth = make("synth", &[("wave", 3.0), ("cutoff", 20_000.0), ("bend_range", 12.0)]);
+        synth.note(0, 69, 100);
+        synth.midi(0, [0xE0, 127, 127]);
+        let up = play(synth.as_mut(), SR as usize);
+        assert!((pitch(&up) - 880.0).abs() < 6.0, "an octave up: {} Hz", pitch(&up));
+        let spec = crate::find("synth").unwrap();
+        assert_eq!(spec.resolve_params(&Default::default())[spec.params.iter().position(|p| p.id == "bend_range").unwrap()], 2.0, "older projects keep two semitones");
+    }
+
+    #[test]
+    fn volume_pan_and_aftertouch_are_followed_only_when_switched_on() {
+        let level = |controllers: f32, message: [u8; 3]| {
+            let mut synth = make("synth", &[("wave", 3.0), ("cutoff", 20_000.0), ("controllers", controllers)]);
+            synth.midi(0, message);
+            synth.note(0, 69, 100);
+            play_stereo(synth.as_mut(), SR as usize / 4);
+            let (left, right) = play_stereo(synth.as_mut(), SR as usize / 2);
+            (rms(&left), rms(&right), left)
+        };
+        let (plain, _, plain_wave) = level(1.0, [0xB0, 7, 127]);
+        assert!(level(1.0, [0xB0, 7, 0]).0 < plain * 0.01, "volume all the way down");
+        assert!(level(0.0, [0xB0, 7, 0]).0 > plain * 0.9, "not for a song from before");
+        let (left, right, _) = level(1.0, [0xB0, 10, 0]);
+        assert!(left > right * 3.0, "panned left: {left} {right}");
+        let (left, right, _) = level(0.0, [0xB0, 10, 0]);
+        assert!((left - right).abs() < 1e-6);
+        let (_, _, touched) = level(1.0, [0xD0, 127, 0]);
+        assert!(touched.iter().zip(&plain_wave).any(|(a, b)| (a - b).abs() > 0.01), "aftertouch adds vibrato");
+        assert_eq!(level(0.0, [0xD0, 127, 0]).2, level(0.0, [0xD0, 0, 0]).2);
+    }
+
+    #[test]
+    fn key_aftertouch_moves_only_its_own_note() {
+        let play_two = |message: [u8; 3]| {
+            let mut synth = make("synth", &[("wave", 3.0), ("cutoff", 20_000.0), ("controllers", 1.0)]);
+            synth.note(0, 69, 100);
+            synth.midi(1, message);
+            play(synth.as_mut(), SR as usize / 2)
+        };
+        assert_ne!(play_two([0xA0, 69, 127]), play_two([0xA0, 69, 0]));
+        assert_eq!(play_two([0xA0, 70, 127]), play_two([0xA0, 70, 0]), "another key's pressure");
+    }
+
+    #[test]
+    fn a_new_synth_follows_every_controller_and_a_sound_keeps_how_it_is_played() {
+        let spec = crate::find("synth").unwrap();
+        let mut params = spec.new_params();
+        assert_eq!(params["controllers"], 1.0);
+        params.insert("bend_range".into(), 7.0);
+        let keys = &super::SYNTH_SOUNDS[0];
+        keys.apply_to(spec, &mut params);
+        assert_eq!((params["controllers"], params["bend_range"]), (1.0, 7.0));
+        assert!(keys.is(spec, &spec.resolve_params(&params)), "still the same sound");
     }
 
     #[test]

@@ -197,6 +197,17 @@ impl EffectSpec {
         self.params.iter().map(|p| (p.id.to_string(), p.default)).collect()
     }
 
+    /// The settings a newly added effect starts with: the defaults, except
+    /// where something new is on for new effects but off for older projects,
+    /// which lack the setting and take its default.
+    pub fn new_params(&self) -> BTreeMap<String, f32> {
+        let mut params = self.default_params();
+        if self.instrument {
+            params.insert(CONTROLLERS.to_string(), 1.0);
+        }
+        params
+    }
+
     /// Turns stored name/value pairs into the ordered array an effect expects.
     /// Missing values take their default and out-of-range values are clamped.
     pub fn resolve_params(&self, stored: &BTreeMap<String, f32>) -> Vec<f32> {
@@ -220,7 +231,34 @@ pub static EFFECTS: &[EffectSpec] = &[
     EffectSpec { instrument: true, kind: "sampler", name: "Sampler", params: sampler::SAMPLER_PARAMS, keyed: false, create: sampler::Sampler::boxed },
 ];
 
+/// An instrument's switch to follow volume, pan and aftertouch (and for the
+/// sampler, the mod wheel and expression too). Off in projects from before it.
+pub const CONTROLLERS: &str = "controllers";
+
+/// How far an instrument's pitch wheel bends, in whole semitones.
+pub(crate) const BEND_RANGES: &[&str] = &[
+    "None", "1 semitone", "2 semitones", "3 semitones", "4 semitones", "5 semitones", "6 semitones", "7 semitones",
+    "8 semitones", "9 semitones", "10 semitones", "11 semitones", "12 semitones", "13 semitones", "14 semitones",
+    "15 semitones", "16 semitones", "17 semitones", "18 semitones", "19 semitones", "20 semitones", "21 semitones",
+    "22 semitones", "23 semitones", "24 semitones",
+];
+
+/// The bend range setting, two semitones unless set otherwise.
+pub(crate) const BEND_RANGE: ParamSpec =
+    ParamSpec { id: "bend_range", name: "Bend range", min: 0.0, max: 24.0, default: 2.0, unit: "", scale: Scale::Choice(BEND_RANGES) };
+
+/// Settings about how an instrument is played rather than how it sounds:
+/// choosing a sound keeps them, and they do not tell sounds apart.
+pub const PLAYING: &[&str] = &["bend_range", CONTROLLERS];
+
 impl Sound {
+    /// Sets `params` to this sound, keeping how the instrument is played.
+    pub fn apply_to(&self, spec: &EffectSpec, params: &mut BTreeMap<String, f32>) {
+        let kept: Vec<(String, f32)> = PLAYING.iter().filter_map(|id| Some((id.to_string(), *params.get(*id)?))).collect();
+        *params = self.params(spec);
+        params.extend(kept);
+    }
+
     /// All of `spec`'s settings for this sound.
     pub fn params(&self, spec: &EffectSpec) -> BTreeMap<String, f32> {
         let mut params = spec.default_params();
@@ -232,9 +270,17 @@ impl Sound {
 
     /// Whether settings `values`, in `spec`'s order, are this sound's.
     pub fn is(&self, spec: &EffectSpec, values: &[f32]) -> bool {
-        let wanted = spec.resolve_params(&self.params(spec));
-        wanted.iter().zip(values).all(|(a, b)| (a - b).abs() <= 1e-3 * a.abs().max(1.0))
+        same_sound(spec, &spec.resolve_params(&self.params(spec)), values)
     }
+}
+
+/// Whether two sets of settings, in `spec`'s order, are the same sound.
+pub fn same_sound(spec: &EffectSpec, a: &[f32], b: &[f32]) -> bool {
+    spec.params
+        .iter()
+        .zip(a.iter().zip(b))
+        .filter(|(p, _)| !PLAYING.contains(&p.id))
+        .all(|(_, (a, b))| (a - b).abs() <= 1e-3 * a.abs().max(1.0))
 }
 
 /// The ready-made sounds an instrument offers, if any.

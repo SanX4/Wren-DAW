@@ -313,10 +313,11 @@ impl Project {
     /// project differently: a MIDI item plays a note held over its start, or
     /// holds aftertouch or a program change.
     pub fn needs_format_7(&self) -> bool {
-        self.tracks.iter().flat_map(|t| &t.clips).any(|c| {
+        let midi = self.tracks.iter().flat_map(|t| &t.clips).any(|c| {
             (c.plays_held_notes && c.holds_notes_over_start())
                 || c.controls.iter().any(|k| matches!(k.number, CHANNEL_PRESSURE | PROGRAM | KEY_PRESSURE))
-        })
+        });
+        midi || !self.sounds.is_empty() || self.tracks.iter().any(plays_differently_before_7)
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.
@@ -361,6 +362,26 @@ impl Project {
         }
         self.drop_stale_automation();
     }
+}
+
+/// Whether a built-in instrument on `track` would play its items differently
+/// in a build from before format 7: one that bends further or closer than two
+/// semitones, or that follows controllers those builds ignore.
+fn plays_differently_before_7(track: &Track) -> bool {
+    let Some(slot) = track.fx.first().filter(|f| f.instrument) else { return false };
+    let controls = || track.clips.iter().flat_map(|c| &c.controls);
+    let bend_range = slot.params.get("bend_range").copied().unwrap_or(2.0);
+    let bends = bend_range != 2.0 && controls().any(|k| k.number == PITCH_BEND);
+    // Controllers the synth always followed are left out of its list.
+    let new: &[u8] = match slot.kind.as_str() {
+        "synth" => &[7, 10],
+        "sampler" => &[1, 7, 10, 11],
+        _ => return false,
+    };
+    let follows = slot.params.get("controllers").is_some_and(|&on| on >= 0.5);
+    let ignored_before = |number: u8| new.contains(&number) || matches!(number, CHANNEL_PRESSURE | KEY_PRESSURE);
+    let followed = follows && controls().any(|k| ignored_before(k.number));
+    bends || followed
 }
 
 #[cfg(test)]

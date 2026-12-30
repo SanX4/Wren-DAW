@@ -341,6 +341,18 @@ when it is made (`Effect::set_sample`): the graph looks up the slot's
 its `FxKey`, so a new sound makes a new instance and the audio thread never
 swaps buffers.
 
+The synth and the sampler have two settings on how they are played
+(`ld_dsp::PLAYING`): `bend_range`, and `controllers`, which makes them follow
+volume, pan and aftertouch (the sampler also the mod wheel and expression).
+`controllers` defaults to off, so a slot saved before it existed plays as
+before; `EffectSpec::new_params` turns it on for a new instrument. Choosing a
+sound (`Sound::apply_to`) keeps both. The user's own sounds are
+`Settings::my_sounds`; a project keeps a copy of those its instruments use in
+`Project::sounds` (`ui/sounds.rs`), so that they keep their names elsewhere.
+Format 7 is needed by a saved sound, and by an instrument whose bend range is
+not two semitones on a track that bends, or that follows a controller older
+builds ignore on a track that has one.
+
 The sustain pedal, pitch bend and controllers are `Clip::controls`, one value
 at a time each. Numbers 0 to 127 are controllers; 128 is the pitch wheel, 129
 channel aftertouch, 130 the program and 131 key aftertouch, whose value holds
