@@ -54,6 +54,9 @@ pub struct Session {
     restored: bool,
     /// Name for the next undo step.
     label: Option<&'static str>,
+    /// Everything changed goes into one step until this is let go: a pass of
+    /// writing automation while the song plays.
+    holding: bool,
     /// Effects whose plugin settings the user has changed since the last step,
     /// with what each had before if that may not be what the project says.
     knobs: Vec<(FxId, Option<Blob>)>,
@@ -176,8 +179,26 @@ impl Session {
     /// Names the change about to be made. Call `checkpoint` first if an
     /// earlier change should stay a separate step.
     pub fn begin(&mut self, label: &'static str) {
+        if self.holding {
+            return;
+        }
         self.checkpoint();
         self.label = Some(label);
+    }
+
+    /// Holds every change in one step named `label`, until [`Session::let_go`].
+    pub fn hold(&mut self, label: &'static str) {
+        self.begin(label);
+        self.holding = true;
+    }
+
+    /// Ends what [`Session::hold`] began. The step is made at the next checkpoint.
+    pub fn let_go(&mut self) {
+        self.holding = false;
+    }
+
+    pub fn is_holding(&self) -> bool {
+        self.holding
     }
 
     /// Says that the user has changed a plugin's settings, so that the next
@@ -202,6 +223,9 @@ impl Session {
     /// calls this whenever no gesture is in progress, so a whole drag becomes a
     /// single step without widgets having to say when it starts.
     pub fn checkpoint(&mut self) {
+        if self.holding {
+            return;
+        }
         let changed = std::mem::take(&mut self.knobs);
         if self.project.same_content(&self.baseline) {
             return;
@@ -236,6 +260,7 @@ impl Session {
         step: fn(&mut History, &mut Project) -> Option<String>,
         settings: fn(&History) -> &[FxId],
     ) -> Option<String> {
+        self.holding = false;
         self.checkpoint();
         let live: Vec<_> = self.project.tracks.iter().map(|t| (t.id, t.armed, t.monitor)).collect();
         let knobs = settings(&self.history).to_vec();

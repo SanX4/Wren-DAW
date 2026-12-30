@@ -5,6 +5,16 @@
 use crate::automation::{AutoPoint, AutoTarget, Envelope};
 use crate::model::*;
 
+/// An item moved from track `from` at `start..end` by `shift` onto track `to`.
+#[derive(Clone, Copy, Debug)]
+pub struct Carried {
+    pub from: TrackId,
+    pub to: TrackId,
+    pub start: f64,
+    pub end: f64,
+    pub shift: f64,
+}
+
 impl Project {
     /// Bends the line from point `index` to the next one. See [`crate::automation::bent`].
     pub fn set_auto_bend(&mut self, owner: Option<TrackId>, target: &AutoTarget, index: usize, bend: f32) {
@@ -108,27 +118,42 @@ impl Project {
     /// land are replaced. To another track, only volume and pan go along: its
     /// sends and effects are its own.
     pub fn carry_automation(&mut self, from: TrackId, to: TrackId, start: f64, end: f64, shift: f64) {
-        if shift == 0.0 && from == to {
-            return;
-        }
-        let Some(source) = self.track_mut(from) else { return };
-        let mut carried: Vec<(AutoTarget, bool, Vec<AutoPoint>)> = Vec::new();
-        for envelope in &mut source.automation {
-            let goes = from == to || matches!(envelope.target, AutoTarget::Volume | AutoTarget::Pan);
-            if !goes {
+        self.carry_automation_of(&[Carried { from, to, start, end, shift }]);
+    }
+
+    /// Carries the points under several moved items at once, so that what one
+    /// item brings is not taken again by another.
+    pub fn carry_automation_of(&mut self, moves: &[Carried]) {
+        let mut taken: Vec<(usize, AutoTarget, bool, Vec<AutoPoint>)> = Vec::new();
+        for (n, carried) in moves.iter().enumerate() {
+            if carried.shift == 0.0 && carried.from == carried.to {
                 continue;
             }
-            let inside = |p: &AutoPoint| (start..=end).contains(&p.time);
-            let taken: Vec<AutoPoint> = envelope.points.iter().copied().filter(inside).collect();
-            if !taken.is_empty() {
-                envelope.points.retain(|p| !inside(p));
-                carried.push((envelope.target.clone(), envelope.steps, taken));
+            let Some(source) = self.track_mut(carried.from) else { continue };
+            for envelope in &mut source.automation {
+                if carried.from != carried.to && !matches!(envelope.target, AutoTarget::Volume | AutoTarget::Pan) {
+                    continue;
+                }
+                let inside = |p: &AutoPoint| (carried.start..=carried.end).contains(&p.time);
+                let points: Vec<AutoPoint> = envelope.points.iter().copied().filter(inside).collect();
+                if !points.is_empty() {
+                    envelope.points.retain(|p| !inside(p));
+                    taken.push((n, envelope.target.clone(), envelope.steps, points));
+                }
+            }
+            source.automation.retain(|e| !e.points.is_empty());
+        }
+        // Where they land is cleared first, then filled.
+        for (n, target, ..) in &taken {
+            let carried = &moves[*n];
+            let (low, high) = (carried.start + carried.shift, carried.end + carried.shift);
+            if let Some(envelope) = self.automation_mut(Some(carried.to)).and_then(|a| a.iter_mut().find(|e| e.target == *target)) {
+                envelope.points.retain(|p| !(low..=high).contains(&p.time));
             }
         }
-        source.automation.retain(|e| !e.points.is_empty());
-        let (low, high) = (start + shift, end + shift);
-        for (target, steps, taken) in carried {
-            let Some(automation) = self.automation_mut(Some(to)) else { return };
+        for (n, target, steps, points) in taken {
+            let carried = &moves[n];
+            let Some(automation) = self.automation_mut(Some(carried.to)) else { continue };
             let envelope = match automation.iter().position(|e| e.target == target) {
                 Some(i) => &mut automation[i],
                 None => {
@@ -136,12 +161,14 @@ impl Project {
                     automation.last_mut().expect("just added")
                 }
             };
-            envelope.points.retain(|p| !(low..=high).contains(&p.time));
-            for point in taken {
-                let point = AutoPoint { time: (point.time + shift).max(0.0), ..point };
+            for point in points {
+                let point = AutoPoint { time: (point.time + carried.shift).max(0.0), ..point };
                 let at = envelope.points.partition_point(|p| p.time <= point.time);
                 envelope.points.insert(at, point);
             }
+        }
+        for track in &mut self.tracks {
+            track.automation.retain(|e| !e.points.is_empty());
         }
     }
 
@@ -277,8 +304,14 @@ mod tests {
         assert_eq!(times_values(&p, Some(a), &gain)[1], (4.0, 0.2), "an effect's points go along on the same track");
 
         p.carry_automation(a, b, 4.0, 5.0, -4.0);
+        // Two items side by side, moved right together: each takes only its own.
+        p.add_auto_point(Some(b), &AutoTarget::Volume, 2.0, 0.6);
+        p.carry_automation_of(&[
+            Carried { from: b, to: b, start: 0.0, end: 1.0, shift: 1.0 },
+            Carried { from: b, to: b, start: 1.5, end: 2.5, shift: 1.0 },
+        ]);
+        assert_eq!(times_values(&p, Some(b), &AutoTarget::Volume), [(1.0, 0.2), (2.0, 0.3), (3.0, 0.6)]);
         assert_eq!(times_values(&p, Some(a), &AutoTarget::Volume), [(0.5, 0.1), (6.0, 0.5)]);
-        assert_eq!(times_values(&p, Some(b), &AutoTarget::Volume), [(0.0, 0.2), (1.0, 0.3)]);
         assert_eq!(times_values(&p, Some(a), &gain).len(), 4, "the effect stays on its track");
     }
 

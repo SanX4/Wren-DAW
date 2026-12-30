@@ -21,6 +21,7 @@ pub mod song;
 pub mod takes;
 pub mod time;
 
+pub use auto_edit::Carried;
 pub use automation::{AutoPoint, AutoTarget, Envelope, bent, db_to_fader, fader_to_db, lane_to_pan, pan_to_lane};
 pub use blob::Blob;
 pub use history::History;

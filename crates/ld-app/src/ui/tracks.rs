@@ -1,9 +1,9 @@
 //! The track control panel to the left of the lanes.
 
 use super::controls::{self, Bit, Btn, Icon, Tone};
-use super::{Action, App, automation, hearing, theme};
+use super::{Action, App, auto_write, automation, hearing, theme};
 use eframe::egui::{self, Align, CornerRadius, Id, Key, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
-use ld_core::{InputRouting, TRACK_COLORS, TrackId};
+use ld_core::{AutoTarget, InputRouting, TRACK_COLORS, TrackId};
 use std::collections::BTreeSet;
 
 /// How far each folder level indents a track's controls.
@@ -193,6 +193,10 @@ pub(super) fn bits(app: &mut App, ui: &mut Ui, id: TrackId, order: [Bit; 3]) {
 /// from where each was when the knob was taken hold of.
 pub(super) fn set_pan(app: &mut App, id: TrackId, pan: f32) {
     let ids = targets(app, id);
+    if auto_write::writing(app) {
+        auto_write::touch_tracks(app, id, &ids, &AutoTarget::Pan, pan);
+        return;
+    }
     if ids.len() < 2 {
         if let Some(track) = app.session.project.track_mut(id) {
             track.pan = pan;
@@ -212,6 +216,11 @@ pub(super) fn set_pan(app: &mut App, id: TrackId, pan: f32) {
 /// decibels. A group pulled all the way down keeps its balance for when it
 /// is raised again.
 pub(super) fn set_volume(app: &mut App, id: TrackId, volume: f32) {
+    if auto_write::writing(app) {
+        let ids = targets(app, id);
+        auto_write::touch_tracks(app, id, &ids, &AutoTarget::Volume, volume);
+        return;
+    }
     let selected = app.session.selected_tracks();
     if selected.len() < 2 || !selected.contains(&id) {
         if let Some(track) = app.session.project.track_mut(id) {
@@ -690,21 +699,22 @@ fn level_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
     ui.spacing_mut().item_spacing.x = 6.0;
     fx_chip(app, ui, id);
     let Some(track) = app.session.project.track(id) else { return };
-    let mut pan = track.pan;
+    // While writing, the knob and fader show what the lanes play.
+    let mut pan = auto_write::heard_pan(app, Some(id), track.pan);
     if controls::pan_knob(ui, &mut pan, color).changed() {
         set_pan(app, id, pan);
     }
     let Some(track) = app.session.project.track(id) else { return };
     let armed = track.armed;
     input_chips(app, ui, id);
-    let Some(track) = app.session.project.track_mut(id) else { return };
+    let Some(track) = app.session.project.track(id) else { return };
+    let mut volume = auto_write::heard_volume(app, Some(id), track.volume_db);
     if !armed {
         let (place, _) = ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::hover());
-        let db = theme::format_db(track.volume_db);
+        let db = theme::format_db(volume);
         ui.painter().text(place.right_center(), egui::Align2::RIGHT_CENTER, db.trim_end_matches(" dB"), theme::regular(11.5), theme::c().dim);
     }
     let width = (ui.available_width() - 2.0).max(30.0);
-    let mut volume = track.volume_db;
     let mut response = controls::fader(ui, &mut volume, Vec2::new(width, 22.0), color);
     let selected = app.session.selected_tracks();
     let together = selected.len() > 1 && selected.contains(&id);
