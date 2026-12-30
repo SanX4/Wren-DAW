@@ -625,6 +625,21 @@ pub(crate) fn write(path: &Path, channels: &[Vec<i32>], rate: u32, bits: u16) ->
 
     let sizes = encoded.iter().map(|(_, bytes)| bytes.len());
     let (smallest, largest) = (sizes.clone().min().unwrap_or(0), sizes.max().unwrap_or(0));
+    let info = stream_info(frames, smallest, largest, rate, channels.len(), bits, digest);
+
+    let mut file = std::io::BufWriter::with_capacity(4 << 20, std::fs::File::create(path)?);
+    file.write_all(b"fLaC")?;
+    file.write_all(&[0x80, 0, 0, 34])?;
+    file.write_all(&info)?;
+    for (_, bytes) in &encoded {
+        file.write_all(bytes)?;
+    }
+    file.flush()?;
+    Ok(())
+}
+
+/// The STREAMINFO block's 34 bytes.
+fn stream_info(frames: usize, smallest: usize, largest: usize, rate: u32, channels: usize, bits: u16, digest: [u8; 16]) -> Vec<u8> {
     // A header may not say less than 16, whatever the last frame holds.
     let block_size = frames.min(BLOCK).max(16);
     let mut info = Bits::new();
@@ -633,23 +648,145 @@ pub(crate) fn write(path: &Path, channels: &[Vec<i32>], rate: u32, bits: u16) ->
     info.put(smallest as u64, 24);
     info.put(largest as u64, 24);
     info.put(u64::from(rate), 20);
-    info.put((channels.len() - 1) as u64, 3);
+    info.put((channels - 1) as u64, 3);
     info.put(u64::from(bits - 1), 5);
     info.put((frames >> 32) as u64, 4);
     info.put((frames & 0xFFFF_FFFF) as u64, 32);
     for byte in digest {
         info.put(u64::from(byte), 8);
     }
+    info.out
+}
 
-    let mut file = std::io::BufWriter::with_capacity(4 << 20, std::fs::File::create(path)?);
-    file.write_all(b"fLaC")?;
-    file.write_all(&[0x80, 0, 0, 34])?;
-    file.write_all(&info.out)?;
-    for (_, bytes) in &encoded {
-        file.write_all(bytes)?;
+/// Blocks encoded at a time by a [`Stream`]: about six seconds at 44.1 kHz.
+const BATCH_BLOCKS: usize = 64;
+
+/// A FLAC file written as the samples arrive. The frames are the same as
+/// [`write`] makes of the same samples, however they are handed over.
+pub(crate) struct Stream {
+    file: std::io::BufWriter<std::fs::File>,
+    md5: Md5,
+    rate: u32,
+    bits: u16,
+    /// Samples not yet in a frame, one `Vec` per channel.
+    waiting: Vec<Vec<i32>>,
+    blocks: u64,
+    frames: usize,
+    smallest: usize,
+    largest: usize,
+}
+
+impl Stream {
+    /// `channels` is one to eight.
+    pub(crate) fn create(path: &Path, channels: usize, rate: u32, bits: u16) -> Result<Self, MediaError> {
+        let mut file = std::io::BufWriter::with_capacity(4 << 20, std::fs::File::create(path)?);
+        // The real STREAMINFO is written at the end, when its figures are known.
+        file.write_all(b"fLaC")?;
+        file.write_all(&[0x80, 0, 0, 34])?;
+        file.write_all(&[0; 34])?;
+        Ok(Self {
+            file,
+            md5: Md5::new(),
+            rate,
+            bits,
+            waiting: vec![Vec::new(); channels],
+            blocks: 0,
+            frames: 0,
+            smallest: usize::MAX,
+            largest: 0,
+        })
     }
-    file.flush()?;
-    Ok(())
+
+    pub(crate) fn push(&mut self, channels: &[Vec<i32>]) -> Result<(), MediaError> {
+        for (waiting, more) in self.waiting.iter_mut().zip(channels) {
+            waiting.extend_from_slice(more);
+        }
+        while self.waiting[0].len() >= BATCH_BLOCKS * BLOCK {
+            self.encode(BATCH_BLOCKS * BLOCK)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the first `frames` waiting samples as frames.
+    fn encode(&mut self, frames: usize) -> Result<(), MediaError> {
+        let width = usize::from(self.bits / 8);
+        let bps = u32::from(self.bits);
+        let blocks = frames.div_ceil(BLOCK);
+        let first = self.blocks;
+        let rate = self.rate;
+        let now: Vec<&[i32]> = self.waiting.iter().map(|c| &c[..frames]).collect();
+        let next = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(blocks).max(1);
+        let md5 = &mut self.md5;
+        let mut encoded: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
+            let sum = scope.spawn(|| {
+                let mut bytes = Vec::with_capacity(BLOCK * 16 * width);
+                for start in (0..frames).step_by(BLOCK * 16) {
+                    bytes.clear();
+                    for frame in start..(start + BLOCK * 16).min(frames) {
+                        for channel in &now {
+                            bytes.extend_from_slice(&channel[frame].to_le_bytes()[..width]);
+                        }
+                    }
+                    md5.update(&bytes);
+                }
+            });
+            let jobs: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut mine = Vec::new();
+                        loop {
+                            let block = next.fetch_add(1, Ordering::Relaxed);
+                            if block >= blocks {
+                                return mine;
+                            }
+                            let range = block * BLOCK..((block + 1) * BLOCK).min(frames);
+                            let parts: Vec<&[i32]> = now.iter().map(|c| &c[range.clone()]).collect();
+                            mine.push((block, frame(first + block as u64, &parts, rate, bps)));
+                        }
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(blocks);
+            for job in jobs {
+                match job.join() {
+                    Ok(done) => all.extend(done),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            if let Err(panic) = sum.join() {
+                std::panic::resume_unwind(panic);
+            }
+            all
+        });
+        encoded.sort_by_key(|(block, _)| *block);
+        for (_, bytes) in &encoded {
+            self.smallest = self.smallest.min(bytes.len());
+            self.largest = self.largest.max(bytes.len());
+            self.file.write_all(bytes)?;
+        }
+        self.blocks += blocks as u64;
+        self.frames += frames;
+        for channel in &mut self.waiting {
+            channel.drain(..frames);
+        }
+        Ok(())
+    }
+
+    /// Writes the last frame and the file's header.
+    pub(crate) fn finish(mut self) -> Result<(), MediaError> {
+        use std::io::{Seek, SeekFrom};
+        let rest = self.waiting[0].len();
+        if rest > 0 {
+            self.encode(rest)?;
+        }
+        let smallest = if self.smallest == usize::MAX { 0 } else { self.smallest };
+        let info = stream_info(self.frames, smallest, self.largest, self.rate, self.waiting.len(), self.bits, self.md5.finish());
+        self.file.seek(SeekFrom::Start(8))?;
+        self.file.write_all(&info)?;
+        self.file.flush()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

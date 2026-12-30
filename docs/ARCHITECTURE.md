@@ -54,6 +54,12 @@ cannot detect locks or I/O, so check those in review.
   a split read exactly the same samples.
 - **Playback and export share one processing path.** Do not add mixing code to
   only one of them.
+- **An export is written as it is mixed.** `PreparedRender::run_to` hands the mix on
+  in pieces to an `ld_media::ExportWriter`, which converts the rate, encodes and
+  writes `path.tmp`, and renames it over `path` only in `finish`. Only the tail
+  (at most half a minute) is held, to find where it falls silent. `run` holds the
+  whole mix and is for tests and the three-hour check; both give the same samples.
+  WAV is limited to 4 GB (`ExportFormat::check_length`); FLAC and MP3 have no limit.
 - **IDs are never reused**, including after undo.
 - **Effect and parameter keys are saved in project files.** Never rename one.
 - **Unknown effects survive.** A build that lacks an effect passes audio through

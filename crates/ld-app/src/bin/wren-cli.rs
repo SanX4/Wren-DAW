@@ -11,7 +11,7 @@ use ld_engine::device::{
 };
 use ld_engine::render::{RenderOptions, prepare};
 use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary};
-use ld_media::{ExportFormat, FileType, MP3_BIT_RATES, WavFormat, write_audio};
+use ld_media::{ExportFormat, ExportWriter, FileType, MP3_BIT_RATES, WavFormat};
 use ld_vst::PluginHost;
 use ld_vst::scan;
 use std::path::{Path, PathBuf};
@@ -166,6 +166,7 @@ fn render_command(args: &[String]) -> Result<()> {
             Err(e) => eprintln!("warning: could not stretch {}: {e}", key.path.display()),
         }
     }
+    format.check_length(rate, project.content_end()).map_err(|e| anyhow::anyhow!(e))?;
     let options = RenderOptions {
         start: 0.0,
         end: project.content_end(),
@@ -191,35 +192,35 @@ fn render_command(args: &[String]) -> Result<()> {
     let prepared = prepare(&project, &library, options, &mut offline);
     let problems = offline.problems().join("\n");
     let loaded = began.elapsed();
+    // The file is written as the song is mixed, and put in place when it is
+    // whole, before the plugins are closed, which can take a while.
     let result = match prepared {
-        Ok(prepared) => prepared.run(|_| true),
+        Ok(prepared) => ExportWriter::create(&output, format, rate, rate).map_err(anyhow::Error::from).and_then(|mut writer| {
+            let streamed = prepared
+                .run_to(&mut |left, right| writer.push(left, right).map_err(|e| e.to_string()), |_| true)
+                .map_err(anyhow::Error::from)?;
+            Ok((streamed, writer.finish()?))
+        }),
         Err(e) => {
             host.shutdown();
             bail!("{e}\n{problems}");
         }
     };
-    let mixed = began.elapsed();
-    // The file is written before plugins are closed, which can take a while.
-    let wrote = result.as_ref().ok().map(|r| write_audio(&output, &r.audio, format));
     let written = began.elapsed();
     host.shutdown();
-    let result = result?;
-    if let Some(wrote) = wrote {
-        wrote?;
-    }
+    let (streamed, done) = result?;
     println!(
         "{}: {:.2} s, {} Hz, {}, peak {:+.2} dBFS, {} thread(s), done in {:.2} s \
-         (loading {:.2} s, mixing {:.2} s, writing {:.2} s, closing plugins {:.2} s)",
+         (loading {:.2} s, mixing and writing {:.2} s, closing plugins {:.2} s)",
         output.display(),
-        result.audio.duration(),
+        done.frames as f64 / f64::from(rate),
         rate,
         format.label(),
-        ld_dsp::util::gain_to_db(result.peak),
-        result.threads,
+        ld_dsp::util::gain_to_db(done.peak),
+        streamed.threads,
         written.as_secs_f64(),
         loaded.as_secs_f64(),
-        (mixed - loaded).as_secs_f64(),
-        (written - mixed).as_secs_f64(),
+        (written - loaded).as_secs_f64(),
         (began.elapsed() - written).as_secs_f64()
     );
     Ok(())

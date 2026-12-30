@@ -10,7 +10,7 @@ use ld_core::home::ProjectFolder;
 use ld_core::{Project, persist};
 use ld_engine::render::{RenderError, RenderOptions, prepare, stretching};
 use ld_engine::{LoadedMedia, MediaLibrary};
-use ld_media::{ExportFormat, FileType, MP3_RATES, WavFormat, write_audio};
+use ld_media::{ExportFormat, ExportWriter, FileType, MP3_RATES, WavFormat};
 use ld_vst::PluginHost;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,8 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The longest export Wren makes.
-const LONGEST: f64 = 3.0 * 3600.0;
 /// Exports at work at the same time. Each uses all of the processor.
 const MOST_AT_ONCE: usize = 2;
 /// How long a copy that was told to stop may take over it.
@@ -84,9 +82,6 @@ fn order(assistant: &Assistant, args: &Args) -> Result<(Order, Vec<String>), Fai
     if end <= start {
         return Err(Failure::new("nothing_to_export", "There is nothing on the timeline to export."));
     }
-    if end - start > LONGEST {
-        return Err(Failure::new("too_long", "An export is at most three hours long."));
-    }
     let missing = read::missing_files(&file, &project);
     if !missing.is_empty() {
         let message = "Some of the project's audio is missing or on a network path, so it would be silent there. The user can point Wren at \
@@ -135,6 +130,10 @@ fn order(assistant: &Assistant, args: &Args) -> Result<(Order, Vec<String>), Fai
     };
     if order.format().sample_rate_for(sample_rate) != sample_rate {
         return bad(format!("{} cannot be {sample_rate} Hz.", order.format().label()));
+    }
+    // A WAV file is at most 4 GB.
+    if let Err(e) = order.format().check_length(sample_rate, end - start) {
+        return Err(Failure::new("too_long", format!("{e}.")));
     }
     let mut warnings = Vec::new();
     if let (false, Some(song), Some(media)) = (looped, &project.song, project.song_media()) {
@@ -408,6 +407,14 @@ pub enum News<'a> {
     Writing(&'a Path),
 }
 
+/// The answer for a file that could not be written, for this reason.
+fn write_failure(why: &str) -> Failure {
+    if why.contains("Media Foundation is not installed") {
+        return Failure::new("no_mp3_encoder", format!("{why}. A wav file works."));
+    }
+    Failure::new("write_failed", format!("The file could not be written: {why}"))
+}
+
 fn clear_away(path: &Path) {
     let _ = fs::remove_file(path);
     let mut half = path.as_os_str().to_owned();
@@ -494,43 +501,68 @@ fn render(order: &Order, project: &Project, library: &MediaLibrary, host: &mut P
             RenderError::TooLong => "too_long",
             RenderError::MissingPlugins(_) => "plugin_failed",
             RenderError::MissingMedia(_) | RenderError::Stretching | RenderError::UnreadableCopy => "missing_audio",
+            RenderError::Sink(_) => "write_failed",
         };
         Failure::new(code, format!("The export did not work: {e}. {problems}").trim().to_string())
     };
-    let rendered = prepared.and_then(|p| p.run(|share| tell(News::Doing("mixing", share)))).map_err(explain)?;
+    let prepared = prepared.map_err(explain)?;
 
     if persist::same_file(&order.project, &order.file) {
         return Err(Failure::new("path_refused", "An export cannot take the place of a project."));
     }
-    let failed = |e: &dyn std::fmt::Display| Failure::new("write_failed", format!("The file could not be written: {e}"));
-    let path = claim(&order.file).map_err(|e| failed(&e))?;
-    let going = tell(News::Writing(&path)) && tell(News::Doing("writing", 1.0));
-    let written = if going { write_audio(&path, &rendered.audio, format).map_err(|e| e.to_string()) } else { Ok(()) };
-    if let Err(e) = written {
+    let path = claim(&order.file).map_err(|e| write_failure(&e.to_string()))?;
+    if !tell(News::Writing(&path)) {
         clear_away(&path);
-        if e.contains("Media Foundation is not installed") {
-            return Err(Failure::new("no_mp3_encoder", format!("{e}. A wav file works.")));
-        }
-        return Err(failed(&e));
+        return Err(Failure::new(CANCELLED, "The export was cancelled."));
     }
+    // The file is written as the song is mixed, and put in place when it is whole.
+    let mut writer = match ExportWriter::create(&path, format, library.sample_rate(), order.sample_rate) {
+        Ok(writer) => writer,
+        Err(e) => {
+            clear_away(&path);
+            return Err(write_failure(&e.to_string()));
+        }
+    };
+    let mixed = prepared.run_to(&mut |left, right| writer.push(left, right).map_err(|e| e.to_string()), |share| {
+        tell(News::Doing("mixing", share))
+    });
+    let written = match mixed {
+        Ok(_) => writer.finish(),
+        Err(e) => {
+            drop(writer);
+            clear_away(&path);
+            return Err(match e {
+                RenderError::Sink(why) => write_failure(&why),
+                e => explain(e),
+            });
+        }
+    };
+    let finished = match written {
+        Ok(finished) => finished,
+        Err(e) => {
+            clear_away(&path);
+            return Err(write_failure(&e.to_string()));
+        }
+    };
     if !tell(News::Doing("writing", 1.0)) {
         clear_away(&path);
         return Err(Failure::new(CANCELLED, "The export was cancelled."));
     }
+    let length = finished.frames as f64 / f64::from(order.sample_rate);
 
-    let peak = ld_dsp::util::gain_to_db(rendered.peak);
+    let peak = ld_dsp::util::gain_to_db(finished.peak);
     let mut done = json!({
         "file": shown(&path),
         "format": format.label(),
         "sample_rate": order.sample_rate,
-        "seconds": seconds(rendered.audio.duration()),
-        "length": clock(rendered.audio.duration()),
+        "seconds": seconds(length),
+        "length": clock(length),
         "loudest_peak_dbfs": db(peak),
     });
-    if rendered.peak <= 0.0 {
+    if finished.peak <= 0.0 {
         done["loudest_peak_dbfs"] = Value::Null;
         done["warnings"] = json!(["The file is silent. project.check says which tracks are not heard."]);
-    } else if rendered.peak > 1.0 && format.clips() {
+    } else if finished.peak > 1.0 && format.clips() {
         done["warnings"] = json!([format!("The mix is {peak:.1} dB too loud, so the loudest parts are cut off. Turn the master down by that much.")]);
     }
     Ok(done)

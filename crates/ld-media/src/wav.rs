@@ -19,7 +19,7 @@ impl WavFormat {
         }
     }
 
-    fn spec(self, channels: u16, sample_rate: u32) -> hound::WavSpec {
+    pub(crate) fn spec(self, channels: u16, sample_rate: u32) -> hound::WavSpec {
         let (bits, format) = match self {
             WavFormat::Pcm16 => (16, hound::SampleFormat::Int),
             WavFormat::Pcm24 => (24, hound::SampleFormat::Int),
@@ -70,15 +70,68 @@ pub fn write_wav(path: &Path, audio: &AudioData, format: WavFormat) -> Result<()
 }
 
 /// How many bytes of samples are made before they are written.
-const WRITE_BYTES: usize = 4 << 20;
+pub(crate) const WRITE_BYTES: usize = 4 << 20;
 
 /// The header of a WAV file with no samples in it, as `hound` writes it. The
 /// data is the last chunk, so its length is the last four bytes.
-fn empty_header(spec: hound::WavSpec) -> Result<Vec<u8>, MediaError> {
+pub(crate) fn empty_header(spec: hound::WavSpec) -> Result<Vec<u8>, MediaError> {
     let failed = |e: hound::Error| MediaError::Write(e.to_string());
     let mut cursor = std::io::Cursor::new(Vec::new());
     hound::WavWriter::new(&mut cursor, spec).map_err(failed)?.finalize().map_err(failed)?;
     Ok(cursor.into_inner())
+}
+
+/// Bytes per sample.
+pub(crate) fn sample_width(format: WavFormat) -> usize {
+    match format {
+        WavFormat::Pcm16 => 2,
+        WavFormat::Pcm24 => 3,
+        WavFormat::Float32 => 4,
+    }
+}
+
+/// The samples of `frames` as a WAV file holds them, after `bytes`. Dither
+/// carries on from where `dither` was.
+pub(crate) fn append_samples(
+    bytes: &mut Vec<u8>,
+    format: WavFormat,
+    sources: &[&[f32]],
+    frames: std::ops::Range<usize>,
+    dither: &mut Dither,
+) {
+    match format {
+        WavFormat::Float32 => match sources {
+            [left, right] => {
+                for (l, r) in left[frames.clone()].iter().zip(&right[frames]) {
+                    bytes.extend_from_slice(&l.to_le_bytes());
+                    bytes.extend_from_slice(&r.to_le_bytes());
+                }
+            }
+            _ => {
+                for frame in frames {
+                    for source in sources {
+                        bytes.extend_from_slice(&source[frame].to_le_bytes());
+                    }
+                }
+            }
+        },
+        WavFormat::Pcm24 => {
+            for frame in frames {
+                for source in sources {
+                    let value = to_integer(source[frame], 24, dither);
+                    bytes.extend_from_slice(&value.to_le_bytes()[..3]);
+                }
+            }
+        }
+        WavFormat::Pcm16 => {
+            for frame in frames {
+                for source in sources {
+                    let value = to_integer(source[frame], 16, dither) as i16;
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+    }
 }
 
 /// Writes the file in big pieces: the samples are turned into bytes here and
@@ -110,39 +163,7 @@ fn write_to(path: &Path, audio: &AudioData, format: WavFormat) -> Result<(), Med
     for first in (0..frames).step_by(per_piece) {
         let last = (first + per_piece).min(frames);
         bytes.clear();
-        match format {
-            WavFormat::Float32 => match sources.as_slice() {
-                [left, right] => {
-                    for (l, r) in left[first..last].iter().zip(&right[first..last]) {
-                        bytes.extend_from_slice(&l.to_le_bytes());
-                        bytes.extend_from_slice(&r.to_le_bytes());
-                    }
-                }
-                _ => {
-                    for frame in first..last {
-                        for source in &sources {
-                            bytes.extend_from_slice(&source[frame].to_le_bytes());
-                        }
-                    }
-                }
-            },
-            WavFormat::Pcm24 => {
-                for frame in first..last {
-                    for source in &sources {
-                        let value = to_integer(source[frame], 24, &mut dither);
-                        bytes.extend_from_slice(&value.to_le_bytes()[..3]);
-                    }
-                }
-            }
-            WavFormat::Pcm16 => {
-                for frame in first..last {
-                    for source in &sources {
-                        let value = to_integer(source[frame], 16, &mut dither) as i16;
-                        bytes.extend_from_slice(&value.to_le_bytes());
-                    }
-                }
-            }
-        }
+        append_samples(&mut bytes, format, &sources, first..last, &mut dither);
         file.write_all(&bytes)?;
     }
     file.flush()?;

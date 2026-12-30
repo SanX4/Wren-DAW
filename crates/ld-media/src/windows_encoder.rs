@@ -27,9 +27,10 @@ const TICKS_PER_SECOND: u128 = 10_000_000;
 pub(crate) fn encode(path: &Path, data: &[u8], layout: Layout, format: ExportFormat) -> Result<(), MediaError> {
     // On a thread of its own, so that how COM is set up here cannot clash with
     // how the caller uses it.
+    let frame_bytes = usize::from(layout.channels) * usize::from(layout.bits / 8);
     std::thread::scope(|scope| {
         scope
-            .spawn(|| on_this_thread(path, data, layout, format))
+            .spawn(|| on_this_thread(path, data.chunks(BLOCK_FRAMES * frame_bytes), layout, format, &|| ()))
             .join()
             .unwrap_or_else(|_| Err(MediaError::Write("the encoder failed".into())))
     })
@@ -40,7 +41,13 @@ fn installed(library: PCWSTR) -> bool {
     unsafe { LoadLibraryW(library) }.is_ok()
 }
 
-fn on_this_thread(path: &Path, data: &[u8], layout: Layout, format: ExportFormat) -> Result<(), MediaError> {
+fn on_this_thread<B: AsRef<[u8]>>(
+    path: &Path,
+    blocks: impl IntoIterator<Item = B>,
+    layout: Layout,
+    format: ExportFormat,
+    ready: &dyn Fn(),
+) -> Result<(), MediaError> {
     // Checked first: calling into a library that is not there ends the program.
     if !installed(w!("mfplat.dll")) || !installed(w!("mfreadwrite.dll")) {
         return Err(MediaError::Write(MISSING.into()));
@@ -51,7 +58,7 @@ fn on_this_thread(path: &Path, data: &[u8], layout: Layout, format: ExportFormat
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(failed)?;
         let result = MFStartup(MF_VERSION, MFSTARTUP_LITE).and_then(|()| {
-            let result = write(path, data, layout, format);
+            let result = write(path, blocks, layout, format, ready);
             let _ = MFShutdown();
             result
         });
@@ -78,7 +85,13 @@ unsafe fn audio_type(subtype: &GUID, layout: Layout) -> windows::core::Result<IM
 
 /// # Safety
 /// Media Foundation must be running on this thread.
-unsafe fn write(path: &Path, data: &[u8], layout: Layout, format: ExportFormat) -> windows::core::Result<()> {
+unsafe fn write<B: AsRef<[u8]>>(
+    path: &Path,
+    blocks: impl IntoIterator<Item = B>,
+    layout: Layout,
+    format: ExportFormat,
+    ready: &dyn Fn(),
+) -> windows::core::Result<()> {
     let frame_bytes = u32::from(layout.channels) * u32::from(layout.bits / 8);
     // SAFETY: the caller's. The one raw copy is bounded by the buffer's size.
     unsafe {
@@ -112,10 +125,12 @@ unsafe fn write(path: &Path, data: &[u8], layout: Layout, format: ExportFormat) 
         plain.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, frame_bytes * layout.sample_rate)?;
         writer.SetInputMediaType(stream, &plain, None)?;
         writer.BeginWriting()?;
+        ready();
 
         let ticks = |frames: usize| (frames as u128 * TICKS_PER_SECOND / u128::from(layout.sample_rate)) as i64;
         let mut frames_done = 0;
-        for block in data.chunks(BLOCK_FRAMES * frame_bytes as usize) {
+        for block in blocks {
+            let block = block.as_ref();
             let length = block.len() as u32;
             let buffer = MFCreateMemoryBuffer(length)?;
             let mut target = std::ptr::null_mut();
@@ -133,5 +148,78 @@ unsafe fn write(path: &Path, data: &[u8], layout: Layout, format: ExportFormat) 
         }
         // Writes what is left and closes the file.
         writer.Finalize()
+    }
+}
+
+/// An encoder that is given the samples as they are made. It runs on a thread
+/// of its own, which is also where COM is set up.
+pub(crate) struct Stream {
+    send: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    thread: Option<std::thread::JoinHandle<Result<(), MediaError>>>,
+    /// Samples not yet sent: they go in blocks of [`BLOCK_FRAMES`], as when the
+    /// whole is encoded at once.
+    waiting: Vec<u8>,
+    block_bytes: usize,
+}
+
+impl Stream {
+    /// Starts the encoder, so that a missing one is known at once.
+    pub(crate) fn start(path: &Path, layout: Layout, format: ExportFormat) -> Result<Self, MediaError> {
+        let (send, receive) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+        let (up, started) = std::sync::mpsc::channel();
+        let path = path.to_path_buf();
+        let thread = std::thread::spawn(move || on_this_thread(&path, receive, layout, format, &|| {
+            let _ = up.send(());
+        }));
+        let mut stream = Stream {
+            send: Some(send),
+            thread: Some(thread),
+            waiting: Vec::new(),
+            block_bytes: BLOCK_FRAMES * usize::from(layout.channels) * usize::from(layout.bits / 8),
+        };
+        if started.recv().is_err() {
+            // It ended before it began.
+            return Err(stream.end().err().unwrap_or_else(|| MediaError::Write("the encoder did not start".into())));
+        }
+        Ok(stream)
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), MediaError> {
+        self.waiting.extend_from_slice(bytes);
+        while self.waiting.len() >= self.block_bytes {
+            let block: Vec<u8> = self.waiting.drain(..self.block_bytes).collect();
+            self.send(block)?;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, block: Vec<u8>) -> Result<(), MediaError> {
+        let sent = self.send.as_ref().is_some_and(|send| send.send(block).is_ok());
+        if sent { Ok(()) } else { Err(self.end().err().unwrap_or_else(|| MediaError::Write("the encoder stopped".into()))) }
+    }
+
+    /// Closes the input and waits for the encoder.
+    fn end(&mut self) -> Result<(), MediaError> {
+        self.send = None;
+        match self.thread.take() {
+            Some(thread) => thread.join().unwrap_or_else(|_| Err(MediaError::Write("the encoder failed".into()))),
+            None => Ok(()),
+        }
+    }
+
+    /// Writes what is left and closes the file.
+    pub(crate) fn finish(mut self) -> Result<(), MediaError> {
+        let rest = std::mem::take(&mut self.waiting);
+        if !rest.is_empty() {
+            self.send(rest)?;
+        }
+        self.end()
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // The file is closed before the caller removes it.
+        let _ = self.end();
     }
 }

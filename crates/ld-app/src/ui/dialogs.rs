@@ -13,7 +13,7 @@ use ld_core::time::format_clock;
 use ld_core::ClipId;
 use ld_engine::device::asio_supported;
 use ld_engine::render::{RenderOptions, export_project, prepare};
-use ld_media::{ExportFormat, FileType, MP3_BIT_RATES, MP3_RATES, WavFormat, write_audio};
+use ld_media::{ExportFormat, ExportWriter, FileType, MP3_BIT_RATES, MP3_RATES, WavFormat};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -484,6 +484,11 @@ impl App {
         }
         let Some(ready) = starting.plugins.ready() else { return };
         let Some(Starting { project, options, path, format, sender, .. }) = job.starting.take() else { return };
+        // Said at once, not after hours of mixing.
+        if let Err(why) = format.check_length(options.sample_rate, options.end - options.start.max(0.0)) {
+            let _ = sender.send(Err(why));
+            return;
+        }
         let mut offline = self.plugins.offline_with(ready);
         let prepared = prepare(&project, &self.audio.library, options, &mut offline);
         let problems = offline.problems().join(" ");
@@ -495,23 +500,27 @@ impl App {
             }
         };
         let (shown, stop) = (job.progress.clone(), job.cancel.clone());
+        let engine_rate = self.audio.library.sample_rate();
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
-            let result = prepared.run(|fraction| {
-                shown.store(fraction.to_bits(), Ordering::Relaxed);
-                !stop.load(Ordering::Relaxed)
-            })
-            .map_err(|e| e.to_string())
-            .and_then(|rendered| {
-                write_audio(&path, &rendered.audio, format).map_err(|e| e.to_string())?;
+            // The file is written as the song is mixed, and put in place when it is whole.
+            let result = (|| {
+                let mut writer = ExportWriter::create(&path, format, engine_rate, options.sample_rate).map_err(|e| e.to_string())?;
+                prepared
+                    .run_to(&mut |left, right| writer.push(left, right).map_err(|e| e.to_string()), |fraction| {
+                        shown.store(fraction.to_bits(), Ordering::Relaxed);
+                        !stop.load(Ordering::Relaxed)
+                    })
+                    .map_err(|e| e.to_string())?;
+                let done = writer.finish().map_err(|e| e.to_string())?;
                 let took = began.elapsed().as_secs_f64();
                 let mut message = format!("Rendered {} in {took:.1} s", path.display());
-                if rendered.peak > 1.0 && format.clips() {
-                    let over = ld_dsp::util::gain_to_db(rendered.peak);
+                if done.peak > 1.0 && format.clips() {
+                    let over = ld_dsp::util::gain_to_db(done.peak);
                     message = format!("{message} - warning: clipped, the mix peaks {over:+.1} dB over full scale");
                 }
-                Ok(message)
-            });
+                Ok::<String, String>(message)
+            })();
             let _ = sender.send(result);
         });
     }
