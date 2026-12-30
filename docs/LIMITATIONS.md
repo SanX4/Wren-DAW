@@ -53,10 +53,11 @@
   aftertouch is not shown in the piano roll and cannot be drawn there. A project
   with any of these but the notes is saved in a newer file format, which earlier versions of Wren
   refuse to open.
-- The built-in synth follows the sustain pedal, pitch bend (two semitones each
-  way), the mod wheel and expression, and no other controller; the sampler
-  follows the pedal and pitch bend only. Neither follows aftertouch or program
-  changes. A VST 3 plugin gets a controller only if it assigns one of its
+- The built-in synth and sampler follow the sustain pedal, pitch bend, the mod
+  wheel, expression, volume, pan and aftertouch, and neither program changes nor
+  any other controller. In songs made with version 0.11 or earlier the synth
+  leaves out volume, pan and aftertouch, and the sampler all but the pedal and
+  pitch bend, unless **All controllers** is switched on. A VST 3 plugin gets a controller only if it assigns one of its
   settings to it, and no program change; a CLAP plugin gets them only if it
   takes MIDI.
 - One MIDI input works at a time, and it plays only armed tracks with an
@@ -66,10 +67,9 @@
   not stretched or faded. In items made with version 0.11 or earlier, a note
   that starts before the item's start is not heard unless that is switched on in
   **Item properties**.
-- The built-in synth has eight ready sounds and no way to save your own as a
-  ninth: a changed sound stays with its track. The sampler plays one file, of up
-  to a minute, across all the keys; there are no key zones, velocity layers or
-  loops inside the file. No VST2.
+- The sampler plays files of up to a minute each. It does not crossfade between
+  layers, zones or the ends of a loop, and always plays the same file for the
+  same key and velocity. Files are added one at a time. No VST2.
 - Speed and pitch are set for a whole item, from 0.25x to 4x and up to 24
   semitones either way. Items do not follow a change of tempo, and there are no
   markers to stretch one part of an item. After a change, an item is silent
@@ -89,11 +89,10 @@
   Wren is open and the project is not changed for another.
 - The items of a closed folder's tracks are shown in its lane but cannot be
   selected, moved or edited there.
-- Automation is drawn with the mouse. Moving a fader or knob while playing does
-  not record it. Points are joined by straight lines. Plugin settings cannot be
-  automated, nor can the switches and lists of the built-in effects, such as the
-  filter's type. Automation stays where it is when items are moved. A setting
-  glides to a new value over a few milliseconds, as it does when a fader moves.
+- Plugin settings cannot be automated, nor can mute and solo. With **Points move
+  with items** on, points go with items that are dragged, and to another track
+  only those of volume and pan. A setting glides to a new value over a few
+  milliseconds, as it does when a fader moves.
 - Takes are made only by recording. A take's own lane cannot be edited: its
   pieces are moved, trimmed and faded once they are in the track. Each track is
   comped on its own, so two tracks recorded together, such as two microphones on

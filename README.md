@@ -153,7 +153,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>🎚️ Mixing</h4>
-      Volume, balance, mute, solo · meters with clip lamps · buses and sends · folder tracks · sidechain · automation of volume, pan, sends and built-in effects
+      Volume, balance, mute, solo · meters with clip lamps · buses and sends · folder tracks · sidechain · automation of volume, pan, sends and built-in effects, drawn or written while playing
     </td>
     <td width="33%" valign="top">
       <h4>🎙️ Recording</h4>
@@ -163,7 +163,7 @@
   <tr>
     <td width="33%" valign="top">
       <h4>🎹 MIDI</h4>
-      Piano roll · record from a MIDI keyboard · import <code>.mid</code> files · built-in synth with ready sounds · sampler · sustain pedal and pitch bend · VST 3 and CLAP instruments
+      Piano roll · record from a MIDI keyboard · import <code>.mid</code> files · built-in synth with ready sounds and your own · sampler with key zones and velocity layers · sustain pedal and pitch bend · VST 3 and CLAP instruments
     </td>
     <td width="33%" valign="top">
       <h4>🔊 Audio</h4>
@@ -234,8 +234,7 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 
 - Windows only, and no code signing.
 - No VST2.
-- The sampler plays one sound across the keys, with no key zones, and your own synth sounds cannot be saved yet.
-- Automation is drawn with the mouse; moving a fader does not record it.
+- Plugin settings cannot be automated.
 - An AI assistant works only on projects that are closed in Wren, and cannot mix or record.
 
 The [full list](docs/LIMITATIONS.md) says exactly where the edges are.

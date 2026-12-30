@@ -874,6 +874,9 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
         }
     }
 
+    if let Some(p) = response.hover_pos().filter(|_| ui.input(|i| i.pointer.primary_pressed())) {
+        automation::pressed_at(app, p);
+    }
     if response.drag_started_by(PointerButton::Primary) {
         if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
             start_drag(app, origin, modifiers);

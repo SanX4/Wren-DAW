@@ -72,3 +72,26 @@ fn the_root_of_a_sampler_with_one_file_stays_a_setting() {
     assert!(zones(&h, sampler).is_empty());
     assert!(!h.app.session.project.needs_format_7(), "and taking it off leaves the older format");
 }
+
+#[test]
+fn another_file_in_place_of_a_looped_one_is_the_one_that_plays() {
+    let (mut h, track, ..) = Harness::new();
+    let sampler = h.app.session.set_instrument(track, "sampler", None).unwrap();
+    let session = &mut h.app.session;
+    assert!(session.set_sample(sampler, PathBuf::from("C:\\wren-test\\old.wav"), 4.0, 1, RATE));
+    let mut files = session.sampler_files(sampler);
+    files[0].root = 48;
+    files[0].keys = (30, 70);
+    files[0].looped = Some([1.0, 3.0]);
+    session.set_sampler_files(sampler, files);
+    session.checkpoint();
+
+    assert!(session.set_sample(sampler, PathBuf::from("C:\\wren-test\\new.wav"), 2.0, 1, RATE));
+    let files = session.sampler_files(sampler);
+    assert_eq!(files.len(), 1);
+    let playing = session.project.media(files[0].media).unwrap();
+    assert!(playing.path.ends_with("new.wav"), "{:?}", playing.path);
+    assert_eq!((files[0].root, files[0].keys), (48, (30, 70)), "on the same keys");
+    assert_eq!(files[0].looped, None, "the loop was a part of the other file");
+    assert_eq!(session.project.fx_slot(sampler).unwrap().sample_media().count(), 1, "the old file is let go");
+}

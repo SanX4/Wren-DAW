@@ -274,6 +274,14 @@ fn chosen<'a>(app: &'a App, owner: Owner, target: &AutoTarget) -> &'a [usize] {
     }
 }
 
+/// A press outside every lane lets go of the chosen points, so that Delete is
+/// for what was clicked last.
+pub(super) fn pressed_at(app: &mut App, pointer: Pos2) {
+    if app.auto_chosen.is_some() && lane_at(app, pointer).is_none() {
+        app.auto_chosen = None;
+    }
+}
+
 /// Deletes the chosen points. False if none were chosen.
 pub(super) fn delete_chosen(app: &mut App) -> bool {
     let Some(((owner, target), points)) = app.auto_chosen.take() else { return false };

@@ -35,6 +35,11 @@ struct Touch {
     fresh: bool,
 }
 
+/// The song has jumped if it is this far on from where it was a frame ago, in
+/// seconds, or this far back.
+const JUMP_ON: f64 = 0.5;
+const JUMP_BACK: f64 = 0.02;
+
 /// Whether moving a control now writes automation.
 pub(super) fn writing(app: &App) -> bool {
     app.auto_write && app.playing
@@ -46,6 +51,7 @@ pub(super) fn touch(app: &mut App, owner: Owner, target: &AutoTarget, height: f3
     if !writing(app) {
         return false;
     }
+    follow_jump(app, true);
     let project = &app.session.project;
     let Some(kind) = automation::kind(project, owner, target) else { return false };
     if !project.can_automate(owner, target) {
@@ -56,6 +62,8 @@ pub(super) fn touch(app: &mut App, owner: Owner, target: &AutoTarget, height: f3
     let pass = match &mut app.auto_pass {
         Some(pass) => pass,
         None => {
+            // Points are about to be added among those chosen.
+            app.auto_chosen = None;
             app.session.hold("Record automation");
             app.auto_pass.insert(Pass { touches: Vec::new(), until: time })
         }
@@ -83,9 +91,39 @@ pub(super) fn touch(app: &mut App, owner: Owner, target: &AutoTarget, height: f3
     true
 }
 
+/// Round a loop, or when the playhead is sent elsewhere, what was being
+/// written ends where the song was, and what is still `held` goes on from
+/// where it is now. What lies between is not written over.
+fn follow_jump(app: &mut App, held: bool) {
+    let position = app.position();
+    let Some(pass) = app.auto_pass.as_mut().filter(|_| app.playing) else { return };
+    if (pass.until - JUMP_BACK..=pass.until + JUMP_ON).contains(&position) {
+        return;
+    }
+    let until = pass.until;
+    let project = &mut app.session.project;
+    pass.touches.retain_mut(|touch| {
+        let (owner, target) = (touch.key.0, &touch.key.1);
+        let (from, value) = touch.last;
+        let end = until.max(from);
+        let after = touch.before.as_ref().map_or(touch.rest, |e| e.value_at(end));
+        project.write_auto_end(owner, target, from, end, value, after);
+        if !(touch.steps || held) {
+            return false;
+        }
+        touch.before = project.envelope(owner, target).cloned();
+        let was = touch.before.as_ref().map_or(touch.rest, |e| e.value_at(position));
+        project.write_auto_start(owner, target, position, was, value);
+        touch.last = (position, value);
+        true
+    });
+    pass.until = position;
+}
+
 /// After each frame: what is held goes on being written, what was let go
 /// goes back to its line, and a pass ends when the song stops.
 pub(super) fn after_frame(app: &mut App, held: bool) {
+    follow_jump(app, held);
     let playing = app.playing;
     let position = app.position();
     let Some(pass) = &mut app.auto_pass else { return };
@@ -115,7 +153,8 @@ pub(super) fn after_frame(app: &mut App, held: bool) {
     }
 }
 
-/// Ends a pass at once, as before undo.
+/// Ends a pass at once, as when the song stops and before undo, so that what
+/// is done next is a step of its own.
 pub(super) fn finish(app: &mut App) {
     if app.auto_pass.is_some() {
         let playing = app.playing;
@@ -125,18 +164,19 @@ pub(super) fn finish(app: &mut App) {
     }
 }
 
-/// The level a fader shows: while writing is on, what the lane plays.
+/// The level a fader shows: while automation is being written, what the lane plays.
 pub(super) fn heard_volume(app: &App, owner: Owner, fader: f32) -> f32 {
     heard(app, owner, &AutoTarget::Volume).map_or(fader, fader_to_db)
 }
 
-/// The pan a knob shows: while writing is on, what the lane plays.
+/// The pan a knob shows: while automation is being written, what the lane plays.
 pub(super) fn heard_pan(app: &App, owner: Owner, knob: f32) -> f32 {
     heard(app, owner, &AutoTarget::Pan).map_or(knob, lane_to_pan)
 }
 
 fn heard(app: &App, owner: Owner, target: &AutoTarget) -> Option<f32> {
-    if !app.auto_write {
+    // Otherwise moving the control sets the control, so that is what it shows.
+    if !writing(app) {
         return None;
     }
     let project = &app.session.project;

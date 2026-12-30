@@ -754,7 +754,14 @@ impl Session {
         }
         self.begin("Choose sampler sound");
         let media = self.project.add_media(path, duration, channels, sample_rate);
-        if let Some(slot) = self.project.fx_slot_mut(fx) {
+        // In place of its one file, on the same keys. A loop was a part of that
+        // file, and says nothing about this one.
+        let mut files = self.sampler_files(fx);
+        if let [file] = files.as_mut_slice() {
+            (file.media, file.looped) = (media, None);
+            self.set_sampler_files(fx, files);
+        } else if let Some(slot) = self.project.fx_slot_mut(fx) {
+            slot.zones.clear();
             slot.sample = Some(media);
         }
         self.checkpoint();

@@ -9,6 +9,19 @@ release may change how things work.
 
 ### Added
 
+- **Write automation while playing.** Switch it on with the red button beside Record, then
+  move faders, pan knobs, sends and the settings of built-in effects. Each pass, from play
+  to stop, is one undo step.
+- **Better automation lines.** Alt+drag bends one. Ctrl+click or Ctrl+drag chooses several
+  points, to move or delete together. The switches and lists of the built-in effects have
+  lanes too. **Points move with items**, in a lane's right-click menu, is off until chosen.
+- **Your own synth sounds.** **Save sound...** keeps one for every project, and a project
+  takes a copy of those it uses along.
+- **A sampler with several files**, each on keys and velocities of its own, and a loop in a
+  file for as long as a note is held.
+- **Bend range** for the synth and the sampler, up to 24 semitones. New ones also follow
+  volume, pan and aftertouch, and the sampler the mod wheel and expression. Instruments in
+  older songs keep to what they followed.
 - **Opus files** open, as `.opus` and inside `.ogg`.
 - **Pause where the song is.** **Enter** and the Pause button stop there, and **Enter**
   plays on from there. **Space** and Stop go back to where playing started, as before.
@@ -39,8 +52,8 @@ release may change how things work.
   again.
 - A note held over the start of a MIDI item is heard from there. Items from older projects
   leave it out as before, unless you switch it on in **Item properties**.
-- A project that uses aftertouch, program changes or such a held note is saved in a newer
-  file format, which earlier versions of Wren refuse to open.
+- A project that uses aftertouch, program changes, such a held note or the new automation
+  and instrument features is saved in a newer file format, which earlier versions of Wren refuse to open.
 - `wren-cli render` runs plugins in processes of their own; `--inside` runs them inside
   the command.
 - A plugin in a process of its own uses no processor time while its window is closed

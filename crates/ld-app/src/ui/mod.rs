@@ -823,6 +823,8 @@ impl App {
     /// Stops playing or recording and goes back to where it started, so that
     /// the next play is of the same part.
     fn stop(&mut self) {
+        // A take that is placed now is a step apart from the fader moves.
+        auto_write::finish(self);
         if self.recording_from.is_some() {
             self.stop_recording();
         } else if let Some(controller) = &mut self.audio.controller {
@@ -1603,7 +1605,10 @@ impl App {
                     self.session.delete_selection();
                 }
             }
-            Action::SelectAll => self.session.select_all(),
+            Action::SelectAll => {
+                self.auto_chosen = None;
+                self.session.select_all();
+            }
             Action::Marker => {
                 let cursor = self.session.cursor;
                 self.session.cursor = self.position();

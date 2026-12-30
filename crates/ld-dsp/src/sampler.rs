@@ -313,7 +313,13 @@ impl Effect for Sampler {
         self.set_zones(sample.into_iter().map(whole).collect());
     }
 
-    fn set_zones(&mut self, zones: Vec<Zone>) {
+    fn set_zones(&mut self, mut zones: Vec<Zone>) {
+        for zone in &mut zones {
+            // Within the file, whose length in seconds may have been rounded up,
+            // and at least a frame long, as a shorter one would never finish.
+            let end = zone.sound.left().len() as f64;
+            zone.looped = zone.looped.map(|(from, to)| (from.max(0.0), to.min(end))).filter(|(from, to)| to - from >= 1.0);
+        }
         self.zones = zones;
         self.voices = [Voice::SILENT; VOICES];
     }
@@ -397,10 +403,8 @@ impl Effect for Sampler {
                 let depth = wheel.max(voice.touch) * VIBRATO_SEMITONES;
                 let vibrato = if depth > 0.0 { 2_f64.powf(depth * wobble / 12.0) } else { 1.0 };
                 voice.at += voice.step * self.bend * vibrato;
-                if let Some((from, to)) = zone.looped.filter(|(from, to)| to > from) {
-                    while voice.at >= to {
-                        voice.at -= to - from;
-                    }
+                if let Some((from, to)) = zone.looped.filter(|(_, to)| voice.at >= *to) {
+                    voice.at = from + (voice.at - from) % (to - from);
                 }
                 // The sound has ended.
                 if voice.at >= l.len() as f64 {
@@ -596,6 +600,27 @@ mod tests {
         s.note(0, 60, 0);
         play(s.as_mut(), 2400);
         assert!(peak(&play(s.as_mut(), 1200)) < 1e-6, "a looped sound stops when let go, even one set to play to the end");
+    }
+
+    #[test]
+    fn a_loop_to_the_files_end_goes_round_and_one_that_cannot_be_is_ignored() {
+        let held = |looped: (f64, f64)| {
+            // A step that is not whole frames, so that the end is hardly ever hit exactly.
+            let mut whole = zone(440.0, 0.5, 0.1, (0, 127), (1, 127));
+            whole.looped = Some(looped);
+            let mut s = make("sampler", &[]);
+            s.set_zones(vec![whole]);
+            s.note(0, 61, 127);
+            play(s.as_mut(), SR as usize);
+            peak(&play(s.as_mut(), 2400))
+        };
+        let frames = 0.1 * SR as f64;
+        assert!(held((0.0, frames)) > 0.3);
+        assert!(held((0.0, frames + 0.9)) > 0.3, "a length rounded up");
+        assert!(held((0.0, frames * 5.0)) > 0.3, "far past the end is up to the end");
+        // From a damaged file: no loop, rather than one that never finishes.
+        assert_eq!(held((100.0, 100.0 + 1.0e-12)), 0.0);
+        assert_eq!(held((frames * 2.0, frames * 3.0)), 0.0);
     }
 
     #[test]

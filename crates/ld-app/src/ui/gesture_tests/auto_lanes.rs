@@ -212,3 +212,127 @@ fn points_move_with_items_only_when_switched_on() {
     assert_eq!(times(&h), [1.0, 3.0, 5.0, 8.0], "in the same step as the item");
     close(h.clip(clip).start, 2.0, 1e-9);
 }
+
+/// Holds the mouse button down, or lets it go, at the window's very edge, where
+/// nothing takes it.
+fn hold(h: &mut Harness, down: bool) {
+    let edge = Pos2::new(2.0, h.window.y - 2.0);
+    h.frame(vec![Event::PointerMoved(edge), Harness::button(edge, PointerButton::Primary, down, Modifiers::NONE)]);
+}
+
+#[test]
+fn writing_round_a_loop_leaves_the_part_not_yet_played_again() {
+    let (mut h, first, ..) = Harness::new();
+    let volume = AutoTarget::Volume;
+    for (time, value) in [(1.0, 0.7), (2.0, 0.2), (2.4, 0.9)] {
+        h.app.session.project.add_auto_point(Some(first), &volume, time, value);
+    }
+    h.app.session.set_loop(1.0, 3.0);
+    h.app.session.project.loop_enabled = true;
+    h.app.auto_write = true;
+    h.app.session.cursor = 2.7;
+    h.settle();
+    h.key(Key::Space);
+    run(&mut h, 3);
+    assert!(super::super::auto_write::touch(&mut h.app, Some(first), &volume, 0.4));
+    // Round the loop's end, and a touch soon after its start.
+    while h.app.position() > 2.0 {
+        h.frame(Vec::new());
+    }
+    run(&mut h, 3);
+    let again = h.app.position();
+    assert!(again < 1.5, "{again}");
+    hold(&mut h, true);
+    super::super::auto_write::touch(&mut h.app, Some(first), &volume, 0.5);
+    run(&mut h, 5);
+    hold(&mut h, false);
+    h.key(Key::Space);
+    run(&mut h, 3);
+    let envelope = h.app.session.project.envelope(Some(first), &volume).unwrap();
+    assert!((envelope.value_at(2.0) - 0.2).abs() < 1.0e-3 && (envelope.value_at(2.4) - 0.9).abs() < 1.0e-3, "{:?}", envelope.points);
+    assert!((envelope.value_at(again + 0.05) - 0.5).abs() < 0.02, "and what was touched is written: {:?}", envelope.points);
+}
+
+#[test]
+fn a_touch_held_round_the_loops_end_goes_on_from_its_start() {
+    let (mut h, first, ..) = Harness::new();
+    let volume = AutoTarget::Volume;
+    h.app.session.project.add_auto_point(Some(first), &volume, 2.0, 0.2);
+    h.app.session.set_loop(1.0, 3.0);
+    h.app.session.project.loop_enabled = true;
+    h.app.auto_write = true;
+    h.app.session.cursor = 2.7;
+    h.settle();
+    h.key(Key::Space);
+    run(&mut h, 3);
+    hold(&mut h, true);
+    while h.app.position() > 2.0 {
+        super::super::auto_write::touch(&mut h.app, Some(first), &volume, 0.6);
+        h.frame(Vec::new());
+    }
+    for _ in 0..10 {
+        super::super::auto_write::touch(&mut h.app, Some(first), &volume, 0.8);
+        h.frame(Vec::new());
+    }
+    hold(&mut h, false);
+    h.key(Key::Space);
+    run(&mut h, 3);
+    let envelope = h.app.session.project.envelope(Some(first), &volume).unwrap();
+    assert!((envelope.value_at(2.9) - 0.6).abs() < 0.02, "up to the loop's end: {:?}", envelope.points);
+    assert!((envelope.value_at(1.1) - 0.8).abs() < 0.02, "and on from its start: {:?}", envelope.points);
+    assert!((envelope.value_at(2.0) - 0.2).abs() < 1.0e-3, "the rest is left: {:?}", envelope.points);
+}
+
+#[test]
+fn delete_is_for_what_was_clicked_last() {
+    let (mut h, first, _, clip) = Harness::new();
+    let volume = AutoTarget::Volume;
+    for (time, value) in [(1.0, 0.4), (3.0, 0.6)] {
+        h.app.session.project.add_auto_point(Some(first), &volume, time, value);
+    }
+    h.settle();
+    h.click(auto_point(&h, 1.0, 0, 0, 0.4));
+    assert!(h.app.auto_chosen.is_some());
+    h.click(h.at(4.0, 0, BODY));
+    assert!(h.app.session.selection.contains(&clip));
+    h.key(Key::Delete);
+    assert!(h.app.session.project.clip(clip).is_none(), "the item goes");
+    assert_eq!(points(&h, Some(first), &volume).len(), 2, "and the points stay");
+}
+
+#[test]
+fn what_is_done_once_a_pass_has_stopped_is_a_step_of_its_own() {
+    let (mut h, first, ..) = Harness::new();
+    h.app.auto_write = true;
+    h.key(Key::Space);
+    run(&mut h, 5);
+    super::super::auto_write::touch(&mut h.app, Some(first), &AutoTarget::Volume, 0.4);
+    run(&mut h, 5);
+    // As a recording does: it stops, and then places its take.
+    h.app.stop();
+    h.app.session.begin("Record");
+    let take = h.app.session.project.add_track("take");
+    h.app.session.checkpoint();
+    assert_eq!(h.app.session.undo_label(), Some("Record"));
+    h.app.undo();
+    assert!(h.app.session.project.track(take).is_none());
+    assert_eq!(h.app.session.undo_label(), Some("Record automation"), "the fader moves are still there");
+    h.app.undo();
+    assert!(h.app.session.project.envelope(Some(first), &AutoTarget::Volume).is_none());
+    h.app.redo();
+    h.app.redo();
+    assert!(h.app.session.project.tracks.iter().any(|t| t.name == "take"));
+}
+
+#[test]
+fn a_stopped_fader_shows_what_it_changes() {
+    let (mut h, first, ..) = Harness::new();
+    h.app.session.project.add_auto_point(Some(first), &AutoTarget::Volume, 0.0, db_to_fader(-12.0));
+    h.app.auto_write = true;
+    h.settle();
+    assert_eq!(super::super::auto_write::heard_volume(&h.app, Some(first), -3.0), -3.0, "the fader itself, as moving it sets that");
+    h.key(Key::Space);
+    run(&mut h, 3);
+    let playing = super::super::auto_write::heard_volume(&h.app, Some(first), 0.0);
+    assert!((playing + 12.0).abs() < 0.1, "what the lane plays, as moving it writes that: {playing}");
+}
