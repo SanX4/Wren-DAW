@@ -377,7 +377,7 @@ works on audio tracks: turn it off to record notes on an instrument track.
 2. Play, and move a fader, a pan knob, a send or an effect setting. What you do
    is written into its lane while you hold it; let go and the lane goes back to
    what it had. A switch or a list keeps its new value until you stop.
-3. While writing is on, the faders and knobs show what their lanes play.
+3. While the song plays, the faders and knobs show what their lanes play.
 4. Stop. **Ctrl+Z** takes back everything written in that pass at once.
 5. Press the button again to switch writing off. Faders and knobs then move as
    before, even while playing.
