@@ -443,6 +443,35 @@ fn the_quick_version_follows_stretch_markers() {
     }
 }
 
+#[test]
+fn with_tempo_changes_playback_and_export_agree_to_the_sample() {
+    let mut f = Fixture::new();
+    // An audio item with a stretch marker, once its copy is made.
+    let (_, audio) = f.track_with(noise(SR as usize, 3), 0.25);
+    f.project.add_stretch_marker(audio, 0.75);
+    f.project.move_stretch_marker(audio, 1, 0.85);
+    // A synth playing a MIDI item that follows the tempo, faster and faded.
+    let keys = f.project.add_track("keys");
+    f.project.set_instrument(keys, "synth", None);
+    let notes = (0..12).map(|i| ld_core::Note { pitch: 48 + i, velocity: 100, start: f64::from(i) * 0.1, length: 0.08 });
+    let midi = f.project.add_midi_clip_with(keys, 0.2, 1.2, "keys".into(), notes.collect()).unwrap();
+    f.project.clip_mut(midi).unwrap().follows_tempo = true;
+    f.project.put_tempo_change(1.0, 90.0);
+    f.project.put_tempo_change(3.0, 150.0);
+    f.project.set_clip_speed(midi, 1.25);
+    f.project.set_clip_fades(midi, Some(0.2), Some(0.2));
+    f.make_stretched();
+    assert!(f.has_stretched(audio));
+
+    let length = 2 * SR as usize;
+    let (exported, _) = f.render_to(2.0);
+    let (mut controller, mut processor) = start(&f);
+    controller.play();
+    let live = pull(&mut processor, length);
+    assert!(live[RAMP..].iter().any(|&s| s.abs() > 0.01), "something plays");
+    assert_eq!(live[RAMP..], exported[RAMP..length]);
+}
+
 fn settings(pairs: &[(&str, f32)]) -> BTreeMap<String, f32> {
     pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
 }
