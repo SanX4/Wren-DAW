@@ -294,7 +294,7 @@ impl Processor {
             && self.waiting.is_none()
             && !self.calibrating
             && self.monitor.is_none()
-            && self.midi.is_none()
+            && self.midi.iter().all(Option::is_none)
             && self.active_loop().is_none()
             && self.ramp >= 1.0
             && self.commands.is_empty();

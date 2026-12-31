@@ -138,7 +138,7 @@ impl Drop for RenderJob {
 }
 
 pub(super) struct AudioForm {
-    settings: Settings,
+    pub(super) settings: Settings,
     /// The driver's control panel was shown, so Apply starts the driver again
     /// in case it did not ask for that itself.
     panel_opened: bool,
@@ -1310,9 +1310,8 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
                     ui.end_row();
                     exclusive_rows(ui, settings);
                 }
-                name(ui, "MIDI input");
-                device_picker(ui, "midi-input", &mut form.settings.midi_input, &app.devices.midi_inputs.names, "None")
-                    .on_hover_text("A keyboard that plays armed tracks with an instrument");
+                name(ui, "MIDI inputs");
+                super::midi_inputs::settings_rows(ui, &mut form.settings, &app.devices.midi_inputs.names);
                 ui.end_row();
                 name(ui, "Recording delay");
                 let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();

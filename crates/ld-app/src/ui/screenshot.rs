@@ -6,7 +6,7 @@
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
 //!     |automation|automation-shapes|song|piano|properties|appearance|assistants|assistant-asks|offer-calibration|move-takes
 //!     |reopen|unsaved|changed|missing|whats-new|whats-new-menu
-//!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about
+//!     |midi-inputs|tempo|calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about
 //!     |unpack|give-folders|save-first|copy-found] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
@@ -290,6 +290,27 @@ impl App {
             }
             Some("render") => self.open_render_dialog(),
             Some("audio") => self.open_audio_settings(),
+            // Two MIDI inputs ticked in the form only, so none is opened.
+            Some("midi-inputs") => {
+                self.open_audio_settings();
+                if let Some(dialogs::Dialog::Audio(form)) = &mut self.dialog {
+                    form.settings.set_midi_inputs(&["Keystation 49".to_string(), "Drum pads".to_string()]);
+                }
+            }
+            // The tempo lane with two changes, and an armed instrument track
+            // that hears one MIDI input.
+            Some("tempo") => {
+                self.show_tempo = true;
+                self.session.project.put_tempo_change(16.0, 90.0);
+                self.session.project.put_tempo_change(32.0, 140.0);
+                if let Some(track) = self.session.project.tracks.first().map(|t| t.id) {
+                    self.session.set_instrument(track, "synth", None);
+                    if let Some(t) = self.session.project.track_mut(track) {
+                        t.armed = true;
+                        t.midi_input = Some("Keystation 49".to_string());
+                    }
+                }
+            }
             // Made-up levels, so no input is opened for the picture.
             Some("levels") => {
                 self.open_input_levels(None);

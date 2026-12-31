@@ -343,6 +343,8 @@ pub(crate) struct TrackNode {
     pub records_audio: bool,
     /// Armed with an instrument: notes played on a MIDI keyboard are heard.
     pub midi_monitor: bool,
+    /// The MIDI input it hears, by name; `None` is every input.
+    pub midi_input: Option<String>,
     /// Where other tracks' sound for this one collects.
     pub input: Option<usize>,
     /// Holds back the track's own clips to meet what arrives at its input.
@@ -850,6 +852,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             monitor: (track.armed && track.monitor).then_some(track.input),
             records_audio: track.armed && !track.has_instrument(),
             midi_monitor: track.armed && track.has_instrument(),
+            midi_input: track.midi_input.clone(),
             input: input_bus.get(&track.id).copied(),
             own_delay: Delay::default(),
             strip: Strip { rest: Rest::new(&fx, sample_rate), fx, target, gain: target, meter: context.meters.get(Some(track.id)), automation },

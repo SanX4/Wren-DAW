@@ -168,6 +168,10 @@ pub struct Track {
     /// A folder whose tracks are hidden in the track list.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
+    /// The MIDI input whose notes this track hears and records, by name;
+    /// `None` is every input. Format 7.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_input: Option<String>,
 }
 
 /// One lane of takes under a track. Clips in it do not overlap.
@@ -210,6 +214,7 @@ impl Default for Track {
             automation: Vec::new(),
             folder: false,
             collapsed: false,
+            midi_input: None,
         }
     }
 }

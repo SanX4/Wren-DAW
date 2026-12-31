@@ -850,27 +850,21 @@ impl Session {
         file.parts.len()
     }
 
-    /// Notes recorded from a MIDI keyboard, timed on the timeline, as a MIDI
-    /// item from `start` on each of `tracks`, with the pedal, pitch bend and
-    /// controllers played with them. Gives how many notes there were; without
-    /// any, no item is made.
-    pub fn add_recorded_notes(&mut self, tracks: &[TrackId], start: f64, length: f64, notes: &[Note], controls: &[Control]) -> usize {
-        let notes = notes_of_item(notes, start, length);
-        let controls = controls_of_item(controls, start, length);
-        if notes.is_empty() {
+    /// Notes recorded from MIDI keyboards, with the pedal, pitch bend and
+    /// controllers played with them, on the tracks that heard them, as one
+    /// undo step: see [`crate::recorded::place_recorded`]. Gives how many
+    /// notes there were; without any, nothing is made.
+    pub fn add_recorded_notes(&mut self, groups: &[crate::recorded::RecordedGroup]) -> usize {
+        let mut project = self.project.clone();
+        let (count, made) = crate::recorded::place_recorded(&mut project, groups);
+        if count == 0 {
             return 0;
         }
         self.begin("Record notes");
-        let mut made = BTreeSet::new();
-        for &track in tracks {
-            if let Some(clip) = self.project.add_midi_clip_with(track, start, length, "Recorded".into(), notes.clone()) {
-                self.project.set_controls(clip, controls.clone());
-                made.insert(clip);
-            }
-        }
-        self.selection = made;
+        self.project = project;
+        self.selection = made.into_iter().collect();
         self.checkpoint();
-        notes.len()
+        count
     }
 
     /// `kind` and `name` come from the plugin catalog.
@@ -1319,7 +1313,12 @@ mod tests {
         // The pedal was down before the take began, and stays so after it.
         let pedal = |time, value| Control { time, number: 64, value };
         let feet = [pedal(9.99, 127), pedal(12.0, 0), pedal(12.5, 127), pedal(30.0, 0)];
-        assert_eq!(s.add_recorded_notes(&[a, b], 10.0, 4.0, &played, &feet), 2, "the note before the item is left out");
+        let group = |notes: &[Note], controls: &[Control]| crate::recorded::RecordedGroup {
+            tracks: vec![a, b],
+            passes: vec![ld_core::midi_takes::MidiPass { start: 10.0, length: 4.0, notes: notes.to_vec(), controls: controls.to_vec() }],
+            play: 0,
+        };
+        assert_eq!(s.add_recorded_notes(&[group(&played, &feet)]), 2, "the note before the item is left out");
         for track in [a, b] {
             let clip = &s.project.track(track).unwrap().clips[0];
             assert!(clip.is_midi());
@@ -1328,8 +1327,30 @@ mod tests {
             assert_eq!(clip.controls, [pedal(0.0, 127), pedal(2.0, 0), pedal(2.5, 127)]);
         }
         assert_eq!(s.undo_label(), Some("Record notes"));
-        assert_eq!(s.add_recorded_notes(&[a], 20.0, 1.0, &[], &feet), 0);
+        assert_eq!(s.add_recorded_notes(&[group(&[], &feet)]), 0);
+        assert_eq!(s.undo_label(), Some("Record notes"));
         assert_eq!(s.project.track(a).unwrap().clips.len(), 1, "no empty item is made");
+    }
+
+    #[test]
+    fn notes_recorded_round_a_loop_are_undone_in_one_step() {
+        let mut s = Session::new();
+        let keys = s.project.add_track("Keys");
+        let old = s.project.add_midi_clip(keys, 0.0).unwrap();
+        let before = s.project.clone();
+        let pass = |start: f64, pitch: u8| ld_core::midi_takes::MidiPass {
+            start,
+            length: 4.0,
+            notes: vec![Note { pitch, velocity: 90, start: start + 1.0, length: 0.5 }],
+            controls: Vec::new(),
+        };
+        let group = crate::recorded::RecordedGroup { tracks: vec![keys], passes: vec![pass(0.0, 60), pass(0.0, 62)], play: 1 };
+        assert_eq!(s.add_recorded_notes(&[group]), 2);
+        let track = s.project.track(keys).unwrap();
+        assert_eq!(track.takes.len(), 3);
+        assert!(track.clips.iter().all(|c| c.id != old));
+        s.undo();
+        assert!(s.project.same_content(&before), "the takes and the old item, as they were");
     }
 
     #[test]

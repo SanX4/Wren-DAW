@@ -33,6 +33,8 @@ const START_SECONDS: f64 = 0.2;
 const LONGEST_WAIT_SECONDS: usize = 2;
 /// Messages from a MIDI keyboard taken in one block. More wait for the next.
 const LIVE_NOTES: usize = 256;
+/// MIDI inputs that can play at once.
+pub const MAX_MIDI_INPUTS: usize = 16;
 /// The keyboard's pedal and pitch wheel when nobody is touching them.
 const PEDAL_UP: [u8; 3] = [0xB0, ld_core::midi::SUSTAIN_PEDAL, 0];
 const WHEEL_CENTRE: [u8; 3] = [0xE0, 0, 0x40];
@@ -52,7 +54,8 @@ pub(crate) enum Command {
     Stop,
     Seek(i64),
     Monitor(Option<MonitorFeed>),
-    Midi(Option<MidiFeed>),
+    /// The MIDI input in slot `.0`, or none there.
+    Midi(usize, Option<MidiFeed>),
     Practice(PracticeSettings),
     /// Plays the calibration clicks in place of everything else, or stops
     /// doing so.
@@ -99,17 +102,33 @@ pub struct RecordedMidi {
     /// `[0x90, pitch, velocity]` for a note on, `[0x80, pitch, 0]` for a note
     /// off, else a controller or pitch bend message.
     pub message: [u8; 3],
+    /// The slot of the input it was played on.
+    pub input: u8,
+    /// How many times playing had gone back round the loop since recording
+    /// began. The pedal and wheel, where they are held, are recorded again at
+    /// the start of each time round.
+    pub lap: u32,
 }
 
 /// Notes from a MIDI keyboard on their way in, and the recording on its way out.
 pub struct MidiFeed {
     input: Consumer<[u8; 3]>,
     record: Producer<RecordedMidi>,
+    /// The input's name, which tracks choose it by.
+    pub(crate) name: String,
+    /// Its pedal and pitch wheel, as last moved.
+    pedal: [u8; 3],
+    wheel: [u8; 3],
 }
 
 impl MidiFeed {
     pub fn new(input: Consumer<[u8; 3]>, record: Producer<RecordedMidi>) -> Self {
-        Self { input, record }
+        Self { input, record, name: String::new(), pedal: PEDAL_UP, wheel: WHEEL_CENTRE }
+    }
+
+    /// The pedal and wheel, where they are not at rest.
+    fn held(&self) -> [Option<[u8; 3]>; 2] {
+        [(self.pedal, PEDAL_UP), (self.wheel, WHEEL_CENTRE)].map(|(now, rest)| (now != rest).then_some(now))
     }
 }
 
@@ -145,13 +164,14 @@ pub struct Processor {
     garbage: Producer<Garbage>,
     shared: Arc<Shared>,
     monitor: Option<MonitorFeed>,
-    midi: Option<MidiFeed>,
-    /// Notes from the keyboard in the current block.
-    live_notes: [[u8; 3]; LIVE_NOTES],
+    /// The MIDI inputs, each in its own slot.
+    midi: [Option<MidiFeed>; MAX_MIDI_INPUTS],
+    /// Notes from the keyboards in the current block, with the slot each came
+    /// from.
+    live_notes: [(u8, [u8; 3]); LIVE_NOTES],
     live_count: usize,
-    /// The keyboard's pedal and pitch wheel, as last moved.
-    live_pedal: [u8; 3],
-    live_wheel: [u8; 3],
+    /// Times round the loop since recording began: see [`RecordedMidi::lap`].
+    lap: u32,
     /// Every note was let go: the instruments are to be told again where the
     /// keyboard's pedal and wheel are.
     resend_live: bool,
@@ -208,11 +228,10 @@ impl Processor {
             garbage,
             shared,
             monitor: None,
-            midi: None,
-            live_notes: [[0; 3]; LIVE_NOTES],
+            midi: Default::default(),
+            live_notes: [(0, [0; 3]); LIVE_NOTES],
             live_count: 0,
-            live_pedal: PEDAL_UP,
-            live_wheel: WHEEL_CENTRE,
+            lap: 0,
             resend_live: false,
             input: vec![0.0; MAX_BLOCK * MAX_INPUT_CHANNELS],
             input_frames: 0,
@@ -293,6 +312,11 @@ impl Processor {
                             self.position = self.graph.loop_samples.map_or(start, |(from, _)| from);
                         }
                         self.shared.loop_wraps.fetch_add(1, Release);
+                        if self.shared.capturing.load(Relaxed) {
+                            self.lap += 1;
+                            self.shared.capture_laps.store(self.lap, Release);
+                            self.record_held();
+                        }
                     }
                 }
                 if self.stopping && self.ramp <= 0.0 {
@@ -354,19 +378,22 @@ impl Processor {
         self.shared.first_input_ns.store(0, Relaxed);
         self.shared.capture_start_ns.store(self.shared.now_ns(), Relaxed);
         self.shared.capturing.store(true, Release);
-        // A pedal already down, or a wheel already bent, belongs to the take.
-        let held = self.held_by_keyboard();
-        if let Some(feed) = &mut self.midi {
-            let position = (self.position - self.graph.latency as i64).max(0);
-            for message in held.into_iter().flatten() {
-                let _ = feed.record.push(RecordedMidi { position, message });
-            }
-        }
+        self.lap = 0;
+        self.shared.capture_laps.store(0, Release);
+        self.record_held();
     }
 
-    /// The keyboard's pedal and wheel, where they are not at rest.
-    fn held_by_keyboard(&self) -> [Option<[u8; 3]>; 2] {
-        [(self.live_pedal, PEDAL_UP), (self.live_wheel, WHEEL_CENTRE)].map(|(now, rest)| (now != rest).then_some(now))
+    /// Records a pedal already down, or a wheel already bent, as part of the
+    /// take or of the time round the loop that begins now.
+    fn record_held(&mut self) {
+        let position = (self.position - self.graph.latency as i64).max(0);
+        let lap = self.lap;
+        for (slot, feed) in self.midi.iter_mut().enumerate() {
+            let Some(feed) = feed else { continue };
+            for message in feed.held().into_iter().flatten() {
+                let _ = feed.record.push(RecordedMidi { position, message, input: slot as u8, lap });
+            }
+        }
     }
 
     /// Recording goes on through the jump back, so a take is one continuous
@@ -406,7 +433,7 @@ impl Processor {
             match self.commands.peek() {
                 // A new graph may retire one waiting for the loop as well.
                 Ok(Command::Graph(_) | Command::GraphAtLoop(_)) if self.garbage.slots() < 2 => break,
-                Ok(Command::Monitor(_) | Command::Midi(_)) if self.garbage.is_full() => break,
+                Ok(Command::Monitor(_) | Command::Midi(..)) if self.garbage.is_full() => break,
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -429,10 +456,13 @@ impl Processor {
                         self.use_graph(graph);
                     }
                 }
-                Command::Midi(feed) => {
-                    (self.live_pedal, self.live_wheel) = (PEDAL_UP, WHEEL_CENTRE);
-                    let old = std::mem::replace(&mut self.midi, feed);
-                    self.retire(Garbage::Midi(old));
+                Command::Midi(slot, feed) => {
+                    if let Some(place) = self.midi.get_mut(slot) {
+                        let old = std::mem::replace(place, feed);
+                        self.retire(Garbage::Midi(old));
+                    } else {
+                        self.retire(Garbage::Midi(feed));
+                    }
                 }
                 Command::Monitor(feed) => {
                     let old = std::mem::replace(&mut self.monitor, feed);
@@ -551,21 +581,24 @@ impl Processor {
     /// records them while capturing.
     fn read_live_notes(&mut self) {
         self.live_count = 0;
-        let Some(feed) = &mut self.midi else { return };
         let capturing = self.shared.capturing.load(Relaxed);
         // As heard: plugins hold the song back by their delay.
         let heard = self.position - self.graph.latency as i64;
-        while self.live_count < LIVE_NOTES {
-            let Ok(message) = feed.input.pop() else { break };
-            self.live_notes[self.live_count] = message;
-            self.live_count += 1;
-            match message {
-                [0xB0, ld_core::midi::SUSTAIN_PEDAL, _] => self.live_pedal = message,
-                [0xE0, ..] => self.live_wheel = message,
-                _ => {}
-            }
-            if capturing {
-                let _ = feed.record.push(RecordedMidi { position: heard.max(0), message });
+        let lap = self.lap;
+        for (slot, feed) in self.midi.iter_mut().enumerate() {
+            let Some(feed) = feed else { continue };
+            while self.live_count < LIVE_NOTES {
+                let Ok(message) = feed.input.pop() else { break };
+                self.live_notes[self.live_count] = (slot as u8, message);
+                self.live_count += 1;
+                match message {
+                    [0xB0, ld_core::midi::SUSTAIN_PEDAL, _] => feed.pedal = message,
+                    [0xE0, ..] => feed.wheel = message,
+                    _ => {}
+                }
+                if capturing {
+                    let _ = feed.record.push(RecordedMidi { position: heard.max(0), message, input: slot as u8, lap });
+                }
             }
         }
     }
@@ -683,8 +716,8 @@ impl Processor {
         let coefficient = self.gain_coefficient;
         let transport = self.transport();
         let (mut missed, offline) = (false, self.offline);
-        let held = self.held_by_keyboard();
         let resend = std::mem::take(&mut self.resend_live);
+        let inputs = &self.midi;
         let graph = &mut *self.graph;
         // Tracks run in order, so whatever plays into a track is in its bus
         // before the track runs.
@@ -715,13 +748,21 @@ impl Processor {
                 play_events(track, start, frames, self.clip_limit);
             }
             if track.midi_monitor {
+                let hears = |slot: usize| {
+                    track.midi_input.as_deref().is_none_or(|name| inputs[slot].as_ref().is_some_and(|f| f.name == name))
+                };
                 if resend {
-                    for &message in held.iter().flatten() {
-                        send_midi(&mut track.strip, 0, message);
+                    for (slot, feed) in inputs.iter().enumerate() {
+                        let Some(feed) = feed.as_ref().filter(|_| hears(slot)) else { continue };
+                        for message in feed.held().into_iter().flatten() {
+                            send_midi(&mut track.strip, 0, message);
+                        }
                     }
                 }
-                for &message in &self.live_notes[..self.live_count] {
-                    send_midi(&mut track.strip, 0, message);
+                for &(slot, message) in &self.live_notes[..self.live_count] {
+                    if hears(usize::from(slot)) {
+                        send_midi(&mut track.strip, 0, message);
+                    }
                 }
             }
             track.own_delay.process(left, right);

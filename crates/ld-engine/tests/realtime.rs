@@ -161,7 +161,7 @@ fn the_audio_callback_never_allocates_or_frees() {
     controller.set_monitor(Some(MonitorFeed::new(feed, 2)));
     let (mut keyboard, keys_in) = rtrb::RingBuffer::new(1_024);
     let (keys_out, mut recorded) = rtrb::RingBuffer::new(1_024);
-    controller.set_midi(Some(ld_engine::MidiFeed::new(keys_in, keys_out)));
+    controller.set_midi(0, "Keys", Some(ld_engine::MidiFeed::new(keys_in, keys_out)));
     controller.play();
     // The practice click runs alongside, with the Speed Trainer stepping fast.
     let mut practice = PracticeSettings {

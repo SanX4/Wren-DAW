@@ -230,6 +230,21 @@ whether to move those recordings by the difference. **Edit > Undo** puts them ba
 
 <a id="get-ready-before-a-recording-starts"></a>
 
+## Change the tempo during a song
+
+1. **View > Tempo lane** shows the tempo under the ruler. The line is the tempo,
+   step by step, with its value at each point.
+2. Double-click the lane to change the tempo from that beat on. Drag a point up
+   or down to change its tempo, in whole beats per minute (hold **Shift** for
+   tenths), or left and right to move it. Right-click it for **Remove tempo
+   change**. The first point is the tempo at the start.
+3. The **BPM** box in the transport shows and sets the tempo where the playhead is.
+4. The grid, snapping, the click, the count-in, the bar and beat clock and new
+   MIDI items follow the changes. A change stays on its beat when an earlier tempo
+   changes. Items already there keep their place in seconds.
+5. The time signature is the same all through the song.
+6. Importing a `.mid` file into an empty project takes its tempo changes.
+
 ## Count in before playing or recording
 
 1. Click **Count-in** (the four dots) among the transport buttons and choose
@@ -359,9 +374,14 @@ works on audio tracks: turn it off to record notes on an instrument track.
    stays in the project folder until **File > Clean up project folder** offers it.
 6. To use a plugin, open the track's menu and choose **Instrument**. The same
    menu goes back to the synth.
-7. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
+7. To play a MIDI keyboard, tick it under **MIDI inputs** in **Options > Audio
    settings** and arm the track (its round button with the dot). Recording puts
    what you play in a new MIDI item, with the sustain pedal, pitch bend and controllers.
+   Tick several to play them at once. An armed track hears every input ticked
+   there until you choose one for it with its **MIDI** button; it then hears
+   and records only that keyboard. Round a loop, each time round becomes a
+   take, as with audio, and the last whole one plays: see **Record several takes
+   and keep the best parts**.
 8. **File > Import audio files** also takes `.mid` files: each part of the file
    becomes a track with the synth.
 9. A pedal or wheel recorded by mistake: **Remove pedal and bend** in the piano

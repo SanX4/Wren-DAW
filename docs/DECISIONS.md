@@ -229,3 +229,25 @@ own program may not ask, and the name it gives is only a label. What it may do i
 that something added later does not become reachable by accident. Recording, arming, inputs and plugins are
 not on it: the user decides when the microphone opens, and plugin windows and settings need a person.
 Undo and redo stay Wren's own, so that going back is the user's. A list of changes is one step.
+
+## 37. Tempo changes are kept in beats, and one place turns time into beats
+A tempo change is kept at a place counted in quarter notes from the start, with its tempo, in the project's
+`tempo_changes`; items, markers and automation stay in seconds. Kept in beats, a change stays on its beat
+when a tempo before it changes, which is what a musician means by "from bar 17". `ld_core::tempo` and
+`ld_core::time` are the one place that turns seconds into beats and bars and back; the grid, snapping, the
+clock, the piano roll, the AI tools and the engine's click and count-in ask them. A project without changes
+takes the sums it always took, so it looks, plays and saves the same, byte for byte, and is written as format 6.
+The engine gets the map as a list of steady stretches made before it is handed over, and only looks one up
+while playing. The time signature stays one for the whole song: changing it is a separate step.
+
+## 38. Several MIDI inputs play at once, and a track can choose one
+Every input ticked in Audio settings is opened, each in one of 16 slots of the engine's; what is played is
+tagged with its slot. An armed track with an instrument hears all of them, as it heard the one before, until
+the user chooses one for it, which is kept with the track by name (format 7), so it still applies when the
+keyboard is plugged into another socket. A name that is not in use is kept and shown as such, not removed.
+The settings file keeps the first input where older versions read it. On an instrument track the input chip
+chooses the MIDI input in place of the audio input, which an instrument does not record from.
+Round a loop the engine numbers each message by the time round it was played in, and records the pedal and
+wheel again at the start of each one, so each time round is a take with what it needs to sound as played. The
+passes go in take lanes the way audio does, and the last whole one is comped in; a pass with no notes is left
+out rather than made an empty take.

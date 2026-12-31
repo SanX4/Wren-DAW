@@ -329,6 +329,7 @@ impl Project {
             || self.tracks.iter().any(plays_differently_before_7)
             || self.fx_slots().any(|f| !f.zones.is_empty())
             || self.has_tempo_changes()
+            || self.tracks.iter().any(|t| t.midi_input.is_some())
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.

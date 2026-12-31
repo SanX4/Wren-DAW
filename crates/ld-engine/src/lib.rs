@@ -35,5 +35,5 @@ pub use external::{EffectProvider, NoPlugins, Supplied};
 pub use library::{LoadedMedia, MediaLibrary, StretchKey};
 pub use meter::Meter;
 pub use practice::{PracticeSettings, PracticeState};
-pub use processor::{MAX_BLOCK, MidiFeed, MonitorFeed, Processor, RecordedMidi};
+pub use processor::{MAX_BLOCK, MAX_MIDI_INPUTS, MidiFeed, MonitorFeed, Processor, RecordedMidi};
 pub use shared::Shared;

@@ -35,6 +35,8 @@ pub struct Shared {
     pub(crate) callbacks: AtomicU64,
     /// Times the playhead has gone back round the loop since the engine started.
     pub(crate) loop_wraps: AtomicU64,
+    /// Times round the loop since the recording began.
+    pub(crate) capture_laps: AtomicU32,
     /// The loudest sample of each input channel since it was last asked for,
     /// as `f32` bits. These are never negative, so the bits order as the
     /// values do.
@@ -87,6 +89,7 @@ impl Default for Shared {
             count_in_beat: AtomicU32::new(0),
             callbacks: AtomicU64::new(0),
             loop_wraps: AtomicU64::new(0),
+            capture_laps: AtomicU32::new(0),
             input_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             practice_running: AtomicBool::new(false),
             practice_at_target: AtomicBool::new(false),
@@ -118,6 +121,13 @@ impl Shared {
     /// [`Controller::update_at_loop`]: crate::Controller::update_at_loop
     pub fn loop_wraps(&self) -> u64 {
         self.loop_wraps.load(Acquire)
+    }
+
+    /// Times playing has gone back round the loop since the recording that is
+    /// running, or that ran last, began. Notes recorded round the loop say
+    /// which time round they were played in.
+    pub fn capture_laps(&self) -> u32 {
+        self.capture_laps.load(Acquire)
     }
 
     /// Frames in the most recent output callback.

@@ -75,8 +75,12 @@ pub struct Settings {
     /// Exclusive-mode buffer size in samples; `None` takes the device's usual one.
     pub exclusive_buffer: Option<u32>,
     pub input_device: Option<String>,
-    /// The MIDI keyboard that plays and records armed instrument tracks.
+    /// The first MIDI keyboard that plays and records armed instrument
+    /// tracks. Wren 0.11 and older use only this one.
     pub midi_input: Option<String>,
+    /// The other MIDI inputs in use, which play at the same time.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_midi_inputs: Vec<String>,
     /// Plugins, by kind, that run inside Wren instead of in a helper process.
     pub plugins_inside: BTreeSet<String>,
     /// Extra correction that moves recordings earlier, in milliseconds, for an
@@ -294,6 +298,20 @@ impl Settings {
             found = true;
         }
         found
+    }
+
+    /// Every MIDI input in use.
+    pub fn midi_inputs(&self) -> Vec<String> {
+        self.midi_input.iter().chain(&self.more_midi_inputs).cloned().collect()
+    }
+
+    /// Uses the MIDI inputs `names`, each once.
+    pub fn set_midi_inputs(&mut self, names: &[String]) {
+        let mut names = names.iter().cloned();
+        self.midi_input = names.next();
+        self.more_midi_inputs = names.filter(|n| Some(n) != self.midi_input.as_ref()).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        self.more_midi_inputs.retain(|n| seen.insert(n.clone()));
     }
 
     pub fn save(&self) -> std::io::Result<()> {

@@ -13,7 +13,7 @@ use crate::model::*;
 pub const COMP_CROSSFADE: f64 = 0.010;
 /// A last loop pass shorter than this, cut off by stopping, is dropped when
 /// there are others.
-const SHORTEST_EXTRA_PASS: f64 = 1.0;
+pub(crate) const SHORTEST_EXTRA_PASS: f64 = 1.0;
 /// Clips this close in alignment play the same audio at the same time.
 const SAME_PLACE: f64 = 1.0e-6;
 
@@ -95,6 +95,8 @@ impl Track {
             let begins = |c: &Clip| c.start - c.offset / c.speed;
             let aligned = |c: &&Clip| {
                 c.source == take.source && c.speed == take.speed && (begins(c) - begins(take)).abs() < SAME_PLACE
+                    // MIDI items have no file to tell them apart by.
+                    && (!c.is_midi() || c.notes == take.notes)
             };
             for clip in self.clips.iter().filter(aligned) {
                 let (a, b) = (clip.start.max(take.start), clip.end().min(take.end()));
@@ -177,7 +179,7 @@ impl Project {
     }
 
     /// The first take lane with nothing between `a` and `b`, added if needed.
-    fn free_lane(&mut self, t: usize, a: f64, b: f64) -> usize {
+    pub(crate) fn free_lane(&mut self, t: usize, a: f64, b: f64) -> usize {
         let takes = &mut self.tracks[t].takes;
         let busy = |lane: &TakeLane| lane.clips.iter().any(|c| c.start < b && c.end() > a);
         match takes.iter().position(|lane| !busy(lane)) {

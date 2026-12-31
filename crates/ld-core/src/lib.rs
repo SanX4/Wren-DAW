@@ -13,6 +13,7 @@ pub mod files;
 pub mod fingerprint;
 pub mod folders;
 pub mod midi;
+pub mod midi_takes;
 pub mod history;
 pub mod home;
 pub mod model;

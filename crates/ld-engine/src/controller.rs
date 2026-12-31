@@ -231,9 +231,14 @@ impl Controller {
         sent
     }
 
-    /// Notes from a MIDI keyboard, or none.
-    pub fn set_midi(&mut self, feed: Option<MidiFeed>) -> bool {
-        self.send(Command::Midi(feed))
+    /// Notes from the MIDI input called `name` in `slot`, below
+    /// [`crate::MAX_MIDI_INPUTS`], or none there.
+    pub fn set_midi(&mut self, slot: usize, name: &str, feed: Option<MidiFeed>) -> bool {
+        let feed = feed.map(|mut f| {
+            f.name = name.to_string();
+            f
+        });
+        self.send(Command::Midi(slot, feed))
     }
 
     pub fn set_monitor(&mut self, feed: Option<MonitorFeed>) -> bool {

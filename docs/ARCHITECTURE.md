@@ -387,16 +387,37 @@ block ended, it first sends each controller's value at that point (`chase`). It
 releases sounding notes on seek, loop wrap, stop, a graph swap while playing,
 and at the end of the song; the synth and the plugin wrapper then let the pedal
 and wheels go too. A keyboard (`ld-engine/src/midi_in.rs`, through midir) feeds
-`MidiFeed`: its messages go to armed tracks with an instrument at the start of
-the next block, and while capturing each is written back with the song position
-it was heard at, after the pedal and wheel already held when capturing began.
-The editor pairs the notes when recording stops (`pair_notes`). Projects with
+a `MidiFeed`, one in each of `MAX_MIDI_INPUTS` slots (`ui/audio/midi_inputs.rs`
+opens those ticked in Audio settings). Its messages go at the start of the next
+block to the armed tracks with an instrument whose `Track::midi_input` is none
+or its name, and while capturing each is written back with the song position it
+was heard at, its slot and its lap: the times round the loop since capturing
+began (`Shared::capture_laps`). The pedal and wheel already held are written
+when capturing begins and again at each jump back. When recording stops,
+`ld-app/src/recorded.rs` gives each group of tracks the messages of its input,
+and `ld_core::midi_takes` pairs the notes (`pair_notes`) one time round at a
+time; several passes go in take lanes like audio (`Project::record_midi_takes`),
+all in one undo step. Projects with
 MIDI items are format 4, and format 6 with controls. Format 7 is needed by an
 item that plays a note held over its start, and by aftertouch or program
 changes (`Project::needs_format_7`).
 
 The piano roll is `ld-app/src/ui/piano.rs`. While it has been clicked in, it
 takes Delete, select all, copy, cut, paste and Escape before the timeline does.
+
+### Tempo changes
+
+`Project::tempo_changes` holds changes of tempo at places in quarter notes
+(`ld-core/src/tempo.rs`); `TempoMap` lays them out as segments with their start
+in seconds. Everything that turns time into beats asks `ld-core/src/time.rs`:
+`beat_at`, `seconds_at_beat`, `bar_beat_to_seconds`, `snap`, `grid_lines`,
+`format_bar_beat`, `tempo_at`. Each of them takes the sums of one tempo when the
+list is empty, so such a project is unchanged to the bit, and `needs_format_7`
+asks for format 7 only when it is not. The engine's `Beats` (`ld-engine/src/beats.rs`)
+is the same map in samples, made when the graph is compiled: the click, the
+count-in and what plugins are told look up the stretch they are in with a
+binary search, which neither allocates nor locks. The tempo lane is
+`ui/tempo.rs`, under the ruler.
 
 ## Automation
 
