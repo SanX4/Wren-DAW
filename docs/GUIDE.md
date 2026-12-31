@@ -338,7 +338,13 @@ works on audio tracks: turn it off to record notes on an instrument track.
    a quick version in time but at another pitch, until the new one is ready.
    A file long enough to be played from disk is silent for that moment
    instead. **Normal speed and pitch** in the same menu puts it back.
-4. A MIDI item can be stretched the same way: its notes play faster or slower.
+4. To stretch only one part of an audio item, put the cursor where it should
+   be pinned, right-click the item and choose **Add stretch marker at
+   cursor**. A small handle appears at the item's foot. Drag it left or right:
+   the audio before it and after it plays faster or slower to fit, and the
+   item's ends stay where they are. Right-click a handle to remove that
+   marker, or **Remove stretch markers** in the item's menu for all of them.
+5. A MIDI item can be stretched the same way: its notes play faster or slower.
    Drag the handles in its top corners to fade it: the notes that start in a
    fade are played softer.
 

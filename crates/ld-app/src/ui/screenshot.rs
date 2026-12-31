@@ -6,7 +6,7 @@
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
 //!     |automation|automation-shapes|song|piano|properties|appearance|assistants|assistant-asks|offer-calibration|move-takes
 //!     |reopen|unsaved|changed|missing|whats-new|whats-new-menu
-//!     |midi-inputs|tempo|calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about
+//!     |midi-inputs|tempo|stretch-markers|calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about
 //!     |unpack|give-folders|save-first|copy-found] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
@@ -309,6 +309,22 @@ impl App {
                         t.armed = true;
                         t.midi_input = Some("Keystation 49".to_string());
                     }
+                }
+            }
+            // An audio item with two stretch markers, one of them moved.
+            Some("stretch-markers") => {
+                let Some(track) = self.session.project.tracks.first().map(|t| t.id) else { return };
+                let rate = self.audio.library.sample_rate();
+                let path = std::env::temp_dir().join("wren-screenshot-stretch.wav");
+                let wave = |i: usize| ((i as f32 / 40.0).sin() * (0.2 + 0.6 * ((i / 12_000) % 4) as f32 / 4.0)) * 0.8;
+                let samples = (0..rate as usize * 6).map(wave).collect();
+                let _ = ld_media::write_wav(&path, &ld_media::AudioData::new(vec![samples], rate), ld_media::WavFormat::Pcm16);
+                let media = self.session.project.add_media(path, 6.0, 1, rate);
+                if let Some(clip) = self.session.project.add_audio_clip(track, media, 1.0) {
+                    self.session.project.add_stretch_marker(clip, 3.0);
+                    self.session.project.move_stretch_marker(clip, 1, 3.8);
+                    self.session.project.add_stretch_marker(clip, 5.5);
+                    self.session.select_clip(clip, false);
                 }
             }
             // Made-up levels, so no input is opened for the picture.

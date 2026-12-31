@@ -302,6 +302,10 @@ pub struct Clip {
     /// Format 7. See [`Clip::heard_notes`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fades_notes: bool,
+    /// Places in an audio item's file pinned to places in the item, in order.
+    /// Format 7. See [`crate::stretch_markers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretch_markers: Vec<crate::StretchMarker>,
     pub source: ClipSource,
 }
 
@@ -324,22 +328,31 @@ impl Clip {
 
     /// Whether the clip plays a stretched or pitch-shifted copy of its file.
     pub fn is_stretched(&self) -> bool {
-        self.speed != 1.0 || self.pitch != 0.0
+        self.speed != 1.0 || self.pitch != 0.0 || !self.stretch_markers.is_empty()
     }
 
     /// The place in the file heard at timeline position `time`.
     pub fn source_time(&self, time: f64) -> f64 {
+        if !self.stretch_markers.is_empty() {
+            return self.marked_source_time(time);
+        }
         self.offset + (time - self.start) * self.speed
     }
 
     /// Where on the timeline the place `source` in the file, or in a MIDI
     /// item's own time, is heard.
     pub fn timeline_time(&self, source: f64) -> f64 {
+        if !self.stretch_markers.is_empty() {
+            return self.marked_timeline_time(source);
+        }
         self.start + (source - self.offset) / self.speed
     }
 
     /// How much of the file the clip plays.
     pub fn source_length(&self) -> f64 {
+        if !self.stretch_markers.is_empty() {
+            return self.source_time(self.end()) - self.offset;
+        }
         self.length * self.speed
     }
 

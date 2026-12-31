@@ -314,6 +314,7 @@ impl Project {
             controls: Vec::new(),
             plays_held_notes: true,
             fades_notes: false,
+            stretch_markers: Vec::new(),
             source: ClipSource::Midi,
         };
         self.track_mut(track)?.clips.push(clip);
@@ -355,6 +356,7 @@ impl Project {
             || self.has_tempo_changes()
             || self.tracks.iter().any(|t| t.midi_input.is_some())
             || self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_midi() && (c.speed != 1.0 || c.fades_notes))
+            || self.tracks.iter().flat_map(|t| t.clips.iter().chain(t.takes.iter().flat_map(|l| &l.clips))).any(|c| !c.stretch_markers.is_empty())
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.

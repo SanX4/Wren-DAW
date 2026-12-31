@@ -35,6 +35,7 @@ mod sampler;
 mod song_trainer;
 mod tempo;
 mod sounds;
+mod stretch_markers;
 #[cfg(feature = "ui-test")]
 mod screenshot;
 mod shortcuts;
@@ -159,6 +160,8 @@ pub struct App {
     view: arrange::View,
     drag: Option<arrange::Drag>,
     menu_clip: Option<ClipId>,
+    /// The stretch marker right-clicked, `(item, index)`.
+    menu_marker: Option<(ClipId, usize)>,
     /// The take lane a context menu was opened on, and the take clip under
     /// the pointer there.
     menu_take: Option<(TrackId, usize, Option<(f64, f64)>)>,
@@ -388,6 +391,7 @@ impl App {
             view: arrange::View::with_track_height(layout.track_height),
             drag: None,
             menu_clip: None,
+            menu_marker: None,
             menu_take: None,
             menu_auto: None,
             auto_write: false,

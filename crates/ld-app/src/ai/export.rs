@@ -470,7 +470,7 @@ pub fn run(order: &Order, plugins: Option<PathBuf>, programs: &Path, tell: &mut 
         let Some(source) = library.get(&key.path) else { continue };
         let going = std::cell::RefCell::new(&mut *tell);
         let keep_going = || (going.borrow_mut())(News::Doing("changing the speed", i as f32 / count));
-        match source.stretched(key.speed(), key.pitch(), key.part(), &keep_going) {
+        match source.stretched(&key, &keep_going) {
             Ok(Some(made)) => library.insert_stretched(key, made),
             Ok(None) => return Err(cancelled()),
             Err(e) => return Err(Failure::new("unreadable", format!("{} could not be slowed down or sped up: {e}.", key.path.display()))),

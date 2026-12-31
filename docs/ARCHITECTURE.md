@@ -279,6 +279,16 @@ file and a rate), and `add_quick` reads between samples, so the clip is in time
 at another pitch. A file played from disk has no quick version and is silent.
 The graph is made again when the copy arrives. Export never plays a quick
 version: it refuses with `RenderError::Stretching`.
+
+An audio clip can have `stretch_markers` (`ld-core/src/stretch_markers.rs`):
+each pins a place in the file (`source`) to a place in unit time (`at`, the
+time at speed 1). `Clip::source_time`, `timeline_time` and `source_length` go
+through them when there are any, and take the old sums when there are none.
+`StretchKey` includes them, `LoadedMedia::stretched` makes the copy in pieces
+at each part's speed (`ld_media::stretch_pieces`), and the graph reads it with
+`source_delta` from `Clip::copy_time`. The quick version takes one piece per
+marker (`Clip::speed_pieces`). In the editor, `ui/stretch_markers.rs` draws the
+handles, moves them and adds the menu lines.
 In the editor, `stretcher.rs` makes copies on two worker threads for every key
 the project uses, and stops work on keys it no longer uses. The library lets go
 of copies no clip plays. Projects with stretched clips are format 4.

@@ -1,8 +1,8 @@
 //! Audio ready to be played at the engine's sample rate: short files in
 //! memory, long ones as working copies on disk.
 
-use ld_core::Clip;
-use ld_media::{AudioData, MediaError, Peaks, Samples, open, resample, stretch_part};
+use ld_core::{Clip, StretchMarker};
+use ld_media::{AudioData, MediaError, Peaks, Pieces, Samples, open, resample, stretch_part, stretch_pieces};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,24 +46,27 @@ impl LoadedMedia {
         Self::load_with_limit(path, engine_rate, mix_down, MEMORY_SECONDS * engine_rate as usize)
     }
 
-    /// A copy played `speed` times as fast and moved by `pitch` semitones,
-    /// or `None` if `keep_going` stopped it. With a `part` (seconds of the
-    /// file), the copy is of only that and starts at its start. Slow: call it
-    /// off the UI thread.
-    pub fn stretched(
-        &self,
-        speed: f64,
-        pitch: f64,
-        part: Option<(f64, f64)>,
-        keep_going: &dyn Fn() -> bool,
-    ) -> Result<Option<Self>, MediaError> {
+    /// The copy `key` names: played `speed` times as fast and moved by `pitch`
+    /// semitones, faster or slower between its stretch markers, or `None` if
+    /// `keep_going` stopped it. With a `part` (seconds of the file), the copy
+    /// is of only that and starts at its start. Slow: call it off the UI
+    /// thread.
+    pub fn stretched(&self, key: &StretchKey, keep_going: &dyn Fn() -> bool) -> Result<Option<Self>, MediaError> {
+        let (speed, pitch) = (key.speed(), key.pitch());
         let rate = f64::from(self.audio.sample_rate());
         let memory_frames = MEMORY_SECONDS * self.audio.sample_rate() as usize;
-        let frames = match part {
+        let frames = match key.part() {
             Some((from, to)) => (from.max(0.0) * rate).round() as usize..(to.max(0.0) * rate).round() as usize,
             None => 0..self.audio.frames(),
         };
-        let Some((audio, peaks)) = stretch_part(&self.audio, frames, speed, pitch, memory_frames, keep_going)? else {
+        let made = if key.markers.is_empty() {
+            stretch_part(&self.audio, frames, speed, pitch, memory_frames, keep_going)?
+        } else {
+            let (starts, speeds) = marker_pieces(&key.markers(), speed, frames.start, rate);
+            let pieces = Pieces { starts: &starts, speeds: &speeds };
+            stretch_pieces(&self.audio, frames, pieces, pitch, memory_frames, keep_going)?
+        };
+        let Some((audio, peaks)) = made else {
             return Ok(None);
         };
         Ok(Some(Self { audio, peaks, ..*self }))
@@ -85,6 +88,24 @@ impl LoadedMedia {
     }
 }
 
+/// The pieces a copy with stretch markers is made in, from frame `base` of
+/// the file: the input frames, from the part's start, where each begins, and
+/// its speed.
+fn marker_pieces(markers: &[StretchMarker], speed: f64, base: usize, rate: f64) -> (Vec<usize>, Vec<f64>) {
+    let speed_after = |i: Option<usize>| match i.map(|i| (markers.get(i), markers.get(i + 1))) {
+        Some((Some(a), Some(b))) => speed * (b.source - a.source) / (b.at - a.at),
+        _ => speed,
+    };
+    let from = base as f64 / rate;
+    let before = markers.partition_point(|m| m.source <= from);
+    let (mut starts, mut speeds) = (vec![0], vec![speed_after(before.checked_sub(1))]);
+    for (i, m) in markers.iter().enumerate().skip(before) {
+        starts.push(((m.source * rate).round() as usize).saturating_sub(base));
+        speeds.push(speed_after(Some(i)));
+    }
+    (starts, speeds)
+}
+
 /// Keyed by path: ids are only unique within one project, files are not.
 /// Cloning is cheap (the audio is shared), for rendering on another thread.
 #[derive(Clone)]
@@ -104,11 +125,14 @@ pub struct StretchKey {
     /// Only this stretch of the file, as the bits of its start and end in
     /// seconds.
     part: Option<(u64, u64)>,
+    /// The clip's stretch markers, as the bits of each one's place in the
+    /// file and in unit time.
+    pub(crate) markers: Vec<(u64, u64)>,
 }
 
 impl StretchKey {
     pub fn new(path: &Path, speed: f64, pitch: f64) -> Self {
-        Self { path: path.to_path_buf(), speed: speed.to_bits(), pitch: pitch.to_bits(), part: None }
+        Self { path: path.to_path_buf(), speed: speed.to_bits(), pitch: pitch.to_bits(), part: None, markers: Vec::new() }
     }
 
     /// The same copy, but of only `part` (seconds of the file).
@@ -118,7 +142,13 @@ impl StretchKey {
     }
 
     pub fn of(path: &Path, clip: &Clip) -> Self {
-        Self::new(path, clip.speed, clip.pitch).with_part(clip.part)
+        let mut key = Self::new(path, clip.speed, clip.pitch).with_part(clip.part);
+        key.markers = clip.stretch_markers.iter().map(|m| (m.source.to_bits(), m.at.to_bits())).collect();
+        key
+    }
+
+    pub fn markers(&self) -> Vec<StretchMarker> {
+        self.markers.iter().map(|&(source, at)| StretchMarker { source: f64::from_bits(source), at: f64::from_bits(at) }).collect()
     }
 
     pub fn part(&self) -> Option<(f64, f64)> {
@@ -171,7 +201,7 @@ impl MediaLibrary {
             .stretched
             .iter()
             .filter(|(key, _)| key.path == from)
-            .map(|(key, media)| (StretchKey { path: to.to_path_buf(), ..*key }, media.clone()))
+            .map(|(key, media)| (StretchKey { path: to.to_path_buf(), ..key.clone() }, media.clone()))
             .collect();
         self.stretched.extend(stretched);
     }

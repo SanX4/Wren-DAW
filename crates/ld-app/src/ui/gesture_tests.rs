@@ -3386,3 +3386,4 @@ mod assistants;
 mod tempo;
 mod midi_inputs;
 mod midi_items;
+mod stretch_markers;

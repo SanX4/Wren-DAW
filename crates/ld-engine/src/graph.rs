@@ -43,9 +43,17 @@ pub(crate) struct QuickPiece {
     pub rate: f64,
 }
 
-/// The pieces a quick version of `clip` is read in: one at its speed.
+/// The pieces a quick version of `clip` is read in: one at its speed, and one
+/// more from each stretch marker it plays.
 fn quick_pieces(clip: &ld_core::Clip, rate: f64, to_samples: impl Fn(f64) -> i64) -> Vec<QuickPiece> {
-    vec![QuickPiece { at: to_samples(clip.start), source: clip.offset * rate, rate: clip.speed }]
+    let (from, to) = (clip.offset, clip.offset + clip.source_length());
+    clip.speed_pieces(from, to)
+        .into_iter()
+        .map(|(source, speed)| {
+            let at = to_samples(clip.timeline_time(source));
+            QuickPiece { at, source: clip.source_time(at as f64 / rate) * rate, rate: speed }
+        })
+        .collect()
 }
 
 /// Identifies a running effect instance across graph changes: the slot, and
@@ -837,7 +845,8 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                     // read exactly the same source samples.
                     // The stretched copy is `speed` times shorter than the file,
                     // and starts where its `part` does, if it has one.
-                    source_delta: to_samples((clip.offset - clip.copy_from()) / clip.speed - clip.start),
+                    // Stretch markers move where it falls in the copy.
+                    source_delta: to_samples(clip.copy_time(clip.copy_from(), clip.offset) - clip.start),
                     gain: fader_gain(clip.gain_db),
                     fade_in: to_samples(clip.fade_in),
                     fade_out: to_samples(clip.fade_out),

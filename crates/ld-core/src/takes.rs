@@ -144,6 +144,7 @@ impl Project {
             controls: Vec::new(),
             plays_held_notes: false,
             fades_notes: false,
+            stretch_markers: Vec::new(),
             source,
         };
 

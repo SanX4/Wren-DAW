@@ -2,7 +2,7 @@
 
 use super::automation::{self, LaneKey};
 use super::toolbar::{GAP, MARGIN};
-use super::{Action, App, auto_write, controls, tempo, theme, tracks};
+use super::{Action, App, auto_write, controls, stretch_markers, tempo, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -263,7 +263,7 @@ impl View {
 
     /// The track row under `y`, lanes counted as part of their track. It may
     /// be outside the track list; the master's lanes are past its end.
-    fn row_at(&self, y: f32) -> isize {
+    pub(super) fn row_at(&self, y: f32) -> isize {
         let offset = y - self.lanes.top() + self.scroll_y;
         if offset < 0.0 {
             return (offset / self.track_height).floor() as isize;
@@ -375,6 +375,8 @@ pub enum Drag {
     Stretch(ClipId),
     FadeIn(ClipId),
     FadeOut(ClipId),
+    /// Moves stretch marker `index` of an audio item.
+    StretchMarker { clip: ClipId, index: usize },
     Gain { clip: ClipId, from_y: f32, from_db: f32 },
     /// Moves the audio inside a clip that stays where it is.
     Slip { clip: ClipId, anchor_time: f64, from_offset: f64 },
@@ -439,7 +441,7 @@ pub(super) fn zone_at(rect: Rect, pointer: Pos2, fade_in: f32, fade_out: f32) ->
     }
 }
 
-fn clip_rect(view: &View, row: usize, clip: &Clip) -> Rect {
+pub(super) fn clip_rect(view: &View, row: usize, clip: &Clip) -> Rect {
     let top = view.row_top(row);
     Rect::from_min_max(
         Pos2::new(view.x(clip.start), top + 2.0),
@@ -866,7 +868,9 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
 
     if app.drag.is_none() {
         if let Some(p) = response.hover_pos() {
-            if let Some((_, zone)) = hit_test(&app.view, &app.session.project, p) {
+            if stretch_markers::hit(&app.view, &app.session.project, p).is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            } else if let Some((_, zone)) = hit_test(&app.view, &app.session.project, p) {
                 ui.ctx().set_cursor_icon(cursor_for(zone));
             } else if take_hit(&app.view, &app.session.project, p).is_some_and(|h| h.2.is_some()) {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -979,6 +983,7 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
     if response.secondary_clicked() {
         app.menu_take = None;
         app.menu_auto = None;
+        app.menu_marker = pointer.and_then(|p| stretch_markers::hit(&app.view, &app.session.project, p));
         app.menu_clip = hit.map(|h| h.0);
         match app.menu_clip {
             Some(clip) => app.session.select_clip(clip, false),
@@ -1004,6 +1009,10 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
     }
     if let Some((owner, target)) = app.menu_auto.clone() {
         automation::lane_menu(app, ui, owner, &target);
+        return;
+    }
+    if let Some((clip, index)) = app.menu_marker {
+        stretch_markers::marker_menu(app, ui, clip, index);
         return;
     }
     if let Some(clip) = app.menu_clip.filter(|&c| app.session.project.clip(c).is_some()) {
@@ -1037,6 +1046,7 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
             }
         } else {
             ui.menu_button("Speed and pitch", |ui| speed_menu(app, ui, clip));
+            stretch_markers::item_menu(app, ui, clip);
         }
         if with_key(app, ui, "Item properties...", Action::Properties) {
             app.properties = Some(clip);
@@ -1073,6 +1083,7 @@ fn speed_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
         app.session.begin("Reset speed and pitch");
         app.session.project.set_clip_speed(clip, 1.0);
         app.session.project.set_clip_pitch(clip, 0.0);
+        app.session.project.clear_stretch_markers(clip);
         ui.close();
     }
 }
@@ -1160,6 +1171,11 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
         app.session.selected_track = Some(track);
         app.session.begin("Comp takes");
         app.drag = Some(Drag::Comp { track, lane, anchor, to: anchor, before });
+        return;
+    }
+    if let Some((clip, index)) = stretch_markers::hit(&app.view, &app.session.project, origin) {
+        app.session.begin("Move stretch marker");
+        app.drag = Some(Drag::StretchMarker { clip, index });
         return;
     }
     let Some((clip, zone)) = hit_test(&app.view, &app.session.project, origin) else {
@@ -1308,6 +1324,9 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         }
         Drag::Stretch(clip) => {
             app.session.project.stretch_clip_end(*clip, snapped);
+        }
+        Drag::StretchMarker { clip, index } => {
+            app.session.project.move_stretch_marker(*clip, *index, snapped);
         }
         Drag::FadeIn(clip) => {
             if let Some(start) = app.session.project.clip(*clip).map(|c| c.start) {
@@ -1581,6 +1600,7 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
             // Silent until its stretched copy is made.
             let waiting = media.is_some() && path.is_some_and(|p| app.audio.library.for_clip(p, clip).is_none());
             paint_clip(&painter, view, bounds, base, selected, lit, clip, media.map(|m| &**m), note, waiting);
+            stretch_markers::paint(&painter, view, bounds, base, clip);
         }
 
         if let (Some(from), true) = (app.recording_from, track.armed) {
@@ -1746,7 +1766,11 @@ fn paint_clip(
                 let to = (view.time(x + 1.0) - clip.start).min(clip.length);
                 if to > from {
                     let level = gain * fade_level(clip, (from + to) / 2.0);
-                    let (start, end) = ((clip.offset + from * clip.speed) * rate, (clip.offset + to * clip.speed) * rate);
+                    let (start, end) = if clip.stretch_markers.is_empty() {
+                        ((clip.offset + from * clip.speed) * rate, (clip.offset + to * clip.speed) * rate)
+                    } else {
+                        (clip.source_time(clip.start + from) * rate, clip.source_time(clip.start + to) * rate)
+                    };
                     for (channel, eased) in glow.iter_mut().enumerate() {
                         let (low, high) = media.peaks.range(&media.audio, channel, start, end);
                         let bright = media.peaks.brightness(channel, start, end);

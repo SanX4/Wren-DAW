@@ -426,6 +426,23 @@ fn a_stretched_item_plays_a_quick_version_until_its_copy_is_made_but_never_in_an
     assert!(export.is_err(), "an export waits for the real copy and plays no stand-in");
 }
 
+#[test]
+fn the_quick_version_follows_stretch_markers() {
+    let mut f = Fixture::new();
+    let ramp: Vec<f32> = (0..SR as usize).map(|i| i as f32 / SR as f32).collect();
+    let (_, clip) = f.track_with(ramp.clone(), 0.0);
+    f.project.add_stretch_marker(clip, 0.5);
+    f.project.move_stretch_marker(clip, 1, 0.75);
+    let (mut controller, mut processor) = start(&f);
+    controller.play();
+    let out = pull(&mut processor, SR as usize);
+    let item = f.project.clip(clip).unwrap();
+    for i in [3_000, 30_000, 37_000, 40_000, 47_000] {
+        let heard = item.source_time(i as f64 / f64::from(SR)) as f32;
+        assert!((out[i] - heard).abs() < 1.0e-4, "at {i}: {} for {heard}", out[i]);
+    }
+}
+
 fn settings(pairs: &[(&str, f32)]) -> BTreeMap<String, f32> {
     pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
 }

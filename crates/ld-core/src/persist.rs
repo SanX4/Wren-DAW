@@ -230,6 +230,7 @@ pub(crate) fn sanitize(project: &mut Project) {
     project.format_version = FORMAT_VERSION;
     project.tempo_bpm = finite_or(project.tempo_bpm, 120.0).clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
     project.sanitize_tempo_changes();
+    project.sanitize_stretch_markers();
     let ts = &mut project.time_signature;
     ts.numerator = ts.numerator.clamp(1, 32);
     if !matches!(ts.denominator, 1 | 2 | 4 | 8 | 16 | 32) {

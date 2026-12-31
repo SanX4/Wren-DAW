@@ -251,3 +251,14 @@ Round a loop the engine numbers each message by the time round it was played in,
 wheel again at the start of each one, so each time round is a take with what it needs to sound as played. The
 passes go in take lanes the way audio does, and the last whole one is comped in; a pass with no notes is left
 out rather than made an empty take.
+
+## 39. Stretch markers pin places in the file to places in the item
+A stretch marker holds a place in an audio item's file and where that place falls in the item's "unit time",
+the time it would take at speed 1. The item's speed scales unit time, so changing the speed keeps every
+part's share, and moving a marker changes only the parts on its two sides. The first marker added also pins
+the item's two ends, so the item keeps its length and its end stays in place. Kept in the file's time,
+markers stay with the sound when the item is split, trimmed or slipped. The stretched copy is made piece by
+piece at each part's speed, in one pass, and is named by the markers as well as the speed, so a changed
+marker makes a new copy. An item without markers takes every sum it took before, and a project with markers is
+format 7. Until a copy is ready the item plays a quick version, its file read faster or slower between
+samples, in time but at another pitch; an export never plays it and waits for the copy.

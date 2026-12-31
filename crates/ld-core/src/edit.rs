@@ -177,6 +177,7 @@ impl Project {
             controls: Vec::new(),
             plays_held_notes: false,
             fades_notes: false,
+            stretch_markers: Vec::new(),
             source: ClipSource::Audio { media },
         };
         self.track_mut(track)?.clips.push(clip);
@@ -264,7 +265,7 @@ impl Project {
     pub fn trim_clip_start(&mut self, id: ClipId, new_start: f64) -> bool {
         let Some(clip) = self.clip_mut(id) else { return false };
         let end = clip.end();
-        let earliest = (clip.start - clip.offset / clip.speed).max(0.0);
+        let earliest = clip.timeline_time(0.0).max(0.0);
         let latest = (end - MIN_CLIP_LENGTH).max(earliest);
         let new_start = new_start.clamp(earliest, latest);
         clip.offset = clip.source_time(new_start).max(0.0);
@@ -280,7 +281,10 @@ impl Project {
         let Some(source) = self.clip(id).map(|c| c.source) else { return false };
         let duration = self.source_duration(source);
         let Some(clip) = self.clip_mut(id) else { return false };
-        let longest = duration.map_or(f64::MAX, |d| ((d - clip.offset) / clip.speed).max(MIN_CLIP_LENGTH));
+        let longest = duration.map_or(f64::MAX, |d| {
+            let left = if clip.stretch_markers.is_empty() { (d - clip.offset) / clip.speed } else { clip.timeline_time(d) - clip.start };
+            left.max(MIN_CLIP_LENGTH)
+        });
         clip.length = (new_end - clip.start).clamp(MIN_CLIP_LENGTH, longest);
         clip.fit_part();
         clamp_fades(clip);
@@ -344,7 +348,7 @@ impl Project {
     pub fn stretch_clip_end(&mut self, id: ClipId, new_end: f64) -> bool {
         let Some(clip) = self.clip(id) else { return false };
         let length = (new_end - clip.start).max(MIN_CLIP_LENGTH);
-        let speed = clip.source_length() / length;
+        let speed = clip.speed * clip.length / length;
         self.set_clip_speed(id, speed)
     }
 
