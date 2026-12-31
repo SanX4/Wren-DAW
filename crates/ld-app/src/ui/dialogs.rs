@@ -257,8 +257,9 @@ impl App {
         if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
             return;
         }
-        // A save under way finishes first.
-        if matches!(self.dialog, Some(Dialog::Collecting(_))) {
+        // A save, a pack or an unpacking under way finishes first, or is stopped
+        // with its button.
+        if matches!(self.dialog, Some(Dialog::Collecting(_) | Dialog::Packing(_))) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
