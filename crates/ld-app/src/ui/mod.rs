@@ -28,6 +28,7 @@ mod goal;
 mod hearing;
 pub(super) mod levels;
 mod piano;
+mod plugin_lanes;
 mod metronome;
 mod practice;
 mod song;
@@ -1826,6 +1827,8 @@ impl App {
         // settings changed in them.
         let plugins = self.plugins.poll(&mut self.session.project);
         self.note_plugin_changes();
+        plugin_lanes::refresh(self);
+        plugin_lanes::write_moved(self);
 
         auto_write::after_frame(self, ctx.input(|i| i.pointer.any_down()));
         // A gesture ends when the pointer is up and no text is being typed.

@@ -33,7 +33,15 @@ struct Touch {
     steps: bool,
     /// Written in this frame.
     fresh: bool,
+    /// Moved in a plugin's window, which Wren does not see held: it goes on
+    /// for [`LINGER`] seconds after the plugin last reported it moving.
+    linger: bool,
+    /// When it was last written.
+    written: f64,
 }
+
+/// See [`Touch::linger`].
+const LINGER: f64 = 0.5;
 
 /// The song has jumped if it is this far on from where it was a frame ago, in
 /// seconds, or this far back.
@@ -48,12 +56,21 @@ pub(super) fn writing(app: &App) -> bool {
 /// Writes `height`, as the lane draws it, for a setting that is being moved.
 /// True if it was written, in which case the control itself is left alone.
 pub(super) fn touch(app: &mut App, owner: Owner, target: &AutoTarget, height: f32) -> bool {
+    write(app, owner, target, height, false)
+}
+
+/// [`touch`] for a setting moved in a plugin's window.
+pub(super) fn touch_from_plugin(app: &mut App, owner: Owner, target: &AutoTarget, height: f32) -> bool {
+    write(app, owner, target, height, true)
+}
+
+fn write(app: &mut App, owner: Owner, target: &AutoTarget, height: f32, linger: bool) -> bool {
     if !writing(app) {
         return false;
     }
     follow_jump(app, true);
     let project = &app.session.project;
-    let Some(kind) = automation::kind(project, owner, target) else { return false };
+    let Some(kind) = automation::kind(project, owner, target, &app.view.plugin_settings) else { return false };
     if !project.can_automate(owner, target) {
         return false;
     }
@@ -75,6 +92,7 @@ pub(super) fn touch(app: &mut App, owner: Owner, target: &AutoTarget, height: f3
             project.write_auto(owner, target, touch.last.0, time.max(touch.last.0), value);
             touch.last = (time.max(touch.last.0), value);
             touch.fresh = true;
+            touch.written = time;
         }
         None => {
             let before = project.envelope(owner, target).cloned();
@@ -85,7 +103,7 @@ pub(super) fn touch(app: &mut App, owner: Owner, target: &AutoTarget, height: f3
             if steps {
                 project.set_auto_steps(owner, target);
             }
-            pass.touches.push(Touch { key, last: (time, value), before, rest, steps, fresh: true });
+            pass.touches.push(Touch { key, last: (time, value), before, rest, steps, fresh: true, linger, written: time });
         }
     }
     true
@@ -108,7 +126,7 @@ fn follow_jump(app: &mut App, held: bool) {
         let end = until.max(from);
         let after = touch.before.as_ref().map_or(touch.rest, |e| e.value_at(end));
         project.write_auto_end(owner, target, from, end, value, after);
-        if !(touch.steps || held) {
+        if !(touch.steps || held || touch.linger) {
             return false;
         }
         touch.before = project.envelope(owner, target).cloned();
@@ -135,7 +153,8 @@ pub(super) fn after_frame(app: &mut App, held: bool) {
     let project = &mut app.session.project;
     pass.touches.retain_mut(|touch| {
         let (owner, target) = (&touch.key.0, &touch.key.1);
-        let going_on = !ending && (touch.steps || held);
+        let lingering = touch.linger && now - touch.written < LINGER;
+        let going_on = !ending && (touch.steps || held || lingering);
         if !touch.fresh && now > touch.last.0 {
             project.write_auto(*owner, target, touch.last.0, now, touch.last.1);
             touch.last.0 = now;
@@ -181,7 +200,7 @@ fn heard(app: &App, owner: Owner, target: &AutoTarget) -> Option<f32> {
     }
     let project = &app.session.project;
     let envelope = project.envelope(owner, target)?;
-    let kind = automation::kind(project, owner, target)?;
+    let kind = automation::kind(project, owner, target, &app.view.plugin_settings)?;
     Some(automation::shown_height(kind, envelope.value_at(app.position())))
 }
 

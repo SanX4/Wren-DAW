@@ -1,6 +1,7 @@
 //! The timeline: ruler, track lanes, clips and the gestures that edit them.
 
 use super::automation::{self, LaneKey};
+use super::plugin_lanes::KnownSettings;
 use super::toolbar::{GAP, MARGIN};
 use super::{Action, App, auto_write, controls, take_lanes, theme, tracks};
 use eframe::egui::{
@@ -57,6 +58,8 @@ pub struct View {
     /// Automation lanes asked for, and lanes with points that were hidden.
     /// See [`automation::is_shown`].
     pub auto_shown: HashSet<LaneKey>,
+    /// What running plugins have said of their settings, for their lanes.
+    pub plugin_settings: KnownSettings,
     pub auto_hidden: HashSet<LaneKey>,
     /// Each track's place and the lanes under it. Worked out at the start of
     /// each frame.
@@ -100,6 +103,7 @@ impl Default for View {
             vertical_bar: Rect::NOTHING,
             takes_open: HashSet::new(),
             auto_shown: HashSet::new(),
+            plugin_settings: KnownSettings::new(),
             auto_hidden: HashSet::new(),
             rows: Vec::new(),
             master: Vec::new(),
@@ -141,12 +145,12 @@ impl View {
             let hidden = project.is_hidden(track.id);
             let takes = if self.takes_open.contains(&track.id) && !hidden { track.takes.len() } else { 0 };
             let autos =
-                if hidden { Vec::new() } else { automation::visible(&self.auto_shown, &self.auto_hidden, project, Some(track.id)) };
+                if hidden { Vec::new() } else { automation::visible(&self.auto_shown, &self.auto_hidden, project, Some(track.id), &self.plugin_settings) };
             let row = Row { top, takes, autos, hidden, depth: project.depth(track.id) };
             top += self.row_height(&row);
             self.rows.push(row);
         }
-        self.master = automation::visible(&self.auto_shown, &self.auto_hidden, project, None);
+        self.master = automation::visible(&self.auto_shown, &self.auto_hidden, project, None, &self.plugin_settings);
     }
 
     fn row_height(&self, row: &Row) -> f32 {

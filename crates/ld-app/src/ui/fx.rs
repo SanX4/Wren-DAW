@@ -173,7 +173,7 @@ fn display_name(plugins: &PluginHost, slot: &FxSlot) -> String {
     }
 }
 
-fn plugin_name(plugins: &PluginHost, slot: &FxSlot) -> String {
+pub(super) fn plugin_name(plugins: &PluginHost, slot: &FxSlot) -> String {
     slot.name
         .clone()
         .or_else(|| plugins.catalog().find(&slot.kind).map(|p| p.name.clone()))
@@ -294,6 +294,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
             }
         }
     }
+    super::plugin_lanes::section(app, ui, id);
     ui.add_space(8.0);
     ui.label(RichText::new("Its settings are saved with the project, and Undo can take changes to them back.").color(theme::c().dim));
     if open {

@@ -10,6 +10,7 @@
 //! goes in steps.
 
 use super::controls::{self, Icon, Tone};
+use super::plugin_lanes::{self, KnownSettings};
 use super::arrange::Drag;
 use super::{App, theme};
 use eframe::egui::{
@@ -21,6 +22,7 @@ use ld_core::{
     fader_to_db, lane_to_pan, pan_to_lane,
 };
 use ld_dsp::{ParamSpec, Scale};
+use ld_vst::ParamInfo;
 use std::collections::HashSet;
 
 /// A track, or `None` for the master.
@@ -34,8 +36,9 @@ const PAD: f32 = 5.0;
 const GRAB: f32 = 7.0;
 
 /// What can be automated on a track or the master, in the order lanes are
-/// shown, with each one's name.
-pub(super) fn targets(project: &Project, owner: Owner) -> Vec<(AutoTarget, String)> {
+/// shown, with each one's name. Of a plugin's settings, only those with a
+/// lane, or in `shown`.
+pub(super) fn targets(project: &Project, owner: Owner, known: &KnownSettings, shown: &HashSet<LaneKey>) -> Vec<(AutoTarget, String)> {
     let mut all = vec![(AutoTarget::Volume, "Volume".to_string())];
     if let Some(id) = owner {
         let Some(track) = project.track(id) else { return Vec::new() };
@@ -47,6 +50,10 @@ pub(super) fn targets(project: &Project, owner: Owner) -> Vec<(AutoTarget, Strin
     }
     let chain = project.fx_chain(owner).map(Vec::as_slice).unwrap_or_default();
     for (index, slot) in chain.iter().enumerate() {
+        if Project::is_plugin_kind(&slot.kind) {
+            all.extend(plugin_lanes::lanes(project, owner, slot, known, shown));
+            continue;
+        }
         let Some(spec) = ld_dsp::find(&slot.kind) else { continue };
         // The same effect twice in a chain is told apart by its place.
         let twice = chain.iter().filter(|s| s.kind == slot.kind).count() > 1;
@@ -58,8 +65,9 @@ pub(super) fn targets(project: &Project, owner: Owner) -> Vec<(AutoTarget, Strin
     all
 }
 
-pub(super) fn name(project: &Project, owner: Owner, target: &AutoTarget) -> String {
-    let found = targets(project, owner).into_iter().find(|(t, _)| t == target).map(|(_, n)| n);
+pub(super) fn name(project: &Project, owner: Owner, target: &AutoTarget, known: &KnownSettings) -> String {
+    let asked = HashSet::from([(owner, target.clone())]);
+    let found = targets(project, owner, known, &asked).into_iter().find(|(t, _)| t == target).map(|(_, n)| n);
     let name = found.unwrap_or_else(|| "Gone".to_string());
     if owner.is_none() { format!("Master {}", name.to_lowercase()) } else { name }
 }
@@ -71,8 +79,14 @@ pub(super) fn is_shown(shown: &HashSet<LaneKey>, hidden: &HashSet<LaneKey>, proj
 }
 
 /// The lanes of a track or the master that are shown, in order.
-pub(super) fn visible(shown: &HashSet<LaneKey>, hidden: &HashSet<LaneKey>, project: &Project, owner: Owner) -> Vec<AutoTarget> {
-    targets(project, owner)
+pub(super) fn visible(
+    shown: &HashSet<LaneKey>,
+    hidden: &HashSet<LaneKey>,
+    project: &Project,
+    owner: Owner,
+    known: &KnownSettings,
+) -> Vec<AutoTarget> {
+    targets(project, owner, known, shown)
         .into_iter()
         .map(|(t, _)| t)
         .filter(|t| is_shown(shown, hidden, project, &(owner, t.clone())))
@@ -100,9 +114,12 @@ pub(super) enum Kind {
     Pan(f32),
     /// An effect setting, which the envelope replaces.
     Param(&'static ParamSpec, f32),
+    /// A plugin's setting, which the envelope replaces in the plugin; what
+    /// the setting is, if the plugin has said.
+    Plugin(Option<&'static ParamInfo>),
 }
 
-pub(super) fn kind(project: &Project, owner: Owner, target: &AutoTarget) -> Option<Kind> {
+pub(super) fn kind(project: &Project, owner: Owner, target: &AutoTarget, known: &KnownSettings) -> Option<Kind> {
     match target {
         AutoTarget::Volume => match owner {
             Some(id) => project.track(id).map(|t| Kind::Level(t.volume_db)),
@@ -110,6 +127,9 @@ pub(super) fn kind(project: &Project, owner: Owner, target: &AutoTarget) -> Opti
         },
         AutoTarget::Pan => project.track(owner?).map(|t| Kind::Pan(t.pan)),
         AutoTarget::Send { target } => project.send(owner?, *target).map(|s| Kind::Level(s.volume_db)),
+        AutoTarget::Param { fx, param } if project.fx_slot(*fx).is_some_and(|s| Project::is_plugin_kind(&s.kind)) => {
+            Some(Kind::Plugin(plugin_lanes::setting(known, *fx, param)))
+        }
         AutoTarget::Param { fx, param } => {
             let slot = project.fx_slot(*fx)?;
             let spec = ld_dsp::find(&slot.kind)?;
@@ -122,7 +142,11 @@ pub(super) fn kind(project: &Project, owner: Owner, target: &AutoTarget) -> Opti
 
 /// A switch or a list, which goes in steps.
 pub(super) fn is_steps(kind: Kind) -> bool {
-    matches!(kind, Kind::Param(spec, _) if !spec.continuous())
+    match kind {
+        Kind::Param(spec, _) => !spec.continuous(),
+        Kind::Plugin(Some(setting)) => plugin_lanes::in_steps(setting),
+        _ => false,
+    }
 }
 
 /// The height drawn for what an envelope holds.
@@ -131,7 +155,7 @@ pub(super) fn shown_height(kind: Kind, stored: f32) -> f32 {
         Kind::Level(fader) if stored <= 0.0 || fader <= MIN_VOLUME_DB => 0.0,
         Kind::Level(fader) => db_to_fader((fader_to_db(stored) + fader).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB)),
         Kind::Pan(knob) => pan_to_lane((lane_to_pan(stored) + knob).clamp(-1.0, 1.0)),
-        Kind::Param(..) => stored,
+        Kind::Param(..) | Kind::Plugin(_) => stored,
     }
 }
 
@@ -145,6 +169,8 @@ pub(super) fn stored_height(kind: Kind, height: f32) -> f32 {
         Kind::Pan(knob) => pan_to_lane((lane_to_pan(height) - knob).clamp(-1.0, 1.0)),
         Kind::Param(spec, _) if !spec.continuous() => spec.normalize(spec.denormalize(height).round()),
         Kind::Param(..) => height.clamp(0.0, 1.0),
+        Kind::Plugin(Some(setting)) if plugin_lanes::in_steps(setting) => setting.to_normalized(setting.from_normalized(height)),
+        Kind::Plugin(_) => height.clamp(0.0, 1.0),
     }
 }
 
@@ -154,6 +180,7 @@ pub(super) fn resting_height(kind: Kind) -> f32 {
         Kind::Level(fader) => db_to_fader(fader),
         Kind::Pan(knob) => pan_to_lane(knob),
         Kind::Param(spec, current) => spec.normalize(current),
+        Kind::Plugin(setting) => setting.map_or(0.5, |s| s.to_normalized(s.default)),
     }
 }
 
@@ -174,6 +201,8 @@ fn describe(kind: Kind, height: f32) -> String {
             let index = (spec.denormalize(height).round() as usize).min(options.len().saturating_sub(1));
             options.get(index).map_or_else(String::new, |o| o.to_string())
         }
+        Kind::Plugin(Some(setting)) => plugin_lanes::describe(setting, height),
+        Kind::Plugin(None) => format!("{:.0}%", height * 100.0),
         Kind::Param(spec, _) => {
             let value = spec.denormalize(height);
             let decimals = if spec.max - spec.min >= 100.0 { 0 } else { 2 };
@@ -183,8 +212,8 @@ fn describe(kind: Kind, height: f32) -> String {
 }
 
 /// What the lane shows at `time`, in words.
-fn value_text(project: &Project, owner: Owner, target: &AutoTarget, time: f64) -> String {
-    let Some(kind) = kind(project, owner, target) else { return String::new() };
+fn value_text(project: &Project, owner: Owner, target: &AutoTarget, time: f64, known: &KnownSettings) -> String {
+    let Some(kind) = kind(project, owner, target, known) else { return String::new() };
     let height = match project.envelope(owner, target) {
         Some(envelope) => shown_height(kind, envelope.value_at(time)),
         None => resting_height(kind),
@@ -228,7 +257,7 @@ pub(super) fn lane_at(app: &App, pointer: Pos2) -> Option<(Owner, AutoTarget, Re
 /// Screen positions of an envelope's points in a lane.
 fn point_positions(app: &App, owner: Owner, target: &AutoTarget, lane: Rect) -> Vec<Pos2> {
     let project = &app.session.project;
-    let (Some(envelope), Some(kind)) = (project.envelope(owner, target), kind(project, owner, target)) else {
+    let (Some(envelope), Some(kind)) = (project.envelope(owner, target), kind(project, owner, target, &app.view.plugin_settings)) else {
         return Vec::new();
     };
     envelope.points.iter().map(|p| Pos2::new(app.view.x(p.time), y_of(lane, shown_height(kind, p.value)))).collect()
@@ -247,7 +276,7 @@ fn point_at(app: &App, owner: Owner, target: &AutoTarget, lane: Rect, pointer: P
 
 /// Adds a point under the pointer. Returns its index.
 fn add_point(app: &mut App, owner: Owner, target: &AutoTarget, lane: Rect, pointer: Pos2, free: bool) -> Option<usize> {
-    let kind = kind(&app.session.project, owner, target)?;
+    let kind = kind(&app.session.project, owner, target, &app.view.plugin_settings)?;
     let time = app.snapped(app.view.time(pointer.x), free).max(0.0);
     let value = stored_height(kind, height_of(lane, pointer.y));
     let index = app.session.project.add_auto_point(owner, target, time, value);
@@ -357,7 +386,7 @@ pub(super) fn update_drag(app: &mut App, pointer: Pos2, free: bool) {
         }
     };
     let lane = lanes_on_screen(app).into_iter().find(|l| l.0 == owner && l.1 == target).map(|l| l.2);
-    let (Some(lane), Some(kind)) = (lane, kind(&app.session.project, owner, &target)) else {
+    let (Some(lane), Some(kind)) = (lane, kind(&app.session.project, owner, &target, &app.view.plugin_settings)) else {
         app.drag = Some(drag);
         return;
     };
@@ -511,7 +540,7 @@ pub(super) fn lane_menu(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoT
 pub(super) fn choose_menu(app: &mut App, ui: &mut Ui, owner: Owner) {
     ui.set_min_width(200.0);
     let project = &app.session.project;
-    let rows: Vec<(AutoTarget, String, bool, bool)> = targets(project, owner)
+    let rows: Vec<(AutoTarget, String, bool, bool)> = targets(project, owner, &app.view.plugin_settings, &app.view.auto_shown)
         .into_iter()
         .map(|(t, n)| {
             let key = (owner, t.clone());
@@ -549,8 +578,8 @@ pub(super) fn header(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoTarg
     let used = project.envelope(owner, target).is_some();
     let color = owner.and_then(|id| project.track(id)).map_or(theme::c().master, |t| theme::color(t.color));
     let color = if used { color } else { theme::c().dim };
-    let title = name(project, owner, target);
-    let value = value_text(project, owner, target, app.position());
+    let title = name(project, owner, target, &app.view.plugin_settings);
+    let value = value_text(project, owner, target, app.position(), &app.view.plugin_settings);
     let left = row.left() + 38.0 + depth as f32 * 12.0;
     Icon::Sliders.paint(&ui.painter_at(visible), Pos2::new(left - 10.0, row.center().y), 16.0, color);
     let content = Rect::from_min_max(Pos2::new(left + 6.0, row.top()), Pos2::new(row.right() - 16.0, row.bottom()));
@@ -588,7 +617,7 @@ pub(super) fn paint(app: &App, painter: &Painter, rect: Rect) {
 fn paint_lane(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &AutoTarget, lane: Rect) {
     let project = &app.session.project;
     let view = &app.view;
-    let Some(kind) = kind(project, owner, target) else { return };
+    let Some(kind) = kind(project, owner, target, &app.view.plugin_settings) else { return };
     let base = owner.and_then(|id| project.track(id)).map_or(theme::c().master, |t| theme::color(t.color));
     let line = base;
 
@@ -649,7 +678,7 @@ pub(super) fn paint_points(app: &App, ui: &Ui, rect: Rect) {
 
 fn paint_lane_points(app: &App, painter: &Painter, rect: Rect, owner: Owner, target: &AutoTarget, lane: Rect) {
     let project = &app.session.project;
-    let (Some(kind), Some(envelope)) = (kind(project, owner, target), project.envelope(owner, target)) else { return };
+    let (Some(kind), Some(envelope)) = (kind(project, owner, target, &app.view.plugin_settings), project.envelope(owner, target)) else { return };
     let line = owner.and_then(|id| project.track(id)).map_or(theme::c().master, |t| theme::color(t.color));
     let dragged = match &app.drag {
         Some(Drag::Point { owner: o, target: t, index, .. }) if *o == owner && t == target => Some(*index),

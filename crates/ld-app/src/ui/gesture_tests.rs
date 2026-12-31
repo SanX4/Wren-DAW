@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 mod auto_lanes;
 mod take_lanes;
 mod keys;
+mod plugin_lanes;
 mod practice_more;
 mod mixing;
 

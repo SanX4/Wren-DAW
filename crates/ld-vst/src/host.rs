@@ -185,6 +185,9 @@ struct Live {
     switchable: bool,
     /// Whether lanes change its settings, which then move without the user.
     automated: bool,
+    /// Settings moved in its window since they were last taken, for writing
+    /// automation: each one's id and value.
+    moved: Vec<(&'static str, f32)>,
 }
 
 impl Live {
@@ -230,7 +233,11 @@ impl Live {
             self.announced = self.edits_made;
         }
         for (setting, value) in edits {
-            self.forward(&setting, value);
+            if self.forward(&setting, value) {
+                if let Some(info) = self.info.params.iter().find(|p| p.id == setting) {
+                    self.moved.push((info.id, value));
+                }
+            }
         }
     }
 
@@ -828,6 +835,16 @@ impl PluginHost {
         }
     }
 
+    /// The settings moved in plugin windows since the last call: the slot, the
+    /// setting's id and its value. Automation being written takes them.
+    pub fn take_moved(&mut self) -> Vec<(FxId, String, f32)> {
+        let mut moved = Vec::new();
+        for (id, live) in &mut self.live {
+            moved.extend(live.moved.drain(..).map(|(setting, value)| (*id, setting.to_string(), value)));
+        }
+        moved
+    }
+
     /// The settings of the plugin running in slot `id`, in its order, for
     /// lanes that change them. `None` while it is not running.
     pub fn settings(&self, id: FxId) -> Option<&'static [ParamInfo]> {
@@ -1292,6 +1309,7 @@ impl EffectProvider for PluginHost {
                 restart,
                 switchable,
                 automated: false,
+                moved: Vec::new(),
             },
         );
         if let Some((_, unsaved)) = self.recovery.remove(&slot.id).filter(|(kind, _)| *kind == slot.kind) {
