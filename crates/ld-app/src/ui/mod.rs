@@ -206,6 +206,9 @@ pub struct App {
     presence: Option<install::Presence>,
     /// A project has just been opened: say if any of its files are lost.
     check_files: bool,
+    /// Files found again since the last time the question of copying them
+    /// was asked.
+    found_files: Vec<PathBuf>,
     /// The project was made for a new song: save it once the song is read.
     save_when_song_read: bool,
 
@@ -400,6 +403,7 @@ impl App {
             kind: None,
             presence: None,
             check_files: false,
+            found_files: Vec::new(),
             save_when_song_read: false,
             playing: false,
             started_from: None,

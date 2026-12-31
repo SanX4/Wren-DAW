@@ -181,6 +181,8 @@ pub(super) enum Dialog {
     Changed(ChangedOnDisk),
     /// Files the project cannot find.
     Missing(files::MissingForm),
+    /// Found files that lie outside the project, and whether to copy them in.
+    CopyFound(files::CopyFound),
     /// Audio in the project's folder that nothing needs.
     CleanUp(super::clean_up::CleanUpForm),
 }
@@ -551,6 +553,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Collecting(job) => files::collecting(app, ctx, job),
         Dialog::Changed(question) => changed_on_disk(app, ctx, question),
         Dialog::Missing(form) => files::missing_files(app, ctx, form),
+        Dialog::CopyFound(offer) => files::copy_found(app, ctx, offer),
         Dialog::CleanUp(form) => super::clean_up::show(app, ctx, form),
     };
 }

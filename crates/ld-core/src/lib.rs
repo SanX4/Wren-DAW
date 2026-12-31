@@ -10,6 +10,7 @@ mod auto_edit;
 mod blob;
 pub mod edit;
 pub mod files;
+pub mod fingerprint;
 pub mod folders;
 pub mod midi;
 pub mod history;
