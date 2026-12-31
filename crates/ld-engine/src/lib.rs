@@ -21,6 +21,7 @@ mod follow;
 mod graph;
 mod library;
 mod meter;
+mod plugin_auto;
 pub mod midi_in;
 pub mod practice;
 mod processor;
@@ -30,6 +31,7 @@ mod shared;
 mod stream;
 
 pub use controller::{Controller, LiveOptions, engine};
+pub use plugin_auto::PLUGIN_GRID;
 pub use external::{EffectProvider, NoPlugins, Supplied};
 pub use library::{LoadedMedia, MediaLibrary, StretchKey};
 pub use meter::Meter;

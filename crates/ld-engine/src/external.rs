@@ -27,6 +27,13 @@ pub trait EffectProvider {
     /// project, so that the ones that are new can be started side by side
     /// instead of one after the other.
     fn prefetch(&mut self, _slots: &[&FxSlot], _sample_rate: u32) {}
+
+    /// The ids of the settings of the plugin in `slot`, in the plugin's
+    /// order, for lanes that change them. Asked after `supply`; empty if the
+    /// plugin is not available.
+    fn settings(&mut self, _slot: &FxSlot) -> Vec<&'static str> {
+        Vec::new()
+    }
 }
 
 /// For when no plugins can be loaded. Their slots pass audio through.

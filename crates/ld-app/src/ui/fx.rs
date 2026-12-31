@@ -4,7 +4,7 @@
 use super::controls::{self, Btn, Icon, Tone};
 use super::{App, auto_write, automation, sampler, sounds, theme};
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
-use ld_core::{AutoTarget, FxId, FxSlot, Project, TrackId};
+use ld_core::{AutoTarget, FxId, FxSlot, KeyFrom, Project, TrackId};
 use ld_dsp::{ParamSpec, Scale};
 use ld_vst::{PluginHost, PluginStatus};
 
@@ -173,7 +173,7 @@ fn display_name(plugins: &PluginHost, slot: &FxSlot) -> String {
     }
 }
 
-fn plugin_name(plugins: &PluginHost, slot: &FxSlot) -> String {
+pub(super) fn plugin_name(plugins: &PluginHost, slot: &FxSlot) -> String {
     slot.name
         .clone()
         .or_else(|| plugins.catalog().find(&slot.kind).map(|p| p.name.clone()))
@@ -294,6 +294,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
             }
         }
     }
+    super::plugin_lanes::section(app, ui, id);
     ui.add_space(8.0);
     ui.label(RichText::new("Its settings are saved with the project, and Undo can take changes to them back.").color(theme::c().dim));
     if open {
@@ -469,10 +470,45 @@ fn sidechain(app: &mut App, ui: &mut Ui, owner: Option<TrackId>, id: FxId, colum
             }
         });
     });
-    ui.label(
-        RichText::new("The track that drives it, taken after that track's effects and before its fader, so it works while muted.")
-            .color(theme::c().dim),
-    );
+    let key = app.session.project.fx_slot(id).map(|s| s.key).unwrap_or_default();
+    let mut from = None;
+    let mut lined_up = key.lined_up;
+    if current.is_some() {
+        ui.horizontal(|ui| {
+            let named = ui.scope(|ui| controls::name(ui, "Taken")).response.rect.width();
+            ui.add_space((column - named).max(0.0) + COLUMN_GAP - ui.spacing().item_spacing.x);
+            controls::combo(("key from", id)).selected_text(key.from.name()).width(180.0).show_ui(ui, |ui| {
+                for choice in KeyFrom::ALL {
+                    if ui.selectable_label(key.from == choice, choice.name()).clicked() {
+                        from = Some(choice);
+                    }
+                }
+            });
+        });
+        let hint = match key.from {
+            KeyFrom::BeforeEffects => "As its items and input sound, before its effects. Mute does not silence it.",
+            KeyFrom::AfterEffects => "After that track's effects and before its fader, so it works while muted.",
+            KeyFrom::AfterFader => "After its fader and pan: mute and solo silence it.",
+        };
+        ui.label(RichText::new(hint).color(theme::c().dim));
+        let switch = controls::check(ui, &mut lined_up, "Line up with this track's sound")
+            .on_hover_text("If the key goes through more plugin delay, this track waits for it, so that it reacts on time.");
+        if !switch.changed() {
+            lined_up = key.lined_up;
+        }
+    } else {
+        ui.label(RichText::new("The track whose sound drives it.").color(theme::c().dim));
+    }
+    if let Some(from) = from.filter(|&f| f != key.from) {
+        app.session.begin("Change sidechain");
+        app.session.project.set_key_from(id, from);
+    }
+    if lined_up != key.lined_up {
+        app.session.begin("Change sidechain");
+        if let Some(slot) = app.session.project.fx_slot_mut(id) {
+            slot.key.lined_up = lined_up;
+        }
+    }
     if let Some(source) = chosen.filter(|&c| c != current) {
         // A plugin's sidechain is switched by a new instance; undo should
         // bring back the settings it has now.

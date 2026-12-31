@@ -63,6 +63,13 @@ pub trait Effect: Send {
     /// waiting to be taken in.
     fn idle_bypassed(&mut self) {}
 
+    /// A plugin's setting, by its place in the plugin's list, as the height
+    /// of its automation lane (0.0 at the bottom of its travel, 1.0 at the
+    /// top), from `offset` samples into the next block. Several come in the
+    /// order of their offsets. Built-in effects take theirs through
+    /// [`Effect::set_params`].
+    fn automate(&mut self, _offset: usize, _setting: usize, _height: f32) {}
+
     /// Forgets what has been heard and starts again as a new instance would,
     /// keeping the settings. Called on the audio thread.
     fn restart(&mut self) {}
@@ -241,7 +248,8 @@ pub static EFFECTS: &[EffectSpec] = &[
     EffectSpec { instrument: false, kind: "eq", name: "Parametric EQ", params: tone::EQ_PARAMS, keyed: false, create: tone::Equalizer::boxed },
     EffectSpec { instrument: false, kind: "filter", name: "High/Low-pass Filter", params: tone::FILTER_PARAMS, keyed: false, create: tone::Filter::boxed },
     EffectSpec { instrument: false, kind: "compressor", name: "Compressor", params: dynamics::COMPRESSOR_PARAMS, keyed: true, create: dynamics::Compressor::boxed },
-    EffectSpec { instrument: false, kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, keyed: false, create: dynamics::Limiter::boxed },
+    EffectSpec { instrument: false, kind: "limiter", name: "Limiter", params: dynamics::LIMITER_PARAMS, keyed: true, create: dynamics::Limiter::boxed },
+    EffectSpec { instrument: false, kind: "gate", name: "Gate", params: dynamics::GATE_PARAMS, keyed: true, create: dynamics::Gate::boxed },
     EffectSpec { instrument: false, kind: "delay", name: "Delay", params: space::DELAY_PARAMS, keyed: false, create: space::Delay::boxed },
     EffectSpec { instrument: false, kind: "double", name: "Stereo double", params: space::DOUBLE_PARAMS, keyed: false, create: space::Double::boxed },
     EffectSpec { instrument: false, kind: "reverb", name: "Reverb", params: space::REVERB_PARAMS, keyed: false, create: space::Reverb::boxed },

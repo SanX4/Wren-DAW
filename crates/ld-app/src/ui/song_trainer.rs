@@ -4,7 +4,9 @@
 //! The song's own speed is not touched: while a run lasts, what is sent to the
 //! engine is a copy of the project at the speed being heard. The next speed is
 //! sent ahead, to take over exactly when the loop goes round (see
-//! `Controller::update_at_loop`), once its slowed copy is ready.
+//! `Controller::update_at_loop`), once its slowed copy is ready. The engine
+//! says at which time round it took over, so each time round's speed is known
+//! exactly: a recording made while the trainer runs is cut into takes by it.
 
 use super::controls::{self, Btn};
 use super::practice::{field_row, section_title};
@@ -27,15 +29,25 @@ pub(super) struct Run {
     wraps: u64,
     /// The speed sent ahead, to take over when the loop next goes round.
     next_sent: Option<f64>,
-    /// What was sent to the engine: its speed, the project it was made from,
-    /// and the project at that speed.
-    built: Option<(f64, Project, Project)>,
+    /// Each speed and the engine's count of times round it began at, oldest
+    /// first: the first began with the run.
+    changes: Vec<(u64, f64)>,
+    /// Whether the run goes on while recording.
+    pub(super) recording: bool,
 }
 
 impl Run {
     fn new(song: PracticeSong, wraps: u64) -> Run {
         let speed = song.trainer.fitted().from;
-        Run { song, speed, rounds: 0, wraps, next_sent: None, built: None }
+        Run { song, speed, rounds: 0, wraps, next_sent: None, changes: vec![(wraps, speed)], recording: false }
+    }
+
+    /// The speed of each time round, from the first to the one now.
+    pub(super) fn speeds(&self) -> Vec<f64> {
+        let Some(&(first, _)) = self.changes.first() else { return Vec::new() };
+        (first..=self.wraps)
+            .map(|round| self.changes.iter().rev().find(|(at, _)| *at <= round).map_or(self.speed, |c| c.1))
+            .collect()
     }
 
     fn trainer(&self) -> SongTrainer {
@@ -59,27 +71,44 @@ impl App {
         self.audio.controller.as_ref().map_or(0, |c| c.shared().loop_wraps())
     }
 
+    fn loop_switched_at(&self) -> u64 {
+        self.audio.controller.as_ref().map_or(0, |c| c.shared().loop_switched_at())
+    }
+
     /// Keeps the trainer's run in step with the transport and the song, and
     /// sends the next speed ahead when its time comes. Called every frame
     /// before the project is sent to the engine.
     pub(super) fn tick_song_trainer(&mut self) {
         let song = self.session.project.song.as_ref().filter(|s| s.trainer.enabled);
-        let wanted = self.playing && self.recording_from.is_none() && self.screen == Screen::Practice;
+        // A run that records goes on whatever screen is shown, so that the
+        // loop keeps the length the takes are cut by.
+        let recording = self.practice.song.trainer.as_ref().is_some_and(|r| r.recording);
+        let wanted = self.playing
+            && match self.recording_from {
+                None => self.screen == Screen::Practice,
+                Some(_) => recording,
+            };
         let Some(song) = song.filter(|_| wanted) else {
             self.practice.song.trainer = None;
             return;
         };
+        // Read before the switch, which the engine stores before the wrap.
         let wraps = self.loop_wraps();
+        let switched = self.loop_switched_at();
         let run = match &mut self.practice.song.trainer {
             // A change to the song starts the run over.
             Some(run) if run.song == *song => run,
             run => run.insert(Run::new(song.clone(), wraps)),
         };
-        for _ in run.wraps..wraps {
-            match run.next_sent.take() {
+        for round in run.wraps + 1..=wraps {
+            // The speed sent ahead takes over at the time round the engine
+            // says, which is the next one unless it could not.
+            match run.next_sent.filter(|_| switched == round) {
                 Some(next) => {
+                    run.next_sent = None;
                     run.speed = next;
                     run.rounds = 0;
+                    run.changes.push((round, next));
                 }
                 None => run.rounds = run.rounds.saturating_add(1),
             }
@@ -138,22 +167,72 @@ impl App {
             .collect()
     }
 
-    /// Sends the project to the engine, at the speed the trainer plays.
+    /// The speed of each time round the trainer has played since it began,
+    /// for a recording made over them. Empty when it is not running.
+    pub(super) fn trainer_speeds(&mut self) -> Vec<f64> {
+        self.tick_song_trainer();
+        self.trainer_speeds_so_far()
+    }
+
+    /// The same, as last counted, for the recovery copy.
+    pub(super) fn trainer_speeds_so_far(&self) -> Vec<f64> {
+        self.practice.song.trainer.as_ref().filter(|r| r.recording).map_or_else(Vec::new, Run::speeds)
+    }
+
+    /// Starts the trainer for Record over it, when it is on and what is
+    /// armed records audio. A loop of notes is not cut by speed, so the loop
+    /// then plays at the Speed row's speed as before.
+    pub(super) fn start_trainer_for_recording(&mut self) {
+        let project = &self.session.project;
+        let notes = project.tracks.iter().any(|t| t.armed && t.has_instrument());
+        if notes {
+            self.practice.song.trainer = None;
+            return;
+        }
+        self.start_song_trainer();
+        if let Some(run) = &mut self.practice.song.trainer {
+            run.recording = true;
+        }
+    }
+
+    /// The loop as the engine plays it: at the trainer's speed while it runs.
+    pub(super) fn heard_loop(&self) -> Option<ld_core::Region> {
+        let project = &self.session.project;
+        match &self.practice.song.trainer {
+            Some(run) => project.with_song_speed(run.speed).loop_region,
+            None => project.loop_region,
+        }
+    }
+
+    /// Sends the project to the engine, at the speed the trainer plays and
+    /// with only the tracks the Practice screen lets through.
     pub(super) fn sync_engine(&mut self) {
         let options =
             ld_engine::LiveOptions { metronome: self.metronome, count_in_bars: self.settings.count_in_bars };
+        let run = self.practice.song.trainer.as_ref();
+        let speed = run.map(|r| r.next_sent.unwrap_or(r.speed));
+        let at_loop = run.is_some_and(|r| r.next_sent.is_some());
+        let only = self.heard_only();
         let project = &self.session.project;
-        let Some(run) = &mut self.practice.song.trainer else {
+        if speed.is_none() && only.is_empty() {
+            self.practice.song.sent = None;
             self.audio.sync(project, options, &mut self.plugins, false);
             return;
-        };
-        let speed = run.next_sent.unwrap_or(run.speed);
-        let current = run.built.as_ref().is_some_and(|(s, from, _)| *s == speed && from.same_content(project));
-        if !current {
-            run.built = Some((speed, project.clone(), project.with_song_speed(speed)));
         }
-        if let Some((_, _, sent)) = &run.built {
-            self.audio.sync(sent, options, &mut self.plugins, run.next_sent.is_some());
+        let wanted = (speed, only);
+        let current = self.practice.song.sent.as_ref().is_some_and(|(w, from, _)| *w == wanted && from.same_content(project));
+        if !current {
+            let mut sent = project.clone();
+            if let Some(speed) = wanted.0 {
+                sent.set_song_speed(speed);
+            }
+            if !wanted.1.is_empty() {
+                sent.hear_only(&wanted.1);
+            }
+            self.practice.song.sent = Some((wanted, project.clone(), sent));
+        }
+        if let Some((_, _, sent)) = &self.practice.song.sent {
+            self.audio.sync(sent, options, &mut self.plugins, at_loop);
         }
     }
 
@@ -276,7 +355,7 @@ pub(super) fn card(app: &mut App, ui: &mut Ui, locked: bool) {
             painter.text(ends.left_center(), Align2::LEFT_CENTER, end_text(trainer.from), theme::regular(12.0), t.dim);
             painter.text(ends.right_center(), Align2::RIGHT_CENTER, end_text(trainer.to), theme::regular(12.0), t.dim);
             painter.text(ends.center(), Align2::CENTER_CENTER, note, theme::regular(12.0), t.dim);
-            if run.is_some() {
+            if run.is_some() && !locked {
                 ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(Btn::quiet("Start over").height(28.0)).on_hover_text("Back to the first speed").clicked() {
                         app.practice.song.trainer = None;

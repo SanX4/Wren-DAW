@@ -380,6 +380,17 @@ impl Plugin for ClapPlugin {
         true
     }
 
+    /// A parameter event inside the block. (Added by Wren.)
+    fn set_param_at(&mut self, offset: usize, index: usize, value: f32) -> bool {
+        let (Some(pi), Some(&cid)) = (self.info.params.get(index), self.ids.get(index)) else { return false };
+        let v = pi.clamp(value);
+        if let Some(slot) = self.values.get_mut(index) {
+            *slot = v;
+        }
+        self.push(Event::Param { time: u32::try_from(offset).unwrap_or(u32::MAX), id: cid, value: f64::from(v) });
+        true
+    }
+
     fn param(&self, id: &str) -> Option<f32> {
         let i = self.info.params.iter().position(|p| p.id == id)?;
         self.values.get(i).copied()

@@ -252,8 +252,10 @@ impl App {
     /// place on the timeline as far as that can be told so far.
     fn takes_to_keep(&mut self) -> Vec<PendingTake> {
         let start = self.recording_start();
+        let speeds = self.trainer_speeds_so_far();
         let recording = self.recording_takes.iter().cloned().map(|mut take| {
             take.start = start.unwrap_or(take.start);
+            take.speeds = speeds.clone();
             take
         });
         self.loading_takes.iter().cloned().chain(recording).collect()

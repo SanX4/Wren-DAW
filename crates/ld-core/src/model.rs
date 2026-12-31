@@ -62,6 +62,9 @@ pub struct Project {
     /// Automation points move with the items over them. Off unless chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub automation_follows_items: bool,
+    /// Tracks recorded together, whose takes are comped together. Needs format 7.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub take_groups: Vec<Vec<TrackId>>,
     /// The user's own instrument sounds that its instruments use, so that they
     /// keep their names on a computer that does not have them. Needs format 7.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -85,6 +88,7 @@ impl Default for Project {
             markers: Vec::new(),
             song: None,
             automation_follows_items: false,
+            take_groups: Vec::new(),
             sounds: Vec::new(),
             next_id: 1,
         }
@@ -183,6 +187,9 @@ pub struct TrackSend {
     /// solo still apply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pre_fader: bool,
+    /// -1.0 is hard left. Needs format 7 when not centred.
+    #[serde(default, skip_serializing_if = "crate::keys::is_centre")]
+    pub pan: f32,
 }
 
 impl Default for Track {
@@ -437,6 +444,10 @@ pub struct FxSlot {
     /// mute and solo, so a muted track can still drive it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain: Option<TrackId>,
+    /// Where the key is taken and whether it is lined up. Needs format 7
+    /// unless as before.
+    #[serde(default, skip_serializing_if = "crate::KeyOptions::is_old")]
+    pub key: crate::KeyOptions,
     /// An instrument, which plays the track's notes. Only ever the first
     /// effect on a track.
     #[serde(default, skip_serializing_if = "is_false")]

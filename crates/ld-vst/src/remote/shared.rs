@@ -19,6 +19,9 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 
 /// Setting changes carried in one block. More wait for the next.
 pub const MAX_CHANGES: usize = 256;
+/// In a setting change, for one that is not at a place in the block: a change
+/// of the plugin's settings rather than automation.
+pub const NOT_IN_BLOCK: u32 = u32::MAX;
 /// Notes and controller moves carried in one block. More are dropped.
 pub const MAX_MIDI: usize = 512;
 
@@ -108,7 +111,9 @@ pub struct Block {
     pub change_count: u32,
     pub midi_count: u32,
     pub transport: TransportBlock,
-    pub changes: [(u32, f32); MAX_CHANGES],
+    /// Each change's setting by its place in the plugin's list, its value and
+    /// its place in the block, or [`NOT_IN_BLOCK`].
+    pub changes: [(u32, f32, u32); MAX_CHANGES],
     pub midi: [MidiEvent; MAX_MIDI],
     /// Left and right in and out, then the key's left and right.
     pub audio: [[f32; MAX_BLOCK]; 4],

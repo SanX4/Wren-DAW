@@ -2,12 +2,12 @@
 
 use crate::calibrate;
 use crate::follow::Follower;
-use crate::graph::{ClipNode, Delay, Graph, MidiEvent, SendNode, Stereo, Strip, TrackNode};
+use crate::graph::{ClipNode, Delay, Graph, KeyTap, MidiEvent, SendNode, Stereo, Strip, TrackNode};
 use crate::practice::{PracticeClick, PracticeSettings};
 use crate::shared::Shared;
 mod parallel;
 
-use ld_core::{FxId, InputRouting};
+use ld_core::{FxId, InputRouting, KeyFrom};
 use ld_dsp::Transport;
 use ld_dsp::util::smoothing_coefficient;
 use ld_media::Samples;
@@ -286,10 +286,14 @@ impl Processor {
                         self.release_notes();
                         // A graph waiting for this moment plays from its own
                         // loop's start.
+                        // Only this thread counts the wraps.
+                        let wraps = self.shared.loop_wraps.load(Relaxed) + 1;
                         if self.take_next_graph() {
                             self.position = self.graph.loop_samples.map_or(start, |(from, _)| from);
+                            self.shared.loop_switched_at.store(wraps, Relaxed);
                         }
-                        self.shared.loop_wraps.fetch_add(1, Release);
+                        // Released after, so that whoever sees this wrap sees the switch.
+                        self.shared.loop_wraps.store(wraps, Release);
                     }
                 }
                 if self.stopping && self.ramp <= 0.0 {
@@ -594,13 +598,13 @@ impl Processor {
         // there from the fader.
         let graph = &mut *self.graph;
         for track in &mut graph.tracks {
-            automate(&mut track.strip, &mut track.sends, position);
+            automate(&mut track.strip, &mut track.sends, position, 0);
             track.strip.gain = track.strip.target;
             for send in &mut track.sends {
                 send.gain = send.target;
             }
         }
-        automate(&mut graph.master, &mut [], position);
+        automate(&mut graph.master, &mut [], position, 0);
         graph.master.gain = graph.master.target;
         // A render is exact to the last bit: every effect runs all through it.
         for strip in graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master)) {
@@ -682,6 +686,8 @@ impl Processor {
         let held = self.held_by_keyboard();
         let resend = std::mem::take(&mut self.resend_live);
         let graph = &mut *self.graph;
+        // Standing still, plugins are given a setting only where it is.
+        let moving = if rolling { frames } else { 0 };
         // Tracks run in order, so whatever plays into a track is in its bus
         // before the track runs.
         for track in &mut graph.tracks {
@@ -689,7 +695,7 @@ impl Processor {
             let right = &mut self.track.right[..frames];
             left.fill(0.0);
             right.fill(0.0);
-            automate(&mut track.strip, &mut track.sends, self.position);
+            automate(&mut track.strip, &mut track.sends, self.position, moving);
             if rolling {
                 for clip in &track.clips {
                     let envelope = &self.envelope[..frames];
@@ -725,18 +731,19 @@ impl Processor {
                 let bus = &graph.buses[bus];
                 add(left, right, &bus.left[..frames], &bus.right[..frames]);
             }
+            // Keys are taken where each asks: before the effects, after
+            // them, or after the fader.
+            tap_keys(&mut track.keys, &mut graph.buses, KeyFrom::BeforeEffects, left, right, &mut self.copy);
             run_effects(&mut track.strip, &graph.buses, left, right, &transport);
-            // Keys and pre-fader sends are taken before the fader.
-            for key in &mut track.keys {
-                let bus = &mut graph.buses[key.bus];
-                pass_on(left, right, &mut self.copy, &mut key.delay, None, &mut bus.left[..frames], &mut bus.right[..frames]);
-            }
+            // Pre-fader sends are taken before the fader.
+            tap_keys(&mut track.keys, &mut graph.buses, KeyFrom::AfterEffects, left, right, &mut self.copy);
             for send in track.sends.iter_mut().filter(|s| s.pre_fader) {
                 let (to_left, to_right) = destination(&mut graph.buses, &mut self.mix, send.route.bus, frames);
                 let gains = Some((&mut send.gain, send.target, coefficient));
                 pass_on(left, right, &mut self.copy, &mut send.route.delay, gains, to_left, to_right);
             }
             run_fader(&mut track.strip, left, right, coefficient);
+            tap_keys(&mut track.keys, &mut graph.buses, KeyFrom::AfterFader, left, right, &mut self.copy);
             for send in track.sends.iter_mut().filter(|s| !s.pre_fader) {
                 let (to_left, to_right) = destination(&mut graph.buses, &mut self.mix, send.route.bus, frames);
                 let gains = Some((&mut send.gain, send.target, coefficient));
@@ -755,7 +762,7 @@ impl Processor {
             }
         }
 
-        automate(&mut self.graph.master, &mut [], self.position);
+        automate(&mut self.graph.master, &mut [], self.position, moving);
         let left = &mut self.mix.left[..frames];
         let right = &mut self.mix.right[..frames];
         run_effects(&mut self.graph.master, &self.graph.buses, left, right, &transport);
@@ -920,6 +927,15 @@ fn destination<'a>(buses: &'a mut [Stereo], mix: &'a mut Stereo, bus: Option<usi
     (&mut to.left[..frames], &mut to.right[..frames])
 }
 
+/// Adds a track's sound to the keys taken at `from`.
+fn tap_keys(keys: &mut [KeyTap], buses: &mut [Stereo], from: KeyFrom, left: &[f32], right: &[f32], copy: &mut Stereo) {
+    let frames = left.len();
+    for key in keys.iter_mut().filter(|k| k.from == from) {
+        let bus = &mut buses[key.bus];
+        pass_on(left, right, copy, &mut key.delay, None, &mut bus.left[..frames], &mut bus.right[..frames]);
+    }
+}
+
 /// Adds a copy of a track's sound into `to`, through `delay` and at a smoothed
 /// level if `gains` gives one (current, target, smoothing coefficient).
 fn pass_on(
@@ -962,15 +978,15 @@ fn smooth(samples: &mut [f32], gain: &mut f32, target: f32, coefficient: f32) {
 /// Sets what follows automation to its value at `position`, the timeline
 /// sample this block starts at. Fader, pan and send levels glide there like
 /// any fader move.
-fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
+fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64, frames: usize) {
     let Strip { automation, fx, target, .. } = strip;
     let Some(automation) = automation else { return };
     if automation.volume.is_some() || automation.pan.is_some() {
         *target = automation.gains(position);
     }
-    for (index, curve, level_db) in &automation.sends {
+    for (index, curve, level_db, pan) in &automation.sends {
         if let Some(send) = sends.get_mut(*index) {
-            send.target = [automation.send_gain(curve, *level_db, position); 2];
+            send.target = automation.send_gains(curve, *level_db, *pan, position);
         }
     }
     // Every value is in place before an effect is given them, so its first
@@ -981,6 +997,11 @@ fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
         if node.params[param.param] != value {
             node.params[param.param] = value;
             node.pending = true;
+        }
+    }
+    for plugin in &mut automation.plugins {
+        if let Some(node) = fx.get_mut(plugin.fx) {
+            plugin.deliver(node, position, frames);
         }
     }
     for node in fx.iter_mut().filter(|n| n.pending) {

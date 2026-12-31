@@ -6,6 +6,7 @@ mod assistant_link;
 mod assistants;
 mod audio;
 mod auto_write;
+mod take_lanes;
 mod automation;
 mod autosave;
 mod calibrate;
@@ -27,14 +28,18 @@ mod goal;
 mod hearing;
 pub(super) mod levels;
 mod piano;
+mod plugin_lanes;
 mod metronome;
 mod practice;
 mod song;
 mod sampler;
+mod song_replace;
 mod song_trainer;
 mod sounds;
 #[cfg(feature = "ui-test")]
 mod screenshot;
+#[cfg(feature = "ui-test")]
+mod screenshot_more;
 mod shortcuts;
 pub mod theme;
 mod toolbar;
@@ -754,7 +759,7 @@ impl App {
                     }
                     self.song_loaded(path, duration, channels, source_rate);
                 }
-                Purpose::Take { track, start, looped, punch } => {
+                Purpose::Take { track, start, looped, punch, speeds } => {
                     let lanes =|s: &Session| s.project.track(track).map_or(0, |t| t.takes.len());
                     let before = lanes(&self.session);
                     match punch {
@@ -762,7 +767,7 @@ impl App {
                             self.session.place_punch(path, duration, channels, source_rate, track, start, punch);
                         }
                         None => {
-                            self.session.place_take(path, duration, channels, source_rate, track, start, looped);
+                            self.session.place_take(path, duration, channels, source_rate, track, start, looped, &speeds);
                         }
                     }
                     // New takes are shown, to be comped.
@@ -777,12 +782,13 @@ impl App {
     /// Reads a finished recording back, to be put on its track.
     fn load_take(&mut self, take: PendingTake) {
         let PendingTake { track, start, looped, punch, .. } = take;
+        let speeds = take.speeds.clone();
         self.loader.request(Request {
             path: take.path.clone(),
             sample_rate: self.audio.rate(),
             mix_down: false,
             generation: self.generation,
-            purpose: Purpose::Take { track, start, looped, punch },
+            purpose: Purpose::Take { track, start, looped, punch, speeds },
             copy_to: self.copy_folder(),
         });
         self.loading_takes.push(take);
@@ -1082,8 +1088,9 @@ impl App {
         match started {
             Ok(()) => {
                 let project = &self.session.project;
-                self.recording_loop = project
-                    .loop_region
+                // As the engine plays it, at the Speed Trainer's speed.
+                self.recording_loop = self
+                    .heard_loop()
                     .filter(|_| project.loop_enabled && punch.is_none())
                     .map(|r| (r.start, r.end));
                 self.punching = punch.map(|(from, to)| Punch { from, to, running: false });
@@ -1094,7 +1101,7 @@ impl App {
                 self.recording_from = Some(from);
                 self.recording_audio = with_audio;
                 let looped = self.recording_loop.filter(|&(_, end)| from < end);
-                let pending = |(track, path)| PendingTake { track, path, start: from, looped, punch };
+                let pending = |(track, path)| PendingTake { track, path, start: from, looped, punch, speeds: Vec::new() };
                 self.recording_takes = wanted.into_iter().map(pending).collect();
                 self.midi_taken.clear();
                 self.view.resume_following();
@@ -1129,6 +1136,7 @@ impl App {
     }
 
     fn stop_recording(&mut self) {
+        let speeds = self.trainer_speeds();
         let from = self.recording_from.take();
         self.playing = false;
         let looped = self.recording_loop.take();
@@ -1136,7 +1144,7 @@ impl App {
         self.recording_takes.clear();
         let stopped_at = self.audio.controller.as_ref().map(|c| c.position());
         if std::mem::take(&mut self.recording_audio) {
-            self.stop_audio_recording(looped, punch);
+            self.stop_audio_recording(looped, punch, speeds);
         } else if let Some(controller) = &mut self.audio.controller {
             controller.stop();
         }
@@ -1145,7 +1153,7 @@ impl App {
         }
     }
 
-    fn stop_audio_recording(&mut self, looped: Option<(f64, f64)>, punch: Option<(f64, f64)>) {
+    fn stop_audio_recording(&mut self, looped: Option<(f64, f64)>, punch: Option<(f64, f64)>, speeds: Vec<f64>) {
         let (Some(io), Some(controller)) = (&mut self.audio.io, &mut self.audio.controller) else { return };
         let short_of_mark = punch.is_some_and(|(from, _)| controller.position() <= from);
         let offset = record_offset(&self.settings, io);
@@ -1165,7 +1173,7 @@ impl App {
                 }
                 for take in &result.takes {
                     let (track, path, start) = (take.track, take.path.clone(), result.start);
-                    self.load_take(PendingTake { track, path, start, looped, punch });
+                    self.load_take(PendingTake { track, path, start, looped, punch, speeds: speeds.clone() });
                 }
                 if result.dropped_frames > 0 {
                     let lost = result.dropped_frames as f64 / f64::from(result.sample_rate);
@@ -1530,7 +1538,7 @@ impl App {
         // On the Practice screen, an audio file is the song to practise.
         if self.screen == practice::Screen::Practice {
             match audio.iter().find(|p| has_extension(p, ld_media::IMPORT_EXTENSIONS)) {
-                Some(song) => self.open_song_file(song.clone()),
+                Some(song) => self.replace_song(song.clone()),
                 None => {
                     if let Some(path) = audio.first() {
                         self.report_error(format!("{} is not a supported audio file", path.display()));
@@ -1821,6 +1829,8 @@ impl App {
         // settings changed in them.
         let plugins = self.plugins.poll(&mut self.session.project);
         self.note_plugin_changes();
+        plugin_lanes::refresh(self);
+        plugin_lanes::write_moved(self);
 
         auto_write::after_frame(self, ctx.input(|i| i.pointer.any_down()));
         // A gesture ends when the pointer is up and no text is being typed.

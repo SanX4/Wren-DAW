@@ -600,6 +600,41 @@ impl Session {
     /// Part of the step under way.
     pub fn crossfade(&mut self, moved: &[ClipId]) {
         self.project.crossfade_overlaps(&self.baseline, moved);
+        self.project.crossfade_inside(&self.baseline, moved);
+    }
+
+    /// Crossfades the overlaps among `clips` that have none. Returns how many.
+    pub fn crossfade_existing(&mut self, clips: &[ClipId]) -> usize {
+        if self.project.overlaps_without_crossfade(clips) == 0 {
+            return 0;
+        }
+        self.begin("Crossfade overlaps");
+        let done = self.project.crossfade_existing(clips);
+        self.checkpoint();
+        done
+    }
+
+    /// Turns the selected audio items of one track into takes, and returns
+    /// the track. Nothing if they are not all audio on one track.
+    pub fn make_takes(&mut self) -> Option<TrackId> {
+        let track = self.takes_track()?;
+        let chosen: Vec<ClipId> = self.selection.iter().copied().collect();
+        self.begin("Turn into takes");
+        let playing = self.project.make_takes(track, &chosen);
+        self.selection = playing.into_iter().collect();
+        self.checkpoint();
+        Some(track)
+    }
+
+    /// The track whose items are all selected ones, if they are audio on one
+    /// track.
+    pub fn takes_track(&self) -> Option<TrackId> {
+        let mut tracks = self.selection.iter().map(|id| {
+            let (t, c) = self.project.locate_clip(*id)?;
+            (!self.project.tracks[t].clips[c].is_midi()).then(|| self.project.tracks[t].id)
+        });
+        let first = tracks.next()??;
+        tracks.all(|t| t == Some(first)).then_some(first)
     }
 
     /// Puts the copied items at the cursor. With `crossfade` they fade into
@@ -887,13 +922,13 @@ impl Session {
 
     /// Makes a loaded file the song to practise, with its own track, looped
     /// from the start. `false` if the file is too short to loop.
-    pub fn open_song(&mut self, path: PathBuf, duration: f64, channels: u16, sample_rate: u32) -> bool {
+    pub fn open_song(&mut self, path: PathBuf, duration: f64, channels: u16, sample_rate: u32, keep_loops: bool) -> bool {
         if duration < ld_core::song::MIN_SONG_LOOP {
             return false;
         }
         self.begin("Open song");
         let media = self.project.add_media(path, duration, channels, sample_rate);
-        let opened = self.project.open_song(media);
+        let opened = if keep_loops { self.project.replace_song_keeping_loops(media) } else { self.project.open_song(media) };
         self.selection.clear();
         self.cursor = 0.0;
         self.checkpoint();
@@ -955,6 +990,7 @@ impl Session {
     /// over audio already on the track, or round a loop (`looped`), it becomes
     /// takes; see [`Project::record_takes`].
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn place_take(
         &mut self,
         path: PathBuf,
@@ -964,6 +1000,7 @@ impl Session {
         track: TrackId,
         start: f64,
         looped: Option<(f64, f64)>,
+        speeds: &[f64],
     ) -> Option<ClipId> {
         if self.project.track(track).is_none() {
             // The track went while recording: the take gets a track of its own.
@@ -971,8 +1008,25 @@ impl Session {
         }
         self.begin("Record");
         let media = self.project.add_media(path, duration, channels, sample_rate);
-        let (passes, play) = ld_core::loop_passes(start, duration, looped);
+        // While the Speed Trainer ran, each time round was as long as the
+        // loop at its speed, and the song is left at the speed of the take
+        // that plays, so that the two still go together.
+        let laps = match looped {
+            Some((loop_start, _)) if !speeds.is_empty() => Some((loop_start, self.project.song_laps(speeds))),
+            _ => None,
+        };
+        let (passes, play) = match &laps {
+            Some((loop_start, laps)) => ld_core::lap_passes(start, duration, *loop_start, laps),
+            None => ld_core::loop_passes(start, duration, looped),
+        };
+        if let (Some((loop_start, laps)), Some(pass)) = (&laps, passes.get(play)) {
+            let round = ld_core::lap_of(start, *loop_start, laps, pass.offset);
+            if let Some(&speed) = speeds.get(round).or(speeds.last()) {
+                self.project.set_song_speed(speed);
+            }
+        }
         let id = self.project.record_takes(track, media, &passes, play);
+        self.project.group_recorded_with(track, media);
         if let Some(id) = id {
             self.selection = [id].into();
             self.selected_track = Some(track);
@@ -1001,6 +1055,7 @@ impl Session {
         self.begin("Punch in");
         let media = self.project.add_media(path, duration, channels, sample_rate);
         let id = self.project.record_takes(track, media, &[pass], 0);
+        self.project.group_recorded_with(track, media);
         if let Some(id) = id {
             self.selection = [id].into();
             self.selected_track = Some(track);
@@ -1012,14 +1067,14 @@ impl Session {
     /// Comps in the whole of each take in a lane.
     pub fn use_take(&mut self, track: TrackId, lane: usize) {
         self.begin("Use take");
-        self.project.use_take(track, lane);
+        self.project.use_take_together(track, lane);
         self.checkpoint();
     }
 
     /// Comps in a stretch of one take.
     pub fn comp(&mut self, track: TrackId, lane: usize, from: f64, to: f64) {
         self.begin("Comp takes");
-        self.project.comp(track, lane, from, to);
+        self.project.comp_together(track, lane, from, to);
         self.checkpoint();
     }
 
@@ -1394,7 +1449,7 @@ mod tests {
     fn a_take_that_starts_before_zero_is_trimmed() {
         let mut s = Session::new();
         let track = s.project.tracks[0].id;
-        let id = s.place_take("take.wav".into(), 2.0, 1, 48_000, track, -0.03, None).unwrap();
+        let id = s.place_take("take.wav".into(), 2.0, 1, 48_000, track, -0.03, None, &[]).unwrap();
         let clip = s.project.clip(id).unwrap();
         assert_eq!(clip.start, 0.0);
         assert!((clip.offset - 0.03).abs() < 1e-9 && (clip.length - 1.97).abs() < 1e-9);
@@ -1406,7 +1461,7 @@ mod tests {
     #[test]
     fn recording_over_a_clip_makes_takes_in_one_step() {
         let (mut s, track, _) = session_with_clip();
-        s.place_take("take.wav".into(), 2.0, 1, 48_000, track, 2.0, None).unwrap();
+        s.place_take("take.wav".into(), 2.0, 1, 48_000, track, 2.0, None, &[]).unwrap();
         assert_eq!(s.project.tracks[0].takes.len(), 2);
         assert_eq!(s.undo_label(), Some("Record"));
         s.comp(track, 0, 2.5, 3.0);
@@ -1444,7 +1499,7 @@ mod tests {
     fn a_loop_recording_becomes_one_take_per_time_round() {
         let mut s = Session::new();
         let track = s.project.tracks[0].id;
-        s.place_take("loop.wav".into(), 9.0, 1, 48_000, track, 1.0, Some((1.0, 4.0))).unwrap();
+        s.place_take("loop.wav".into(), 9.0, 1, 48_000, track, 1.0, Some((1.0, 4.0)), &[]).unwrap();
         let t = &s.project.tracks[0];
         assert_eq!(t.takes.len(), 3);
         assert_eq!((t.clips.len(), t.clips[0].offset), (1, 6.0), "the last time round plays");

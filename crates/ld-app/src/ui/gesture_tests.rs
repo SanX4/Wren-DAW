@@ -20,6 +20,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 mod auto_lanes;
+mod take_lanes;
+mod keys;
+mod plugin_lanes;
+mod practice_more;
 mod mixing;
 
 const RATE: u32 = 48_000;
@@ -377,7 +381,7 @@ fn first_take_plays(h: &Harness, time: f64) -> bool {
 fn takes_are_comped_by_dragging_or_clicking_in_their_lanes() {
     let (mut h, first, _, _) = Harness::new();
     let file = PathBuf::from("C:\\wren-test\\tone.wav");
-    h.app.session.place_take(file, 2.0, 1, RATE, first, 3.0, None).unwrap();
+    h.app.session.place_take(file, 2.0, 1, RATE, first, 3.0, None, &[]).unwrap();
     assert_eq!(h.app.session.project.tracks[0].takes.len(), 2);
     assert!(!first_take_plays(&h, 4.0), "the new take plays");
     h.app.view.takes_open.insert(first);
@@ -1607,7 +1611,7 @@ fn notes_being_recorded_are_in_the_recovery_copy() {
 fn a_take_being_recorded_is_named_in_the_recovery_copy() {
     let folder = crate::recovery::tests::TempDir::new();
     let (mut h, first, _, _) = with_autosave_in(&folder.0);
-    let take = PendingTake { track: first, path: folder.0.join("A-1.wav"), start: 2.0, looped: None, punch: None };
+    let take = PendingTake { track: first, path: folder.0.join("A-1.wav"), start: 2.0, looped: None, punch: None, speeds: Vec::new() };
     h.app.recording_takes = vec![take.clone()];
     h.app.recording_from = Some(2.0);
     h.app.recording_audio = true;
@@ -1625,7 +1629,7 @@ fn a_take_that_was_being_recorded_comes_back() {
     ld_media::write_wav(&file, &audio, ld_media::WavFormat::Pcm16).unwrap();
     let mut work = Project::default();
     let track = work.add_track("Guitar");
-    let take = PendingTake { track, path: file.clone(), start: 2.0, looped: None, punch: None };
+    let take = PendingTake { track, path: file.clone(), start: 2.0, looped: None, punch: None, speeds: Vec::new() };
     let mut slot = crate::recovery::Slot::new(&folder.0, None);
     slot.write(&work, None, &[take]).unwrap();
     drop(slot);
@@ -2316,7 +2320,7 @@ fn clean_up_keeps_what_a_recovery_copy_left_for_later_needs() {
     let mut slot = crate::recovery::Slot::new(&copies, None);
     let mut work = h.app.session.project.clone();
     work.add_media(imported.clone(), 1.0, 1, RATE);
-    let pending = PendingTake { track: work.tracks[0].id, path: take.clone(), start: 0.0, looped: None, punch: None };
+    let pending = PendingTake { track: work.tracks[0].id, path: take.clone(), start: 0.0, looped: None, punch: None, speeds: Vec::new() };
     slot.write(&work, h.app.session.path.as_deref(), &[pending]).unwrap();
     drop(slot);
     h.app.autosave = Some(autosave::Autosave::new(copies.clone(), None));

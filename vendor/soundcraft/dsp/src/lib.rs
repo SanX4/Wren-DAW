@@ -203,6 +203,17 @@ pub trait Plugin: Send {
     fn reset(&mut self);
     /// Sets a parameter (clamped into range; NaN becomes the default). `false` if `id` is unknown.
     fn set_param(&mut self, id: &str, value: f32) -> bool;
+    /// Sets the parameter at `index` in [`PluginInfo::params`] from `offset` samples into the
+    /// next block, for automation: several may come in one block, in order of `offset`. Unlike
+    /// `set_param` it is not a change of the plugin's settings to keep, so a host need not pass
+    /// it on to the plugin's editor. `false` if `index` is unknown. (Added by Wren.)
+    fn set_param_at(&mut self, offset: usize, index: usize, value: f32) -> bool {
+        let _ = offset;
+        match self.info().params.get(index) {
+            Some(param) => self.set_param(param.id, value),
+            None => false,
+        }
+    }
     fn param(&self, id: &str) -> Option<f32>;
     /// In-place processing of `channels` planar buffers each `frames` long.
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize);

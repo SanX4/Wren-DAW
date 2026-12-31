@@ -23,7 +23,8 @@ mod wire;
 pub use child::run_child_if_asked;
 
 use shared::{
-    Block, Event, Handle, KEYED, MAX_CHANGES, MAX_MIDI, Mapping, MidiEvent, NOTES_OFF, RESET, SIDECHAIN, SIDECHAIN_ON, TRANSPORT,
+    Block, Event, Handle, KEYED, MAX_CHANGES, MAX_MIDI, Mapping, MidiEvent, NOT_IN_BLOCK, NOTES_OFF, RESET, SIDECHAIN, SIDECHAIN_ON,
+    TRANSPORT,
     TransportBlock, Woken,
 };
 use soundcraft_dsp::{Plugin, PluginEditor, PluginInfo, PluginStateReader};
@@ -291,7 +292,7 @@ pub struct RemotePlugin {
     late_since: Option<Instant>,
     /// See [`Watch::missed`].
     missed: Arc<AtomicU64>,
-    changes: [(u32, f32); MAX_CHANGES],
+    changes: [(u32, f32, u32); MAX_CHANGES],
     change_count: usize,
     midi: [MidiEvent; MAX_MIDI],
     midi_count: usize,
@@ -455,7 +456,7 @@ pub fn start(request: &Request) -> Result<Started, String> {
         sent: 0,
         late_since: None,
         missed,
-        changes: [(0, 0.0); MAX_CHANGES],
+        changes: [(0, 0.0, NOT_IN_BLOCK); MAX_CHANGES],
         change_count: 0,
         midi: [MidiEvent::default(); MAX_MIDI],
         midi_count: 0,
@@ -603,7 +604,18 @@ impl Plugin for RemotePlugin {
     fn set_param(&mut self, id: &str, value: f32) -> bool {
         let Some(index) = self.info.params.iter().position(|p| p.id == id) else { return false };
         if self.change_count < MAX_CHANGES {
-            self.changes[self.change_count] = (index as u32, value);
+            self.changes[self.change_count] = (index as u32, value, NOT_IN_BLOCK);
+            self.change_count += 1;
+        }
+        true
+    }
+
+    fn set_param_at(&mut self, offset: usize, index: usize, value: f32) -> bool {
+        if index >= self.info.params.len() {
+            return false;
+        }
+        if self.change_count < MAX_CHANGES {
+            self.changes[self.change_count] = (index as u32, value, offset.min(ld_engine::MAX_BLOCK - 1) as u32);
             self.change_count += 1;
         }
         true

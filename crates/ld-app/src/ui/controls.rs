@@ -571,6 +571,20 @@ pub fn menu_under<R>(response: &Response, add: impl FnOnce(&mut Ui) -> R) {
         });
 }
 
+/// [`menu_under`] for a menu with a field to type in: a click inside does
+/// not close it, so each line closes it itself.
+pub fn menu_under_with_field<R>(response: &Response, add: impl FnOnce(&mut Ui) -> R) {
+    Popup::menu(response)
+        .style(egui::style::StyleModifier::new(menu_style))
+        .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, menu_config()))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(8.0)
+        .show(|ui| {
+            ui.set_min_width(150.0);
+            add(ui)
+        });
+}
+
 /// The menu on a right-click.
 pub fn context_menu<R>(response: &Response, add: impl FnOnce(&mut Ui) -> R) {
     Popup::context_menu(response)

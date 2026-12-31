@@ -175,7 +175,7 @@ fn switches_and_lists_of_built_in_effects_have_lanes_in_steps() {
     let fx = h.app.session.project.add_fx(Some(first), "gain", Default::default()).unwrap();
     h.app.session.checkpoint();
     let invert = AutoTarget::Param { fx, param: "invert".into() };
-    let offered = super::super::automation::targets(&h.app.session.project, Some(first));
+    let offered = super::super::automation::targets(&h.app.session.project, Some(first), &h.app.view.plugin_settings, &Default::default());
     assert!(offered.iter().any(|(t, name)| *t == invert && name == "Gain: Invert phase"), "{offered:?}");
     h.app.view.auto_shown.insert((Some(first), invert.clone()));
     h.settle();

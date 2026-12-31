@@ -71,6 +71,13 @@ fn busy_song(automated: bool) -> Fixture {
     assert!(f.project.set_fx_sidechain(compressor(&f.project, ids[8]), Some(ids[6])));
     let master_compressor = f.project.add_fx(None, "compressor", Default::default()).unwrap();
     assert!(f.project.set_fx_sidechain(master_compressor, Some(ids[6])));
+    // Keys taken at each point, one late through a plugin and lined up, and a
+    // panned send.
+    f.project.set_key_from(compressor(&f.project, ids[3]), ld_core::KeyFrom::BeforeEffects);
+    f.project.set_key_from(compressor(&f.project, ids[8]), ld_core::KeyFrom::AfterFader);
+    let gate = f.project.track(ids[2]).unwrap().fx.iter().find(|s| s.kind == "gate").unwrap().id;
+    assert!(f.project.set_fx_sidechain(gate, Some(ids[0])));
+    f.project.send_mut(ids[0], ids[3]).unwrap().pan = -0.5;
     if automated {
         for (time, value) in [(0.0, 0.2), (0.4, 0.9), (0.9, 0.4)] {
             for target in [AutoTarget::Volume, AutoTarget::Pan, AutoTarget::Send { target: ids[3] }] {

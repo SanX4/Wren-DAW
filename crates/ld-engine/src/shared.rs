@@ -35,6 +35,9 @@ pub struct Shared {
     pub(crate) callbacks: AtomicU64,
     /// Times the playhead has gone back round the loop since the engine started.
     pub(crate) loop_wraps: AtomicU64,
+    /// The value `loop_wraps` took when a graph waiting for the loop last took
+    /// over; 0 before any has.
+    pub(crate) loop_switched_at: AtomicU64,
     /// The loudest sample of each input channel since it was last asked for,
     /// as `f32` bits. These are never negative, so the bits order as the
     /// values do.
@@ -87,6 +90,7 @@ impl Default for Shared {
             count_in_beat: AtomicU32::new(0),
             callbacks: AtomicU64::new(0),
             loop_wraps: AtomicU64::new(0),
+            loop_switched_at: AtomicU64::new(0),
             input_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             practice_running: AtomicBool::new(false),
             practice_at_target: AtomicBool::new(false),
@@ -118,6 +122,16 @@ impl Shared {
     /// [`Controller::update_at_loop`]: crate::Controller::update_at_loop
     pub fn loop_wraps(&self) -> u64 {
         self.loop_wraps.load(Acquire)
+    }
+
+    /// The value [`Shared::loop_wraps`] took when a graph sent with
+    /// [`Controller::update_at_loop`] last took over going round the loop, or
+    /// 0 if none has: what the Speed Trainer goes by to know which time round
+    /// played at which speed.
+    ///
+    /// [`Controller::update_at_loop`]: crate::Controller::update_at_loop
+    pub fn loop_switched_at(&self) -> u64 {
+        self.loop_switched_at.load(Acquire)
     }
 
     /// Frames in the most recent output callback.

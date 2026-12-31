@@ -126,7 +126,11 @@ connection and is what loop checks and the engine's order are built on.
 - **Taps.** A track runs: own clips and input, then its bus, then its effects
   (a keyed effect reads its key bus through `Effect::process_keyed`). Keys and
   pre-fader sends are taken there, then the fader and pan, then post-fader sends
-  and the output.
+  and the output. `FxSlot::key` (`ld-core/src/keys.rs`, `KeyOptions`) can take a
+  key before the track's effects or after its fader instead; the default, after
+  its effects, is the point every key had before and is left out of the file.
+- **Send pan.** `Send::pan` (-1 to 1, left out of the file at 0) pans the copy
+  with the same law as the track's pan knob, after the send's level.
 - **Resting.** A strip of built-in effects stops running them (`Strip::rest`)
   once nothing has come in for longer than their tails plus half a second, no
   key or sustain pedal holds a note, and what comes out is silent (below about
@@ -141,7 +145,11 @@ connection and is what loop checks and the engine's order are built on.
 - **Plugin delay.** Each connection has its own delay line. Everything that
   reaches a track's bus, or the master, is held back to meet the latest arrival,
   and a track's own clips wait for its bus. A key is held back to meet the audio
-  at its effect; a key that arrives later cannot be helped. Monitored tracks are
+  at its effect. A key that arrives later is lined up only when
+  `KeyOptions::lined_up` is set, which a key chosen now gets and one from an
+  older file does not: then the keyed track's sound is held back at its start
+  (`graph.rs`, the arrivals) so that it meets the key at that effect, and what
+  it feeds waits for it as usual. Monitored tracks are
   never held back.
 - **Tails.** `Graph::tail_seconds` adds tails along each way to the master and
   takes the longest.
@@ -223,8 +231,25 @@ comp, and the engine, export and the item gestures only ever see that.
 - **Engine.** Looping now carries on while recording, so a loop recording is one
   continuous file. `RecordingResult::played_from` says whether the loop was
   reached.
+- **Recorded together.** `Project::take_groups` lists tracks whose takes were
+  recorded in one pass (`group_recorded_with`, from the recording's media).
+  `comp_together` and `use_take_together` comp the same stretch, at the same
+  lane number, on each of them, so the parts stay in step; a track can
+  `leave_take_group`.
+- **Turning items into takes.** `make_takes` (`ld-core/src/take_edit.rs`) moves
+  the chosen items each into a lane of its own and comps the first of them in,
+  so what was heard first is what plays. A take keeps its item's speed, pitch
+  and offset, and comping copies them into the comp.
+- **Editing a take.** `move_take`, `trim_take`, `split_take` and `delete_take`
+  change only the lane; the comp stays until it is comped again.
+  `ui/take_lanes.rs` gives a lane Alt+drag, edge trims and its menu.
+- **Crossfades.** `ld-core/src/crossfade.rs`. An item dropped wholly inside
+  another cuts that one in two around it, fading out where the inner one starts
+  and back in where it ends. `crossfade_existing` fades overlaps already in the
+  project, for the items chosen. Nothing here runs when a project is opened.
 - **File format.** Takes need format 4, so an earlier build refuses the file
-  rather than dropping the takes when it saves.
+  rather than dropping the takes when it saves. Take groups, keys taken
+  elsewhere or lined up, and panned sends need format 7.
 
 ## Recording an idea
 
@@ -331,7 +356,20 @@ they do for any clip.
   ahead. It sends that graph with `Controller::update_at_loop`: the processor
   holds it in `next_graph` and takes it at the loop wrap, on the loop's first
   sample, or at once when no loop is on. `Shared::loop_wraps` counts the wraps
-  the trainer goes by.
+  the trainer goes by. While recording, the trainer runs too: the engine says
+  how long the loop was each time round, and `lap_passes` cuts the recording
+  into one take per time round, each at the speed it was played.
+- **Short loops.** A loop may be as short as `MIN_SONG_LOOP` (0.1 s). One under
+  half a second, which older builds refused, needs format 7.
+- **Replacing the file.** `ui/song_replace.rs` asks whether a song's loops stay
+  when its file is replaced. Kept loops keep their times; one past the new
+  file's end goes.
+- **Only the song and the guitar.** A setting, not part of the project. While
+  it is on and the Practice screen shows, the graph sent to the engine is made
+  from a copy of the project with the song's track, the guitar track and armed
+  tracks soloed. The project is not changed.
+- **Songs list.** `Settings` keeps the last 200 songs practised; past twelve,
+  the menu gets a field to find one by name.
 
 ## MIDI
 
@@ -441,6 +479,25 @@ effects get it, and the engine rounds their values to whole steps.
   open until `let_go` when playing stops or writing is switched off.
 - **File format.** Automation needs format 4, like takes. Bends, steps, and
   points that move with items need format 7 (`automation_needs_format_7`).
+- **Plugin settings.** A lane can name a VST3 or CLAP plugin's setting:
+  `AutoTarget::Param` with the plugin's slot and the setting's id. Its height
+  is the setting's normalized travel (`ParamInfo::from_normalized`). The engine
+  (`ld-engine/src/plugin_auto.rs`, `PluginCurve`) gives the plugin the lane's
+  value at every 64th sample of the timeline (`PLUGIN_GRID`), at its offset
+  inside the block, and once at offset 0 after a jump; a value equal to the
+  last is not sent. The marks are the timeline's, not the block's, so playing
+  and export give the plugin the same values at the same samples whatever the
+  block sizes. `Effect::automate` passes them on: VST3 as points in the
+  setting's parameter queue (up to eight per block), CLAP as parameter events
+  at their time, and a plugin in its helper process gets the offset with each
+  change in the shared block. `PluginHost` marks a plugin with lanes as
+  automated: a setting that moves without the user then is not stored in the
+  project, makes no undo step and does not mark the project changed.
+  `ui/plugin_lanes.rs` keeps what running plugins said of their settings
+  (`View::plugin_settings`), for names and values; a lane of a plugin that is
+  missing or stopped keeps its points and shows the setting's id. Settings
+  moved in the plugin's window while writing are written as touches that end
+  half a second after the last move. Plugin lanes need format 7.
 
 ## The practice click
 

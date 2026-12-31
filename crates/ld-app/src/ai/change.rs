@@ -285,7 +285,7 @@ fn open_song(project: &mut Project, args: &Args, work: &mut Work) -> Done {
     let read = read::read_audio(&source, mix)?;
     let duration = read.source_duration;
     if duration < MIN_SONG_LOOP {
-        return Err(Failure::new("too_short", format!("The file is {duration:.2} seconds long. A song needs at least half a second.")));
+        return Err(Failure::new("too_short", format!("The file is {duration:.2} seconds long. A song needs at least a tenth of a second.")));
     }
     if read.file_channels > 2 && !args.has("channels") {
         work.warnings.push(format!(
@@ -412,7 +412,7 @@ fn check_ends(args: &Args, duration: f64, work: &mut Work) -> Result<(), Failure
         return Err(Failure::new("bad_value", "The loop must end after it starts."));
     }
     if to - from < MIN_SONG_LOOP || duration - from < MIN_SONG_LOOP {
-        work.warnings.push("A loop is at least half a second long, so it was made longer.".into());
+        work.warnings.push("A loop is at least a tenth of a second long, so it was made longer.".into());
     }
     Ok(())
 }

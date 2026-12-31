@@ -15,7 +15,7 @@ pub const COMP_CROSSFADE: f64 = 0.010;
 /// there are others.
 const SHORTEST_EXTRA_PASS: f64 = 1.0;
 /// Clips this close in alignment play the same audio at the same time.
-const SAME_PLACE: f64 = 1.0e-6;
+pub(crate) const SAME_PLACE: f64 = 1.0e-6;
 
 /// One stretch of a recording, placed on the timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,6 +73,57 @@ pub fn loop_passes(start: f64, duration: f64, looped: Option<(f64, f64)>) -> (Ve
             (passes, 0)
         }
     }
+}
+
+/// Like [`loop_passes`], for a loop whose length changed as it went round, as
+/// it does while the Speed Trainer runs: `laps` is how long the loop from
+/// `loop_start` was each time round, from the one the recording began in; the
+/// last goes on for any times round after. A lap is taken as at least
+/// [`MIN_CLIP_LENGTH`].
+pub fn lap_passes(start: f64, duration: f64, loop_start: f64, laps: &[f64]) -> (Vec<Pass>, usize) {
+    let lap = |i: usize| laps.get(i).or(laps.last()).copied().unwrap_or(0.0).max(MIN_CLIP_LENGTH);
+    let first_end = loop_start + lap(0);
+    if !(first_end - start > 0.0 && first_end - start < duration.max(0.0)) {
+        return loop_passes(start, duration, None);
+    }
+    let duration = duration.max(0.0);
+    // Each pass and whether it went the whole way round.
+    let mut passes: Vec<(Pass, bool)> = Vec::new();
+    let mut push = |from: f64, to: f64, at: f64, whole: bool| {
+        let skip = (-at).max(0.0);
+        let (from, at) = (from + skip, at + skip);
+        if to - from >= MIN_CLIP_LENGTH {
+            passes.push((Pass { start: at, offset: from, length: to - from }, whole && at <= loop_start + SAME_PLACE));
+        }
+    };
+    let first = first_end - start;
+    push(0.0, first, start, true);
+    let (mut from, mut round) = (first, 1);
+    while from < duration - SAME_PLACE {
+        let length = lap(round);
+        let to = (from + length).min(duration);
+        push(from, to, loop_start, to - from >= length - SAME_PLACE);
+        from = to;
+        round += 1;
+    }
+    if passes.len() > 1 && passes.last().is_some_and(|(p, whole)| !whole && p.length < SHORTEST_EXTRA_PASS) {
+        passes.pop();
+    }
+    let play = passes.iter().rposition(|(_, whole)| *whole).unwrap_or(passes.len().saturating_sub(1));
+    (passes.into_iter().map(|(p, _)| p).collect(), play)
+}
+
+/// Which time round, counted from 0, the part of a recording from `offset`
+/// seconds into the file was made in, with laps as [`lap_passes`] takes them.
+pub fn lap_of(start: f64, loop_start: f64, laps: &[f64], offset: f64) -> usize {
+    let lap = |i: usize| laps.get(i).or(laps.last()).copied().unwrap_or(0.0).max(MIN_CLIP_LENGTH);
+    let mut ends = loop_start + lap(0) - start;
+    let mut round = 0;
+    while ends <= offset + SAME_PLACE {
+        round += 1;
+        ends += lap(round);
+    }
+    round
 }
 
 /// The part of a recording that a punch-in from `from` to `to` keeps, or none
@@ -177,7 +228,7 @@ impl Project {
     }
 
     /// The first take lane with nothing between `a` and `b`, added if needed.
-    fn free_lane(&mut self, t: usize, a: f64, b: f64) -> usize {
+    pub(crate) fn free_lane(&mut self, t: usize, a: f64, b: f64) -> usize {
         let takes = &mut self.tracks[t].takes;
         let busy = |lane: &TakeLane| lane.clips.iter().any(|c| c.start < b && c.end() > a);
         match takes.iter().position(|lane| !busy(lane)) {
@@ -524,6 +575,30 @@ mod tests {
         assert_eq!((track.clips[0].start, track.clips[0].offset), (0.0, 8.0), "the last time round plays");
         assert_eq!(track.heard_parts(2), vec![(0.0, 4.0)]);
         assert!(track.heard_parts(0).is_empty(), "same file, other place in it");
+    }
+
+    #[test]
+    fn laps_of_different_lengths_each_make_a_pass() {
+        // The same lap every time cuts as a loop does.
+        for (start, duration) in [(0.0, 12.0), (1.0, 10.5), (-0.5, 9.0), (0.0, 13.5)] {
+            assert_eq!(lap_passes(start, duration, 0.0, &[4.0]), loop_passes(start, duration, Some((0.0, 4.0))), "{start} {duration}");
+        }
+        // Slow, then faster: each time round as long as the loop was then.
+        let (passes, play) = lap_passes(0.0, 12.0, 0.0, &[4.0, 3.0, 2.5]);
+        let cut: Vec<(f64, f64, f64)> = passes.iter().map(|p| (p.start, p.offset, p.length)).collect();
+        assert_eq!(cut, [(0.0, 0.0, 4.0), (0.0, 4.0, 3.0), (0.0, 7.0, 2.5), (0.0, 9.5, 2.5)]);
+        assert_eq!(play, 3, "the last whole time round");
+        // Stopped part of the way round a lap: that lap is not whole.
+        let (passes, play) = lap_passes(0.0, 9.0, 0.0, &[4.0, 3.0, 2.5]);
+        assert_eq!(passes.last().unwrap().length, 2.0);
+        assert_eq!(play, 1);
+        // Started inside the loop.
+        let (passes, _) = lap_passes(1.0, 6.0, 0.0, &[4.0, 3.0]);
+        assert_eq!((passes[0].start, passes[0].length), (1.0, 3.0));
+        assert_eq!((passes[1].start, passes[1].offset, passes[1].length), (0.0, 3.0, 3.0));
+        let laps = [4.0, 3.0, 2.5];
+        let rounds: Vec<usize> = [0.0, 3.9, 4.0, 7.0, 9.5, 12.0].iter().map(|&o| lap_of(0.0, 0.0, &laps, o)).collect();
+        assert_eq!(rounds, [0, 0, 1, 2, 3, 4]);
     }
 
     #[test]

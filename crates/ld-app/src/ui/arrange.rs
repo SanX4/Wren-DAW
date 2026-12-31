@@ -1,8 +1,9 @@
 //! The timeline: ruler, track lanes, clips and the gestures that edit them.
 
 use super::automation::{self, LaneKey};
+use super::plugin_lanes::KnownSettings;
 use super::toolbar::{GAP, MARGIN};
-use super::{Action, App, auto_write, controls, theme, tracks};
+use super::{Action, App, auto_write, controls, take_lanes, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -57,6 +58,8 @@ pub struct View {
     /// Automation lanes asked for, and lanes with points that were hidden.
     /// See [`automation::is_shown`].
     pub auto_shown: HashSet<LaneKey>,
+    /// What running plugins have said of their settings, for their lanes.
+    pub plugin_settings: KnownSettings,
     pub auto_hidden: HashSet<LaneKey>,
     /// Each track's place and the lanes under it. Worked out at the start of
     /// each frame.
@@ -100,6 +103,7 @@ impl Default for View {
             vertical_bar: Rect::NOTHING,
             takes_open: HashSet::new(),
             auto_shown: HashSet::new(),
+            plugin_settings: KnownSettings::new(),
             auto_hidden: HashSet::new(),
             rows: Vec::new(),
             master: Vec::new(),
@@ -141,12 +145,12 @@ impl View {
             let hidden = project.is_hidden(track.id);
             let takes = if self.takes_open.contains(&track.id) && !hidden { track.takes.len() } else { 0 };
             let autos =
-                if hidden { Vec::new() } else { automation::visible(&self.auto_shown, &self.auto_hidden, project, Some(track.id)) };
+                if hidden { Vec::new() } else { automation::visible(&self.auto_shown, &self.auto_hidden, project, Some(track.id), &self.plugin_settings) };
             let row = Row { top, takes, autos, hidden, depth: project.depth(track.id) };
             top += self.row_height(&row);
             self.rows.push(row);
         }
-        self.master = automation::visible(&self.auto_shown, &self.auto_hidden, project, None);
+        self.master = automation::visible(&self.auto_shown, &self.auto_hidden, project, None, &self.plugin_settings);
     }
 
     fn row_height(&self, row: &Row) -> f32 {
@@ -276,7 +280,7 @@ impl View {
     }
 
     /// The track row and take lane under `y`, if it is in a take lane.
-    fn take_lane_at(&self, y: f32) -> Option<(usize, usize)> {
+    pub(super) fn take_lane_at(&self, y: f32) -> Option<(usize, usize)> {
         let row = usize::try_from(self.row_at(y)).ok()?;
         let lanes = self.open_lanes(row);
         let into = y - self.row_top(row) - self.track_height;
@@ -391,7 +395,12 @@ pub enum Drag {
     },
     /// Swipes across a take lane, comping in what it passes over. `before` is
     /// the comp as it was, so each step of the swipe starts from it.
-    Comp { track: TrackId, lane: usize, anchor: f64, to: f64, before: Vec<Clip> },
+    Comp { track: TrackId, lane: usize, anchor: f64, to: f64, before: Vec<(TrackId, Vec<Clip>)> },
+    /// Moves a take in its lane: `anchor` is the time first pressed, `from`
+    /// where the take began.
+    TakeMove { track: TrackId, lane: usize, clip: ClipId, anchor: f64, from: f64 },
+    /// Trims a take in its lane, at its start or its end.
+    TakeTrim { track: TrackId, lane: usize, clip: ClipId, start: bool },
     /// Moves a point of an automation lane.
     Point { owner: Option<TrackId>, target: AutoTarget, index: usize },
     /// Moves the chosen points of a lane together: `index` is the one held,
@@ -868,8 +877,8 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
         if let Some(p) = response.hover_pos() {
             if let Some((_, zone)) = hit_test(&app.view, &app.session.project, p) {
                 ui.ctx().set_cursor_icon(cursor_for(zone));
-            } else if take_hit(&app.view, &app.session.project, p).is_some_and(|h| h.2.is_some()) {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            } else if let Some(icon) = take_lanes::cursor(app, p) {
+                ui.ctx().set_cursor_icon(icon);
             }
         }
     }
@@ -939,6 +948,9 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
         }
         if response.secondary_clicked() {
             app.session.selected_track = Some(track);
+            if let Some(p) = pointer {
+                app.session.cursor = app.snapped(app.view.time(p.x), modifiers.shift);
+            }
             app.menu_clip = None;
             app.menu_auto = None;
             app.menu_take = Some((track, lane, clip));
@@ -1018,6 +1030,11 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         }
         if with_key(app, ui, "Delete", Action::Delete) {
             app.session.delete_selection();
+        }
+        let takes = app.session.takes_track().is_some();
+        let line = controls::menu_item(ui, "Turn into takes", "", takes);
+        if line {
+            take_lanes::turn_into_takes(app);
         }
         ui.separator();
         if item(ui, "Reset item volume") {
@@ -1133,6 +1150,9 @@ pub(super) fn take_menu(app: &mut App, ui: &mut Ui, track: TrackId, lane: usize,
         app.session.use_take(track, lane);
     }
     ui.separator();
+    let at = app.session.cursor;
+    take_lanes::menu(app, ui, track, lane, at, clip);
+    ui.separator();
     if item(ui, "Delete this take") {
         app.session.delete_take(track, lane);
     }
@@ -1149,13 +1169,7 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
         return;
     }
     let anchor_time = app.view.time(origin.x);
-    if let Some((track, lane, _)) = take_hit(&app.view, &app.session.project, origin) {
-        let Some(before) = app.session.project.track(track).map(|t| t.clips.clone()) else { return };
-        let anchor = app.snapped(anchor_time, modifiers.shift);
-        app.session.selection.clear();
-        app.session.selected_track = Some(track);
-        app.session.begin("Comp takes");
-        app.drag = Some(Drag::Comp { track, lane, anchor, to: anchor, before });
+    if take_lanes::start_drag(app, origin, modifiers) {
         return;
     }
     let Some((clip, zone)) = hit_test(&app.view, &app.session.project, origin) else {
@@ -1264,14 +1278,9 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         app.drag = Some(drag);
         return;
     }
-    if let Drag::Comp { track, lane, anchor, to, before } = &mut drag {
-        // Each step starts again from the comp as it was, so swiping back undoes.
-        if let Some(t) = app.session.project.track_mut(*track) {
-            t.clips = before.clone();
-        }
-        *to = snapped;
-        app.session.project.comp(*track, *lane, *anchor, snapped);
+    if take_lanes::owns(&drag) {
         app.drag = Some(drag);
+        take_lanes::update_drag(app, pointer, free);
         return;
     }
     match &drag {
@@ -1335,6 +1344,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         }
         Drag::Select { anchor } => app.session.set_loop(*anchor, snapped),
         Drag::Box { .. } | Drag::Comp { .. } | Drag::Point { .. } | Drag::Points { .. } | Drag::Bend { .. } | Drag::PointBox { .. } => {}
+        Drag::TakeMove { .. } | Drag::TakeTrim { .. } => {}
     }
     app.drag = Some(drag);
 }

@@ -229,3 +229,48 @@ own program may not ask, and the name it gives is only a label. What it may do i
 that something added later does not become reachable by accident. Recording, arming, inputs and plugins are
 not on it: the user decides when the microphone opens, and plugin windows and settings need a person.
 Undo and redo stay Wren's own, so that going back is the user's. A list of changes is one step.
+
+## 41. A key from an older song keeps its point and its timing
+A key (sidechain) can now be taken before its track's effects or after its fader, and lined up with the
+audio it drives when plugin delay makes it late. A key saved before these existed is taken after its
+track's effects and is not lined up, as it always was, and neither is written into its file, so an older
+song sounds as it did and is saved in its old format. A key chosen now is lined up, because a ducking
+effect that acts late is the more surprising result. Lining up holds the keyed track back at its start
+rather than inside it, so that the track stays one piece of delay that the rest of the routing knows.
+
+## 42. Takes recorded together are comped together, and a track can leave
+Tracks armed and recorded in one pass, such as two microphones on one cabinet, are comped together, so
+that picking a part on one cannot leave the others out of step and out of phase. The group is saved, and
+a track can leave it from its take lane's menu. Editing a take in its own lane changes only the take:
+what plays is the comp, and it is changed only by comping again, so no edit can silently change the
+song. A take keeps its speed and pitch, and comping copies them.
+
+## 43. Crossfades for overlaps are made only when asked
+An item dropped wholly inside another cuts that one around it, with fades at both ends, as comping does.
+Overlaps that are already in a project are faded only by Edit > Crossfade overlapping items, for the
+items chosen, and never when a project is opened, because opening a song must not change how it sounds.
+
+## 44. The pan of a send is after its level, with the track's pan law
+A send's pan places its copy the way the track's pan knob places the track, so that a send at the centre
+sounds as a send did before, and is not written. It has no lane yet: the send's level does.
+
+## 45. Practice: short loops, kept loops, the trainer while recording, and hearing less
+A loop may be as short as a tenth of a second; one under half a second, which older builds refused, makes
+the file format 7. Replacing a song's file asks whether its loops stay, because a better recording of the
+same song wants them and another song does not. The Speed Trainer runs while recording, and the
+recording is cut into one take for each time round, each at the speed it was played, from what the engine
+reports, never from timing on the screen. Hearing only the song and the guitar is a setting and solos a
+copy of the project sent to the engine, so the project's own mute and solo never change. The Songs
+menu keeps the last 200 songs and finds them by name.
+
+## 46. Automation of a plugin's settings is on a fixed grid of the timeline
+A plugin is given its lane's value at every 64th sample of the timeline, at its place in the block, and
+once at the start after a jump. The grid belongs to the timeline, not to the blocks the sound card asks
+for, so playing and export give a plugin the same values at the same samples, and the two agree. A value
+that has not changed is not sent. VST3 gets them as parameter points, CLAP as parameter events, and a
+plugin in its helper process gets the place with each value. A setting moved by automation is not the
+user's: it is not stored in the project, makes no undo step and does not mark the project changed, so
+automation and the project's copy of the settings do not fight. A lane is kept with its points when its
+plugin is missing, restarted or crashed, and is named by the setting's id until the plugin runs again.
+Mute and solo cannot be automated: solo changes which tracks are heard across the project, which is more
+than a setting of one track.

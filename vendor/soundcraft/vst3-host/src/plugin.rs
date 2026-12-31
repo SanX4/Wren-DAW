@@ -46,6 +46,8 @@ pub struct Vst3Plugin {
     midi_map: Vec<Option<u32>>,
     /// Controller points for the next block: (time, param id, normalized value). Bounded.
     controls: Vec<(u32, u32, f64)>,
+    /// Automation points for the next block, like `controls`. Bounded. (Added by Wren.)
+    automation: Vec<(u32, u32, f64)>,
     inputs: BusBuffers,
     outputs: BusBuffers,
     has_input: bool,
@@ -97,6 +99,7 @@ impl Vst3Plugin {
             notes: Vec::with_capacity(EVENT_CAP),
             midi_map: Vec::new(),
             controls: Vec::with_capacity(EVENT_CAP),
+            automation: Vec::with_capacity(EVENT_CAP),
             inputs: BusBuffers::new(&[], 0),
             outputs: BusBuffers::new(&[], 0),
             has_input: false,
@@ -211,7 +214,7 @@ impl Vst3Plugin {
                 e.set_time(last);
             }
         }
-        for c in &mut self.controls {
+        for c in self.controls.iter_mut().chain(&mut self.automation) {
             c.0 = c.0.min(last);
         }
         let mut start = 0usize;
@@ -237,6 +240,7 @@ impl Vst3Plugin {
                 outputs: &mut self.outputs,
                 params: &self.pending,
                 controls: &self.controls,
+                automation: &self.automation,
                 notes,
                 offset,
                 project_time: self.position,
@@ -255,6 +259,7 @@ impl Vst3Plugin {
             start += n;
         }
         self.controls.clear();
+        self.automation.clear();
     }
 
     /// Inserts keeping the queue time-sorted; drops the event when the queue is full (never
@@ -363,6 +368,7 @@ impl Plugin for Vst3Plugin {
         // on the next block instead of sounding on while the host forgets them.
         keep_releases(&mut self.notes);
         self.controls.clear();
+        self.automation.clear();
         self.all_notes_off();
         self.held = [false; 128];
         // Delay lines and pitch shifters keep what they heard until this.
@@ -384,6 +390,20 @@ impl Plugin for Vst3Plugin {
             e.1 = n;
         } else if self.pending.len() < self.pending.capacity() {
             self.pending.push((vid, n));
+        }
+        true
+    }
+
+    /// A point in the block, without telling the editor: automation is no edit. (Added by Wren.)
+    fn set_param_at(&mut self, offset: usize, index: usize, value: f32) -> bool {
+        let (Some(pi), Some(&vid)) = (self.info.params.get(index), self.ids.get(index)) else { return false };
+        let v = pi.clamp(value);
+        if let Some(slot) = self.values.get_mut(index) {
+            *slot = v;
+        }
+        let Some(n) = self.normalized_from_plain(index, v) else { return true };
+        if self.automation.len() < self.automation.capacity() {
+            self.automation.push((u32::try_from(offset).unwrap_or(u32::MAX), vid, n));
         }
         true
     }
