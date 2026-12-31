@@ -60,6 +60,18 @@ cannot detect locks or I/O, so check those in review.
   (at most half a minute) is held, to find where it falls silent. `run` holds the
   whole mix and is for tests and the three-hour check; both give the same samples.
   WAV is limited to 4 GB (`ExportFormat::check_length`); FLAC and MP3 have no limit.
+- **Nothing that is a user's own is ever moved, overwritten or removed to make a new
+  project.** Unpacking (`ld_core::pack`), giving an old project its folders and copying
+  found files in only create new files (`create_new`) in a folder that did not exist,
+  and take back what they made if they fail. A pack's names are never paths: files get
+  names Wren makes. A pack is not compressed and its claims are checked against its own
+  length first, so it cannot write more than it is.
+- **A project's folder holds nothing of Wren's while it is open**, apart from a take being
+  recorded: the open-project mark is in the settings folder (`on_disk::keep_marks_in`), so
+  Windows can rename the folder. Saving where the folder has gone is refused, not remade.
+- **`Media::fingerprint`** is a hint to find a renamed file (`ld_core::fingerprint`), written
+  when the project is saved and not part of an undo step. A file found by it is the one
+  with the same length and bytes in sixteen places.
 - **IDs are never reused**, including after undo.
 - **Effect and parameter keys are saved in project files.** Never rename one.
 - **Unknown effects survive.** A build that lacks an effect passes audio through

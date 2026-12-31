@@ -215,7 +215,12 @@ impl App {
         }
         self.capture_plugins();
         self.session.checkpoint();
-        let base = song_project_name(&file);
+        self.offer_folders(&file);
+    }
+
+    /// The window that names the new folder for the project saved at `file`.
+    pub(super) fn offer_folders(&mut self, file: &std::path::Path) {
+        let base = song_project_name(file);
         let purpose = Purpose::Save { collect: true, then: None, folders: true };
         self.dialog = Some(Dialog::NewProject(Form::called(purpose, self.projects_dir(), &base)));
     }

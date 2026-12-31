@@ -450,6 +450,12 @@ pub(super) struct CopyFound {
     all: usize,
 }
 
+impl CopyFound {
+    pub(super) fn new(found: Vec<PathBuf>, all: usize) -> Self {
+        CopyFound { found, all }
+    }
+}
+
 impl App {
     /// After files were found again: asks whether to copy those that lie
     /// outside the project's folder into it. Nothing is asked about a project
@@ -459,7 +465,7 @@ impl App {
         let path = self.session.path.clone()?;
         let outside = files::outside(&self.session.project, &ProjectFolder::of(&path));
         let found: Vec<PathBuf> = outside.iter().filter(|p| found.contains(p)).cloned().collect();
-        (!found.is_empty()).then(|| Dialog::CopyFound(CopyFound { found, all: outside.len() }))
+        (!found.is_empty()).then(|| Dialog::CopyFound(CopyFound::new(found, outside.len())))
     }
 }
 

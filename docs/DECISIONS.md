@@ -182,3 +182,38 @@ files come down to one, on every key and with no loop, goes back to being saved 
 (`FxSlot::sample`) with its Root note, so that a song which uses none of this opens in an older build
 as it did. Each file is one of the project's files like the single one, so collecting, finding missing
 files and clean-up treat them all the same.
+
+## 32. A recovery copy follows changes within a quarter of a second, at a cost it limits
+A change used to reach the recovery copy a second later, and plugins were asked for settings they changed
+without saying so every half minute. Looking at the project costs time that grows with its size, so the next look
+waits ten times as long as the last one took (never less than a quarter of a second), and writing is still on its
+own thread. Plugin settings are read every five seconds while nothing plays, when reading cannot come between a
+plugin and the sound, and every half minute while something does.
+
+## 33. A renamed audio file is found by what is in it, remembered in the project
+The project file keeps a fingerprint for each audio file (`Media::fingerprint`): its length, and a hash of the file
+whole if it is up to a megabyte and otherwise of sixteen pieces of 64 KB spread across it. It is written when the
+project is saved, from the file if it is there and from the project if it is not, so a file that is lost keeps
+the one it had. It is a hint, so it needs no new format: a build that does not know it ignores it. It is left
+out of undo steps and of what counts as a change. A search prefers a file with the fingerprint to one that only
+has the name, and takes no file by contents alone that has another length. Sixteen pieces are not the whole file:
+two files that differ only where none of them looks would be taken for one.
+
+## 34. A pack is not compressed, and its names are never used as paths
+A packed song is the project and its files one after the other, each followed by a number that stands for it.
+Unpacking makes the folder itself and gives every file a name of its own from what the pack calls it: the last part
+after `/` or `\`, without what Windows forbids, never a device name, never one that differs from another only in
+letter case, with an extension Wren does not know changed to `.audio`. A file is created only if there is none
+of that name, so nothing is written over. Because nothing is compressed, a pack that claims more than its own
+length is refused before anything is written, and what is written is never more than the pack. A new folder is
+the only thing that can be made: a failure removes the files it made and the empty folders, and never a folder
+that was there.
+
+## 35. Where a project is open is not marked in its folder
+The mark that tells another Wren a project is open was a file beside the project, which Windows will not let
+anyone rename the folder around. It is now a file in Wren's settings folder, named after the project's full path in
+lower case, so renaming a project's folder in Windows works while it is open. It is a file held open and removed
+by Windows when the program ends, as before. A take being recorded is a file in the folder held open, and is
+the one thing that still stops the rename, which is what keeps a recording safe. A project that is saved where its
+folder has gone is not saved, and the message says to use Save as, because making the folders again would leave
+a project with none of its audio.
