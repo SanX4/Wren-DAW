@@ -7,6 +7,7 @@ use super::{App, theme};
 use crate::session::Relink;
 use eframe::egui::{self, Id, RichText};
 use ld_core::home::ProjectFolder;
+use ld_core::fingerprint::{self, Fingerprint};
 use ld_core::{Media, files};
 use ld_media::{IMPORT_EXTENSIONS, Probe, probe};
 use std::collections::HashSet;
@@ -287,9 +288,19 @@ impl App {
         let missing = self.lost_files();
         let names: HashSet<String> = missing.iter().filter_map(|m| files::search_name(&m.path)).collect();
         let candidates = files::find_by_name(&folder, &names);
+        // What a file holds says more than its name: a file under another name
+        // that holds what was lost is the one, and one with the name but other
+        // contents is not taken in its place.
+        let wanted: HashSet<Fingerprint> = missing.iter().filter_map(|m| m.fingerprint).collect();
+        let by_contents = if wanted.is_empty() { Default::default() } else { fingerprint::find(&folder, &wanted) };
         let mut links = Vec::new();
         let mut unlike = 0;
         for lost in &missing {
+            let same = lost.fingerprint.and_then(|print| by_contents.get(&print)).and_then(|found| found.first());
+            if let Some(path) = same {
+                links.push(Relink { from: lost.path.clone(), to: path.clone(), differs: None });
+                continue;
+            }
             let Some(found) = files::search_name(&lost.path).and_then(|name| candidates.get(&name)) else { continue };
             let probed: Vec<_> = found.iter().filter_map(|p| Some((p, likeness(lost, &probe(p).ok()?)))).collect();
             // Without a full header to go by, a name is enough only if no
@@ -325,6 +336,7 @@ impl App {
         if links.is_empty() {
             return;
         }
+        self.found_files.extend(links.iter().map(|l| l.to.clone()));
         for link in &links {
             self.failed.remove(&link.from);
             self.failed.remove(&link.to);
@@ -382,7 +394,7 @@ pub(super) fn missing_files(app: &mut App, ctx: &egui::Context, mut form: Missin
             ui.label(RichText::new(note).color(theme::c().warn));
         }
         controls::footer(ui, |ui| {
-            if ui.add(Btn::main("Search a folder...")).on_hover_text("Looks for them by name, in folders inside it too").clicked() {
+            if ui.add(Btn::main("Search a folder...")).on_hover_text("Looks for them by name and by what is in them, in folders inside it too").clicked() {
                 choice = Some(Choice::Search);
             }
             if ui.add(Btn::soft("Look again")).on_hover_text("After plugging a drive back in, say").clicked() {
@@ -396,7 +408,7 @@ pub(super) fn missing_files(app: &mut App, ctx: &egui::Context, mut form: Missin
     let choice = choice.or_else(|| modal.should_close().then_some(Choice::Close));
     let note = match choice {
         None => return Some(Dialog::Missing(form)),
-        Some(Choice::Close) => return None,
+        Some(Choice::Close) => return app.offer_copy_of_found(),
         Some(Choice::Find(lost)) => {
             let mut picker = rfd::FileDialog::new()
                 .set_title(format!("Find {}", file_name(&lost)))
@@ -425,7 +437,82 @@ pub(super) fn missing_files(app: &mut App, ctx: &egui::Context, mut form: Missin
         Some(note) => app.report_error(note),
         None => app.info("All the files are found."),
     }
-    None
+    app.offer_copy_of_found()
+}
+
+// ---- copying what was found ----------------------------------------------
+
+/// The question whether to copy found files into the project.
+pub(super) struct CopyFound {
+    /// The files found, outside the project's folder.
+    found: Vec<PathBuf>,
+    /// All the files the song plays from outside it, which copying takes in.
+    all: usize,
+}
+
+impl CopyFound {
+    pub(super) fn new(found: Vec<PathBuf>, all: usize) -> Self {
+        CopyFound { found, all }
+    }
+}
+
+impl App {
+    /// After files were found again: asks whether to copy those that lie
+    /// outside the project's folder into it. Nothing is asked about a project
+    /// without a folder yet, nor twice about the same files.
+    pub(super) fn offer_copy_of_found(&mut self) -> Option<Dialog> {
+        let found = std::mem::take(&mut self.found_files);
+        let path = self.session.path.clone()?;
+        let outside = files::outside(&self.session.project, &ProjectFolder::of(&path));
+        let found: Vec<PathBuf> = outside.iter().filter(|p| found.contains(p)).cloned().collect();
+        (!found.is_empty()).then(|| Dialog::CopyFound(CopyFound::new(found, outside.len())))
+    }
+}
+
+pub(super) fn copy_found(app: &mut App, ctx: &egui::Context, offer: CopyFound) -> Option<Dialog> {
+    #[derive(PartialEq)]
+    enum Answer {
+        Copy,
+        Leave,
+    }
+    let mut answer = None;
+    let modal = controls::modal(Id::unique("copy-found")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.heading("Copy the found files into the project?");
+        ui.label(format!(
+            "{} outside the project's folder. The song stops playing it if it is moved or renamed again.",
+            if offer.found.len() == 1 { "One of the files you found is" } else { "Some of the files you found are" }
+        ));
+        ui.add_space(6.0);
+        controls::note(ui, |ui| {
+            for path in offer.found.iter().take(5) {
+                ui.add(egui::Label::new(file_name(path)).truncate());
+            }
+            if offer.found.len() > 5 {
+                ui.label(RichText::new(format!("and {} more", offer.found.len() - 5)).color(theme::c().dim));
+            }
+        });
+        ui.add_space(6.0);
+        let more = if offer.all > offer.found.len() { format!(" Copying takes in all {} that lie outside it.", offer.all) } else { String::new() };
+        ui.label(RichText::new(format!("The originals stay where they are.{more} The project is saved afterwards.")).color(theme::c().dim));
+        controls::footer(ui, |ui| {
+            if ui.add(Btn::main("Copy and save")).clicked() {
+                answer = Some(Answer::Copy);
+            }
+            if ui.add(Btn::quiet("Not now")).clicked() {
+                answer = Some(Answer::Leave);
+            }
+        });
+    });
+    let answer = answer.or_else(|| modal.should_close().then_some(Answer::Leave));
+    match answer {
+        None => Some(Dialog::CopyFound(offer)),
+        Some(Answer::Leave) => None,
+        Some(Answer::Copy) => {
+            app.collect_files();
+            app.dialog.take()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -442,6 +529,7 @@ mod tests {
             duration: 2.0,
             channels: 2,
             sample_rate: 48_000,
+            fingerprint: None,
         };
         let found = |duration, sample_rate, channels| likeness(&lost, &Probe { duration, sample_rate, channels });
         assert_eq!(found(Some(2.02), Some(48_000), Some(2)), Likeness::Same);

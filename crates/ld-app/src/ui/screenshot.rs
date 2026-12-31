@@ -5,7 +5,8 @@
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
 //!     |automation|automation-shapes|song|piano|properties|appearance|assistants|reopen|unsaved|changed|missing|whats-new|whats-new-menu
-//!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about] [--theme dark|light] [--size "900,560"]
+//!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about
+//!     |unpack|give-folders|save-first|copy-found] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -316,6 +317,13 @@ impl App {
             }
             Some("first-save") => self.name_and_save(false),
             Some("missing") => self.show_missing_files(),
+            Some("unpack") => self.open_pack(PathBuf::from(r"C:\Songs\Night drive.wrenpack")),
+            Some("give-folders") => self.offer_folders(std::path::Path::new(r"C:\Songs\Old song\song.wren")),
+            Some("save-first") => self.ask_to_save_first(dialogs::Pending::CleanUp, "Cleaning up"),
+            Some("copy-found") => {
+                let found = ["Guitar, final mix.wav", "Vocals take 3.wav"].map(|n| PathBuf::from(r"D:\Old drive").join(n));
+                self.dialog = Some(dialogs::Dialog::CopyFound(super::files::CopyFound::new(found.to_vec(), 3)));
+            }
             Some("piano") if !self.session.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_midi()) => {
                 self.insert_midi_item();
             }

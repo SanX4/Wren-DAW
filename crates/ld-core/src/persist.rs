@@ -76,6 +76,10 @@ pub fn save(project: &Project, path: &Path) -> Result<(), PersistError> {
     let base = parent_dir(path);
     let home = ProjectFolder::of(path);
     for media in &mut stored.media {
+        // Of the file as it is now, or as it was if it is away.
+        if let Ok(print) = crate::fingerprint::of(&media.path) {
+            media.fingerprint = Some(print);
+        }
         if let Ok(relative) = media.path.strip_prefix(&base) {
             media.path = relative.to_path_buf();
         } else if let Some(relative) = media.path.strip_prefix(home.root()).ok().filter(|_| home.is_sorted()) {

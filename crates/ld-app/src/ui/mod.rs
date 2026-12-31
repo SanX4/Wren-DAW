@@ -20,6 +20,7 @@ mod plugin_restarts;
 mod gesture_tests;
 mod mixer;
 mod new_project;
+mod packs;
 mod goal;
 mod hearing;
 pub(super) mod levels;
@@ -206,6 +207,9 @@ pub struct App {
     presence: Option<install::Presence>,
     /// A project has just been opened: say if any of its files are lost.
     check_files: bool,
+    /// Files found again since the last time the question of copying them
+    /// was asked.
+    found_files: Vec<PathBuf>,
     /// The project was made for a new song: save it once the song is read.
     save_when_song_read: bool,
 
@@ -400,6 +404,7 @@ impl App {
             kind: None,
             presence: None,
             check_files: false,
+            found_files: Vec::new(),
             save_when_song_read: false,
             playing: false,
             started_from: None,
@@ -516,6 +521,10 @@ impl App {
     }
 
     fn load_project(&mut self, path: &Path) {
+        if has_extension(path, &[ld_core::pack::EXTENSION]) {
+            self.open_pack(path.to_path_buf());
+            return;
+        }
         // Before it is read: a change made in between is then noticed.
         let seen = fingerprint(path);
         match persist::load(path) {
@@ -1470,7 +1479,7 @@ impl App {
         }
         let (projects, audio): (Vec<_>, Vec<_>) = files
             .into_iter()
-            .partition(|p| has_extension(p, persist::PROJECT_EXTENSIONS));
+            .partition(|p| has_extension(p, persist::PROJECT_EXTENSIONS) || has_extension(p, &[ld_core::pack::EXTENSION]));
         if let Some(project) = projects.into_iter().next() {
             self.ask_then(dialogs::Pending::Open(Some(project)), ctx);
             return;

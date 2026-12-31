@@ -118,6 +118,11 @@ pub struct Media {
     pub duration: f64,
     pub channels: u16,
     pub sample_rate: u32,
+    /// What was in the file when the project was last saved, to find it again
+    /// if it is renamed. Left out of files until there is one, and ignored by
+    /// versions of Wren that do not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<crate::fingerprint::Fingerprint>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -63,7 +63,7 @@ impl ProjectFolder {
         self.root.parent().filter(|_| self.sorted).unwrap_or(&self.root)
     }
 
-    pub(crate) fn is_sorted(&self) -> bool {
+    pub fn is_sorted(&self) -> bool {
         self.sorted
     }
 

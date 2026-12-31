@@ -31,6 +31,11 @@ pub(super) enum Pending {
     Quit,
     /// Closing to put a downloaded version in place.
     Update,
+    /// Not discarding anything: what to do once the project is saved, when it
+    /// had to be first.
+    CleanUp,
+    Rename,
+    Folders,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -181,8 +186,14 @@ pub(super) enum Dialog {
     Changed(ChangedOnDisk),
     /// Files the project cannot find.
     Missing(files::MissingForm),
+    /// Found files that lie outside the project, and whether to copy them in.
+    CopyFound(files::CopyFound),
     /// Audio in the project's folder that nothing needs.
     CleanUp(super::clean_up::CleanUpForm),
+    /// A pack being made or unpacked.
+    Packing(super::packs::Job),
+    /// Whether to save the project, for what needs its folder.
+    SaveFirst(super::packs::SaveFirst),
 }
 
 impl App {
@@ -203,7 +214,11 @@ impl App {
             Pending::New => self.name_new_project(),
             Pending::Open(path) => {
                 let path = path.or_else(|| {
-                    let mut picker = rfd::FileDialog::new().add_filter("Wren project", PROJECT_EXTENSIONS);
+                    let both: Vec<&str> = PROJECT_EXTENSIONS.iter().copied().chain([ld_core::pack::EXTENSION]).collect();
+                    let mut picker = rfd::FileDialog::new()
+                        .add_filter("Wren projects and packs", &both)
+                        .add_filter("Wren project", PROJECT_EXTENSIONS)
+                        .add_filter("Wren pack", &[ld_core::pack::EXTENSION]);
                     // Without a saved project, Windows starts where it was last.
                     let home = self.session.path.as_deref().map(ProjectFolder::of);
                     if let Some(folder) = home.as_ref().map(ProjectFolder::shelf).filter(|f| f.is_dir()) {
@@ -232,6 +247,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Pending::Update => self.close_for_update(ctx),
+            Pending::CleanUp => self.show_clean_up(),
+            Pending::Rename => self.name_anew(),
+            Pending::Folders => self.give_folders(),
         }
     }
 
@@ -239,8 +257,9 @@ impl App {
         if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
             return;
         }
-        // A save under way finishes first.
-        if matches!(self.dialog, Some(Dialog::Collecting(_))) {
+        // A save, a pack or an unpacking under way finishes first, or is stopped
+        // with its button.
+        if matches!(self.dialog, Some(Dialog::Collecting(_) | Dialog::Packing(_))) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
@@ -258,6 +277,15 @@ impl App {
     /// to a folder while imports are being copied. Returns whether the project
     /// is on disk now; a copy under way saves it when it is done.
     pub(super) fn write_project(&mut self, path: PathBuf, collect: bool) -> bool {
+        // Its folder was renamed or moved in Windows while it was open: saving
+        // would make the old folders again, with only this in them.
+        if self.session.path.as_deref() == Some(path.as_path()) && path.parent().is_some_and(|f| !f.exists()) {
+            self.report_error(
+                "The folder this project was in is gone. Was it renamed or moved? Nothing was saved. \
+                 File > Save as... keeps the work in a new folder, and File > Missing files... finds the audio again.",
+            );
+            return false;
+        }
         if persist::uses_file(&self.session.project, &path) {
             self.report_error("That file is audio this project uses. Choose another name.");
             return false;
@@ -551,7 +579,10 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Collecting(job) => files::collecting(app, ctx, job),
         Dialog::Changed(question) => changed_on_disk(app, ctx, question),
         Dialog::Missing(form) => files::missing_files(app, ctx, form),
+        Dialog::CopyFound(offer) => files::copy_found(app, ctx, offer),
         Dialog::CleanUp(form) => super::clean_up::show(app, ctx, form),
+        Dialog::Packing(job) => super::packs::packing(app, ctx, job),
+        Dialog::SaveFirst(question) => super::packs::save_first(app, ctx, question),
     };
 }
 

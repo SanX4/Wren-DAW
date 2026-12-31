@@ -102,7 +102,11 @@ Move or rename the project's folder, and everything in it goes along.
 - **Save as** starts in `Saves`, for another version of the song that shares its
   audio. Saving into a folder elsewhere copies the audio there too.
 - **Projects from before version 0.7** have one `audio` folder beside the `.wren`
-  file instead, and keep it.
+  file instead, and keep it. **File > Give project its folders...** offers them
+  the three folders: it copies the project and its audio into a new folder and
+  carries on there. Where they were, nothing is moved, changed or removed; other
+  versions of the project beside it are not copied, and every audio file goes to
+  `Imported audio`.
 - To use files where they are instead, switch off **Options > Copy imported audio into
   the project folder**.
 - **File > Collect files** copies in all the audio the song plays from elsewhere,
@@ -110,16 +114,34 @@ Move or rename the project's folder, and everything in it goes along.
 - **Missing files** are listed when you open a song. **Find...** picks a file for
   one of them, and also takes any others beside it that match. **Search a
   folder...** looks by name in a folder and the folders in it, and takes a file
-  only if its length and format match. **File > Missing files...** brings the
+  only if its length and format match. A project remembers what is in each audio
+  file when it is saved, so a file that was **renamed** is found by its contents
+  too, and one that only has the same name and length is not taken in its place.
+  Projects saved by earlier versions have no such memory until they are saved
+  again with their files in place. When files you found lie outside the project's
+  folder, Wren offers to copy them in. **File > Missing files...** brings the
   list back, and Undo takes a choice back.
+- **File > Pack project...** puts the song and all the audio it plays, a
+  sampler's files too, into one `.wrenpack` file to send or keep. Opening one
+  asks for a name and a place and unpacks it into a new project folder of its
+  own, which is never one that is there already. Plugins are not in it: a plugin
+  the other computer lacks keeps its settings and stays silent.
 - **File > Rename project...** renames the project's folder and its file in one
-  step. Save first if the title shows `*`.
+  step. Without a saved project, Wren offers to save it first. You can also
+  rename the project's folder in Windows while the project is open, except while
+  a take is being recorded in it, which Windows refuses. Wren then cannot save
+  where it was: **Save as...** keeps your work, and **Missing files...** finds the
+  audio again.
 - **File > Clean up project folder...** lists audio that nothing in the project
   needs any more, such as takes you deleted, with each file's size and date.
   Tick what to remove and press **Move to Recycle Bin**: anything moved can be
   put back from the Recycle Bin. Files that any saved version, undo step or
   recovery copy still uses are never listed, including unsaved work you kept
   for later with **Not now**.
+
+- Unsaved work reaches the recovery copy about a quarter of a second after a change.
+  Plugin settings you changed without Wren being told are read every five
+  seconds while nothing plays, and every half minute while it does.
 
 ## Play your guitar through an amp sim
 

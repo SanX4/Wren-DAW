@@ -20,8 +20,33 @@ pub(crate) fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// The hidden file beside a project that says it is open.
-fn mark_file(project: &Path) -> Option<PathBuf> {
+/// Where marks are kept, if not beside the projects: a folder with a file open
+/// in it cannot be renamed in Windows, and a project's folder is one people
+/// rename while it is open.
+static MARKS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// From now on, marks are kept in `folder`.
+pub fn keep_marks_in(folder: PathBuf) {
+    let _ = MARKS.set(folder);
+}
+
+/// Marks are kept with Wren's own files. Called by each program that opens
+/// projects; one that does not call it keeps them beside the projects.
+pub fn keep_marks_with_settings() {
+    if let Some(folder) = crate::settings::marks_dir() {
+        keep_marks_in(folder);
+    }
+}
+
+/// The hidden file that says `project` is open: beside it, or in `folder`.
+fn mark_file(folder: Option<&Path>, project: &Path) -> Option<PathBuf> {
+    if let Some(folder) = folder {
+        fs::create_dir_all(folder).ok()?;
+        // Any spelling of the path is the same project to Windows.
+        let whole = std::path::absolute(project).unwrap_or_else(|_| project.to_path_buf());
+        let key = if cfg!(windows) { whole.to_string_lossy().to_lowercase() } else { whole.to_string_lossy().into_owned() };
+        return Some(folder.join(format!("{:016x}.open", hash(key.as_bytes()))));
+    }
     let mut name = std::ffi::OsString::from(".");
     name.push(project.file_name()?);
     name.push(".open");
@@ -48,14 +73,20 @@ fn held_elsewhere(e: &io::Error) -> bool {
 
 impl OpenMark {
     /// Marks `project` as open, or `None` if another program has.
-    #[cfg(windows)]
     pub fn take(project: &Path) -> io::Result<Option<OpenMark>> {
+        OpenMark::take_in(MARKS.get().map(PathBuf::as_path), project)
+    }
+
+    /// The same, with the mark in `folder` if there is one, and otherwise
+    /// beside the project.
+    #[cfg(windows)]
+    pub fn take_in(folder: Option<&Path>, project: &Path) -> io::Result<Option<OpenMark>> {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_SHARE_DELETE: u32 = 4;
         const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
         const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
-        let path = mark_file(project).ok_or_else(|| io::Error::other("not a file"))?;
+        let path = mark_file(folder, project).ok_or_else(|| io::Error::other("not a file"))?;
         let opened = File::options()
             .write(true)
             .create(true)
@@ -73,8 +104,8 @@ impl OpenMark {
     }
 
     #[cfg(not(windows))]
-    pub fn take(project: &Path) -> io::Result<Option<OpenMark>> {
-        let path = mark_file(project).ok_or_else(|| io::Error::other("not a file"))?;
+    pub fn take_in(folder: Option<&Path>, project: &Path) -> io::Result<Option<OpenMark>> {
+        let path = mark_file(folder, project).ok_or_else(|| io::Error::other("not a file"))?;
         let file = File::options().write(true).create(true).truncate(false).open(&path)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(OpenMark { file, path })),
@@ -85,7 +116,12 @@ impl OpenMark {
 
     /// Whether some program has `project` open. Leaves nothing behind.
     pub fn is_held(project: &Path) -> bool {
-        let Some(path) = mark_file(project) else { return false };
+        OpenMark::is_held_in(MARKS.get().map(PathBuf::as_path), project)
+    }
+
+    /// The same, looking where [`OpenMark::take_in`] would put the mark.
+    pub fn is_held_in(folder: Option<&Path>, project: &Path) -> bool {
+        let Some(path) = mark_file(folder, project) else { return false };
         match File::options().write(true).open(path) {
             #[cfg(windows)]
             Err(e) => held_elsewhere(&e),
@@ -265,5 +301,69 @@ mod tests {
         assert!(on_disk.changed(&renamed), "what was read before still counts");
         drop(on_disk);
         assert!(!OpenMark::is_held(&renamed));
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use crate::recovery::tests::TempDir;
+
+    /// A project in a folder of its own, as Wren makes them.
+    fn song(dir: &TempDir) -> PathBuf {
+        let file = ld_core::home::create(&dir.0.join("Song")).unwrap();
+        fs::write(&file, "one").unwrap();
+        file
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_mark_beside_the_project_stops_windows_renaming_its_folder() {
+        let dir = TempDir::new();
+        let file = song(&dir);
+        let mark = OpenMark::take_in(None, &file).unwrap().expect("nobody has it");
+        assert!(fs::rename(dir.0.join("Song"), dir.0.join("Renamed")).is_err(), "the reason marks are kept elsewhere");
+        drop(mark);
+        assert!(fs::rename(dir.0.join("Song"), dir.0.join("Renamed")).is_ok());
+    }
+
+    /// A take being recorded is a file held open the way the recorder opens it.
+    #[cfg(windows)]
+    #[test]
+    fn a_take_being_recorded_keeps_the_folder_where_it_is_and_nothing_is_lost() {
+        let dir = TempDir::new();
+        let file = song(&dir);
+        let marks = dir.0.join("marks");
+        let _mark = OpenMark::take_in(Some(&marks), &file).unwrap().expect("nobody has it");
+        let take = dir.0.join("Song").join(ld_core::home::RECORDINGS_FOLDER).join("take.wav");
+        let mut recording = File::options().write(true).create_new(true).open(&take).unwrap();
+        io::Write::write_all(&mut recording, b"audio so far").unwrap();
+        assert!(fs::rename(dir.0.join("Song"), dir.0.join("Elsewhere")).is_err(), "Windows refuses while the take is open");
+        drop(recording);
+        assert_eq!(fs::read(&take).unwrap(), b"audio so far");
+        fs::rename(dir.0.join("Song"), dir.0.join("Elsewhere")).unwrap();
+    }
+
+    #[test]
+    fn a_mark_kept_elsewhere_lets_the_folder_be_renamed_while_the_project_is_open() {
+        let dir = TempDir::new();
+        let marks = dir.0.join("marks");
+        let file = song(&dir);
+        let mark = OpenMark::take_in(Some(&marks), &file).unwrap().expect("nobody has it");
+        assert!(OpenMark::is_held_in(Some(&marks), &file));
+        assert!(OpenMark::take_in(Some(&marks), &file).unwrap().is_none(), "one at a time, as before");
+        // The same file spelled another way is the same project.
+        let shouted = PathBuf::from(file.to_string_lossy().to_uppercase());
+        assert!(!cfg!(windows) || OpenMark::is_held_in(Some(&marks), &shouted));
+        assert_eq!(fs::read_dir(dir.0.join("Song").join("Saves")).unwrap().count(), 1, "nothing of it in the project's folder");
+
+        fs::rename(dir.0.join("Song"), dir.0.join("Song renamed")).unwrap();
+        assert!(!dir.0.join("Song").exists() && dir.0.join("Song renamed").join("Saves").is_dir());
+        // At its new place it is another project, as far as marks go.
+        let moved = dir.0.join("Song renamed").join("Saves").join("Song.wren");
+        assert!(!OpenMark::is_held_in(Some(&marks), &moved));
+        drop(mark);
+        assert!(!OpenMark::is_held_in(Some(&marks), &file));
+        assert_eq!(fs::read_dir(&marks).unwrap().count(), 0, "nothing is left behind");
     }
 }
