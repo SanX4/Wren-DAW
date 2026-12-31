@@ -1,5 +1,6 @@
 //! The audio-thread half of the engine. Nothing here allocates or frees.
 
+use crate::beats::Steady;
 use crate::calibrate;
 use crate::follow::Follower;
 use crate::graph::{ClipNode, Delay, Graph, MidiEvent, SendNode, Stereo, Strip, TrackNode};
@@ -79,6 +80,8 @@ struct CountIn {
     /// Frames of it heard so far.
     done: usize,
     total: usize,
+    /// At the tempo where playing starts.
+    samples_per_beat: f64,
 }
 
 /// Things the audio thread is done with, returned so the UI thread frees them.
@@ -306,8 +309,9 @@ impl Processor {
     fn begin_count_in(&mut self) {
         if self.graph.count_in_bars > 0 {
             let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar);
-            let total = (beats * self.graph.samples_per_beat).round().max(1.0) as usize;
-            self.count_in = Some(CountIn { done: 0, total });
+            let samples_per_beat = self.graph.beats.at(self.position as f64).samples_per_beat;
+            let total = (beats * samples_per_beat).round().max(1.0) as usize;
+            self.count_in = Some(CountIn { done: 0, total, samples_per_beat });
         }
     }
 
@@ -765,7 +769,8 @@ impl Processor {
         // is held back as much as plugins hold back the mix.
         if rolling && self.graph.metronome {
             let heard = self.position - self.graph.latency as i64;
-            add_click(&self.graph, self.sample_rate, heard, left, right, &self.envelope[..frames]);
+            let beats = &self.graph.beats;
+            add_click(|t| *beats.at(t), self.graph.beats_per_bar, self.sample_rate, heard, left, right, &self.envelope[..frames]);
         }
         // The practice click ignores the transport and plugin delay: it is
         // what the player follows, so it goes out as soon as possible.
@@ -773,7 +778,8 @@ impl Processor {
         if let Some(count) = &self.count_in {
             // As late as plugins make the song, so that it comes in on the beat.
             let heard = count.done as i64 - self.graph.latency as i64;
-            add_click(&self.graph, self.sample_rate, heard, left, right, &ALWAYS[..frames]);
+            let steady = Steady { sample: 0.0, beat: 0.0, samples_per_beat: count.samples_per_beat, quarter: 0.0, bpm: 0.0 };
+            add_click(|_| steady, self.graph.beats_per_bar, self.sample_rate, heard, left, right, &ALWAYS[..frames]);
         }
     }
 
@@ -785,12 +791,18 @@ impl Processor {
     /// What effects are told about the block that starts at `position`.
     fn transport_at(&self, position: i64) -> Transport {
         let (numerator, denominator) = self.graph.time_signature;
-        let quarters = position as f64 * self.graph.tempo_bpm / (60.0 * f64::from(self.sample_rate));
+        let rate = 60.0 * f64::from(self.sample_rate);
+        let (quarters, tempo_bpm) = if self.graph.beats.is_constant() {
+            (position as f64 * self.graph.tempo_bpm / rate, self.graph.tempo_bpm)
+        } else {
+            let steady = self.graph.beats.at(position as f64);
+            (steady.quarter + (position as f64 - steady.sample) * steady.bpm / rate, steady.bpm)
+        };
         let bar = f64::from(numerator) * 4.0 / f64::from(denominator);
         Transport {
             playing: self.rolling() && !self.stopping,
             recording: self.shared.capturing.load(Relaxed),
-            tempo_bpm: self.graph.tempo_bpm,
+            tempo_bpm,
             numerator,
             denominator,
             sample: position,
@@ -1139,7 +1151,15 @@ static ALWAYS: [f32; MAX_BLOCK] = [1.0; MAX_BLOCK];
 
 /// A short decaying tone on every beat, higher on the first beat of a bar. It is
 /// a pure function of position, so it stays exact across seeks and loops.
-fn add_click(graph: &Graph, sample_rate: u32, position: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
+fn add_click(
+    beats: impl Fn(f64) -> Steady,
+    beats_per_bar: u32,
+    sample_rate: u32,
+    position: i64,
+    left: &mut [f32],
+    right: &mut [f32],
+    envelope: &[f32],
+) {
     let rate = sample_rate as f32;
     let length = (rate * 0.03) as i64;
     for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
@@ -1148,10 +1168,12 @@ fn add_click(graph: &Graph, sample_rate: u32, position: i64, left: &mut [f32], r
             continue;
         }
         // The beat whose rounded first sample is at or before `t`.
-        let beat = ((t as f64 + 0.5) / graph.samples_per_beat).floor();
-        let since = t - (beat * graph.samples_per_beat).round() as i64;
+        // With one tempo these are the sums of `(t + 0.5) / samples_per_beat`.
+        let steady = beats(t as f64 + 0.5);
+        let beat = steady.beat_of(t as f64 + 0.5).floor();
+        let since = t - steady.sample_of(beat).round() as i64;
         if (0..length).contains(&since) {
-            let accent = (beat as i64).rem_euclid(i64::from(graph.beats_per_bar)) == 0;
+            let accent = (beat as i64).rem_euclid(i64::from(beats_per_bar)) == 0;
             let frequency = if accent { 1760.0 } else { 1175.0 };
             let x = since as f32 / rate;
             let click = (x * frequency * std::f32::consts::TAU).cos() * (-x / 0.006).exp() * 0.35 * envelope[i];

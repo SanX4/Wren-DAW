@@ -435,6 +435,11 @@ fn summary(path: &Path, project: &Project) -> Value {
         "seconds": seconds(end),
         "length": clock(end),
         "tempo": project.tempo_bpm,
+        "tempo_changes": project
+            .tempo_changes
+            .iter()
+            .map(|c| json!({ "at": place(project, project.tempo_map().seconds_at(c.quarters)), "bpm": c.bpm }))
+            .collect::<Vec<_>>(),
         "time_signature": format!("{}/{}", project.time_signature.numerator, project.time_signature.denominator),
         "tracks": project.tracks.iter().map(|t| track_name(project, t.id)).collect::<Vec<_>>(),
         "items": project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),

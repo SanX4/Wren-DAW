@@ -210,9 +210,29 @@ fn one(project: &mut Project, change: &Value, work: &mut Work) -> Result<Value, 
 fn make(project: &mut Project, name: &str, args: &Args, work: &mut Work) -> Done {
     match name {
         "project.set_tempo" => {
-            project.set_tempo(args.number("bpm").unwrap_or_default());
+            let bpm = args.number("bpm").unwrap_or_default();
+            let bpm = match time(project, args, "from")? {
+                Some(from) => {
+                    let quarters = project.tempo_map().quarters_at(from);
+                    let index = project.put_tempo_change(quarters, bpm);
+                    index.map_or(project.tempo_bpm, |i| project.tempo_changes[i].bpm)
+                }
+                None => {
+                    project.set_tempo(bpm);
+                    project.tempo_bpm
+                }
+            };
             warn_of_items(project, "The tempo", work);
-            Ok((json!({ "bpm": project.tempo_bpm }), None))
+            Ok((json!({ "bpm": bpm }), None))
+        }
+        "project.remove_tempo_change" => {
+            let at = time(project, args, "at")?.unwrap_or_default();
+            let quarters = project.tempo_map().quarters_at(at);
+            let Some(index) = project.tempo_changes.iter().position(|c| (c.quarters - quarters).abs() < 1e-6) else {
+                return Err(Failure::new("not_found", "There is no tempo change there. project.read's summary lists them.").with("input", "at"));
+            };
+            project.remove_tempo_change(index);
+            Ok((json!({}), None))
         }
         "project.set_time_signature" => {
             project.time_signature = signature(args.whole("beats"), args.text("unit"));
@@ -249,7 +269,7 @@ pub(super) fn time(project: &Project, args: &Args, name: &str) -> Result<Option<
             if beat >= beats + 1.0 {
                 return Err(Failure::new("bad_value", format!("{name}: a bar has {beats} beats here.")).with("input", name));
             }
-            Ok(Some((bar - 1.0) * project.bar_seconds() + (beat - 1.0) * project.beat_seconds()))
+            Ok(Some(project.bar_beat_to_seconds(bar, beat)))
         }
     }
 }

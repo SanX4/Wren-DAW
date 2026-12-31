@@ -360,6 +360,29 @@ fn places_can_be_given_in_bars() {
 }
 
 #[test]
+fn bars_count_through_tempo_changes() {
+    let mut room = Room::new();
+    let at = room.project("One");
+    let done = room.edit(
+        &at,
+        json!([
+            { "do": "project.set_tempo", "bpm": 60, "from": { "bar": 3 } },
+            { "do": "marker.add", "at": { "bar": 4 }, "name": "Slow" },
+        ]),
+    );
+    // Two bars at 120 BPM are 4 s, and a bar at 60 another 4.
+    assert_eq!(done["results"][1]["at"], json!({ "seconds": 8.0, "bar_beat": "4.1.00" }));
+    let summary = room.read(&at.0, "summary");
+    assert_eq!(summary["tempo"], 120.0);
+    assert_eq!(summary["tempo_changes"], json!([{ "at": { "seconds": 4.0, "bar_beat": "3.1.00" }, "bpm": 60.0 }]));
+    let at = (at.0, text(&done["revision"]));
+    let done = room.edit(&at, json!([{ "do": "project.set_tempo", "bpm": 100 }]));
+    assert_eq!(done["results"][0]["bpm"], 100.0, "without a place, the tempo at the start");
+    let project = persist::load(Path::new(&at.0)).unwrap();
+    assert_eq!((project.tempo_bpm, project.tempo_changes.len()), (100.0, 1));
+}
+
+#[test]
 fn projects_are_made_only_where_nothing_is() {
     let mut room = Room::new();
     room.project("Night drive");

@@ -228,7 +228,11 @@ fn contents(app: &mut App, ui: &mut Ui) {
 }
 
 fn toolbar(app: &mut App, ui: &mut Ui) {
-    let tempo = app.session.project.tempo_bpm.max(1.0);
+    // A step of the grid where the item starts.
+    let new_length = app.piano.as_ref().map_or(0.0, |p| {
+        let offset = app.session.project.clip(p.clip).map_or(0.0, |c| c.offset);
+        step_at(app, p, offset)
+    });
     let Some(piano) = &mut app.piano else { return };
     let Some(clip) = app.session.project.clip(piano.clip) else { return };
     let chosen: Vec<usize> = piano.selected.iter().copied().filter(|&i| i < clip.notes.len()).collect();
@@ -261,8 +265,7 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         started = response.drag_started() || response.gained_focus();
         changed_velocity = response.changed();
         ui.add_space(12.0);
-        let step = piano.grid * 60.0 / tempo;
-        let length = if piano.length > 0.0 { piano.length } else { step };
+        let length = if piano.length > 0.0 { piano.length } else { new_length };
         ui.label(egui::RichText::new(format!("New note length {:.0} ms", length * 1000.0)).color(theme::c().dim));
         if !clip.controls.is_empty() {
             ui.add_space(12.0);
@@ -347,8 +350,26 @@ fn snap(app: &App, piano: &PianoRoll, time: f64, free: bool, down: bool) -> f64 
         return time;
     }
     let (step, origin) = step(app, piano);
+    if app.session.project.has_tempo_changes() {
+        // In quarter notes on the timeline, through the tempo changes.
+        let map = app.session.project.tempo_map();
+        let steps = map.quarters_at(time - origin) / piano.grid;
+        return map.seconds_at(if down { steps.floor() } else { steps.round() } * piano.grid) + origin;
+    }
     let steps = (time - origin) / step;
     origin + if down { steps.floor() } else { steps.round() } * step
+}
+
+/// How long one step of the grid lasts from `time` in item time.
+fn step_at(app: &App, piano: &PianoRoll, time: f64) -> f64 {
+    let (step, origin) = step(app, piano);
+    let project = &app.session.project;
+    if !project.has_tempo_changes() {
+        return step;
+    }
+    let map = project.tempo_map();
+    let from = (time - origin).max(0.0);
+    map.seconds_at(map.quarters_at(from) + piano.grid) - from
 }
 
 fn notes(app: &App) -> Vec<Note> {
@@ -476,9 +497,8 @@ fn notes_input(app: &mut App, ui: &mut Ui, frame: &Frame) {
 
 fn add_note(app: &mut App, frame: &Frame, p: Pos2, free: bool) {
     let Some(piano) = &app.piano else { return };
-    let (step, _) = step(app, piano);
     let start = snap(app, piano, frame.time(p.x), free, true).max(0.0);
-    let length = if piano.length > 0.0 { piano.length } else { step };
+    let length = if piano.length > 0.0 { piano.length } else { step_at(app, piano, start) };
     let note = Note { pitch: frame.pitch(p.y), velocity: piano.velocity, start, length };
     let id = piano.clip;
     app.session.begin("Add note");
@@ -541,7 +561,7 @@ fn update_drag(app: &mut App, frame: &Frame, notes: &[Note], p: Pos2, free: bool
         }
         NoteDrag::Resize { origin, from, anchor } => {
             let end = anchor.end() + f64::from(p.x - origin) / frame.zoom;
-            let (step, _) = step(app, piano);
+            let step = step_at(app, piano, anchor.start);
             let snapped = snap(app, piano, end, free, false);
             let least = if piano.snap && !free { step } else { ld_core::midi::MIN_NOTE_LENGTH };
             let change = snapped - anchor.end();
@@ -670,9 +690,28 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
             n += 1.0;
         }
     };
-    lines(step, Stroke::new(1.0, theme::faded(theme::c().roll_beat, 0.5)));
-    lines(beat, Stroke::new(1.0, theme::c().roll_beat));
-    lines(app.session.project.bar_seconds(), Stroke::new(1.0, theme::c().roll_bar));
+    let project = &app.session.project;
+    if project.has_tempo_changes() {
+        // In beats on the timeline, through the tempo changes. The roll's
+        // grid counts quarter notes.
+        let per_quarter = f64::from(project.time_signature.denominator.max(1)) / 4.0;
+        let shortest = project.tempo_map().segments().iter().map(|s| s.bpm).fold(project.tempo_bpm, f64::max);
+        let tempo_lines = |quarters: f64, stroke: Stroke| {
+            if quarters * 60.0 / shortest * frame.zoom < 6.0 {
+                return;
+            }
+            project.grid_lines(from - origin, to - origin, quarters * per_quarter, |t, _, _| {
+                painter.vline(frame.x(t + origin), grid.y_range(), stroke);
+            });
+        };
+        tempo_lines(piano.grid, Stroke::new(1.0, theme::faded(theme::c().roll_beat, 0.5)));
+        tempo_lines(1.0, Stroke::new(1.0, theme::c().roll_beat));
+        tempo_lines(project.beats_per_bar() / per_quarter, Stroke::new(1.0, theme::c().roll_bar));
+    } else {
+        lines(step, Stroke::new(1.0, theme::faded(theme::c().roll_beat, 0.5)));
+        lines(beat, Stroke::new(1.0, theme::c().roll_beat));
+        lines(app.session.project.bar_seconds(), Stroke::new(1.0, theme::c().roll_bar));
+    }
 
     // Outside the item is darker: notes there are not heard.
     let shade = Color32::from_black_alpha(if theme::c().dark { 110 } else { 28 });

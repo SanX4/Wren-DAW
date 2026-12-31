@@ -426,6 +426,61 @@ mod tests {
         assert!(controller.is_capturing());
     }
 
+    /// 120 BPM for two bars of 4/4 (four seconds), then 60.
+    fn slowing() -> Project {
+        let mut project = Project::default();
+        project.put_tempo_change(8.0, 60.0);
+        project
+    }
+
+    #[test]
+    fn the_count_in_is_at_the_tempo_where_it_starts() {
+        let (mut controller, mut processor) = engine(RATE);
+        let options = LiveOptions { count_in_bars: 1, ..Default::default() };
+        assert!(controller.update(&slowing(), &MediaLibrary::new(RATE), options));
+        controller.seek(5.0);
+        assert!(controller.record());
+        // A bar at 60 BPM is four seconds.
+        run(&mut processor, 4 * RATE as usize - 1);
+        assert!(!controller.is_capturing());
+        run(&mut processor, 2);
+        assert!(controller.is_capturing());
+    }
+
+    /// Where the clicks of the metronome start, in `seconds` from the start.
+    fn clicks(project: &Project, seconds: usize) -> Vec<usize> {
+        let (mut controller, mut processor) = engine(RATE);
+        let options = LiveOptions { metronome: true, ..Default::default() };
+        assert!(controller.update(project, &MediaLibrary::new(RATE), options));
+        assert!(controller.play());
+        let out = run(&mut processor, seconds * RATE as usize);
+        let mut starts = Vec::new();
+        let mut quiet = usize::MAX;
+        for (i, s) in out.iter().enumerate() {
+            if s.abs() > 0.05 {
+                if quiet > RATE as usize / 10 {
+                    starts.push(i);
+                }
+                quiet = 0;
+            } else {
+                quiet = quiet.saturating_add(1);
+            }
+        }
+        starts
+    }
+
+    #[test]
+    fn the_click_follows_tempo_changes() {
+        let half = RATE as usize / 2;
+        // Playing fades in, so the first click is heard a few samples late.
+        let found = clicks(&slowing(), 7);
+        let expected: Vec<usize> = (1..8).map(|b| b * half).chain([8 * half, 10 * half, 12 * half]).collect();
+        assert!(found[0] < 100);
+        assert_eq!(found[1..], expected);
+        let steady = clicks(&Project::default(), 3);
+        assert_eq!(steady[1..], (1..6).map(|b| b * half).collect::<Vec<_>>());
+    }
+
     #[test]
     fn nothing_is_counted_in_when_it_is_already_playing_or_when_off() {
         let (mut controller, mut processor) = counted(1);

@@ -32,6 +32,7 @@ mod practice;
 mod song;
 mod sampler;
 mod song_trainer;
+mod tempo;
 mod sounds;
 #[cfg(feature = "ui-test")]
 mod screenshot;
@@ -184,6 +185,8 @@ pub struct App {
     follow: bool,
     metronome: bool,
     show_mixer: bool,
+    /// The tempo lane under the ruler.
+    show_tempo: bool,
     /// When `settings.layout` last changed and is still to be written.
     layout_changed: Option<Instant>,
     /// Off in tests, which must not write the settings of whoever runs them.
@@ -399,6 +402,7 @@ impl App {
             follow: layout.follow,
             metronome: false,
             show_mixer: layout.mixer,
+            show_tempo: false,
             layout_changed: None,
             writes_settings: false,
             readout: toolbar::Readout::default(),
@@ -1049,7 +1053,6 @@ impl App {
         let wanted: Vec<(TrackId, PathBuf)> = takes.iter().map(|t| (t.track, t.path.clone())).collect();
         let was_playing = self.playing;
         let cursor = self.session.cursor;
-        let lead = PUNCH_LEAD_BARS * self.session.project.bar_seconds();
         // Notes left from before are not part of this take.
         let mut stale = Vec::new();
         self.audio.take_recorded_midi(&mut stale);
@@ -1061,7 +1064,7 @@ impl App {
         let from = match punch {
             // A punch-in starts from its own run-up, playing or not.
             Some((mark, _)) => {
-                let from = (mark - lead).max(0.0);
+                let from = self.session.project.seconds_before(mark, PUNCH_LEAD_BARS).max(0.0);
                 controller.seek(from);
                 from
             }
@@ -1722,7 +1725,7 @@ impl App {
         let project = &mut self.session.project;
         project.loop_enabled = !project.loop_enabled;
         if project.loop_enabled && project.loop_region.is_none() {
-            let end = project.content_end().max(project.bar_seconds() * 4.0);
+            let end = project.content_end().max(project.bar_beat_to_seconds(5.0, 1.0));
             project.loop_region = Some(ld_core::Region::new(0.0, end));
         }
     }

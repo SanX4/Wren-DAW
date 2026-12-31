@@ -3383,3 +3383,4 @@ mod instruments;
 mod sampler;
 mod driver;
 mod assistants;
+mod tempo;

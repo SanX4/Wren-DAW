@@ -66,6 +66,9 @@ pub struct Project {
     /// keep their names on a computer that does not have them. Needs format 7.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<SavedSound>,
+    /// Where the tempo changes from `tempo_bpm`. Needs format 7. See [`crate::tempo`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tempo_changes: Vec<crate::TempoChange>,
     /// Source of every id in the project. It only ever grows, so an id is never
     /// reused for a different object, not even after undo.
     pub(crate) next_id: u64,
@@ -86,6 +89,7 @@ impl Default for Project {
             song: None,
             automation_follows_items: false,
             sounds: Vec::new(),
+            tempo_changes: Vec::new(),
             next_id: 1,
         }
     }

@@ -257,6 +257,24 @@ fn plugins_are_told_the_tempo_and_position() {
 }
 
 #[test]
+fn plugins_are_told_the_tempo_in_force_through_tempo_changes() {
+    let mut f = Fixture::new();
+    let (a, _) = f.track_with(noise(100, 1), 0.0);
+    add_plugin(&mut f, Some(a), "test:lag0");
+    // 120 BPM for 8 quarter notes (four seconds), then 60.
+    f.project.put_tempo_change(8.0, 60.0);
+    let stand = &mut Stand { keep_transports: true, ..Stand::default() };
+    let log = stand.log.clone();
+    let options = RenderOptions { start: 6.0, end: 6.1, include_tail: false, sample_rate: SR };
+    prepare(&f.project, &f.library, options, stand).unwrap().run(|_| true).unwrap();
+    let log = log.lock().unwrap();
+    let first = log.transports.first().unwrap();
+    assert_eq!(first.tempo_bpm, 60.0);
+    assert!((first.quarters - 10.0).abs() < 1.0e-9, "{}", first.quarters);
+    assert!((first.bar_start_quarters - 8.0).abs() < 1.0e-9);
+}
+
+#[test]
 fn a_restart_reaches_the_plugins_it_names_and_no_others() {
     let mut f = Fixture::new();
     let (a, _) = f.track_with(noise(100, 1), 0.0);

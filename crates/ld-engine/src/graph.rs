@@ -369,7 +369,8 @@ pub(crate) struct Graph {
     /// Inputs of tracks that others play into, and effects' key signals.
     pub buses: Vec<Stereo>,
     pub loop_samples: Option<(i64, i64)>,
-    pub samples_per_beat: f64,
+    /// Where the beats fall, through the tempo changes.
+    pub beats: crate::beats::Beats,
     pub beats_per_bar: u32,
     pub tempo_bpm: f64,
     pub time_signature: (u32, u32),
@@ -414,7 +415,7 @@ impl Graph {
             },
             buses: Vec::new(),
             loop_samples: None,
-            samples_per_beat: 24_000.0,
+            beats: crate::beats::Beats::constant(24_000.0, 120.0),
             beats_per_bar: 4,
             tempo_bpm: 120.0,
             time_signature: (4, 4),
@@ -963,7 +964,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         master,
         buses: (0..buses).map(|_| Stereo::new()).collect(),
         loop_samples,
-        samples_per_beat: (project.beat_seconds() * rate).max(1.0),
+        beats: crate::beats::Beats::of(project, rate),
         beats_per_bar: project.time_signature.numerator.max(1),
         tempo_bpm: tempo,
         time_signature: (project.time_signature.numerator.max(1), project.time_signature.denominator.max(1)),

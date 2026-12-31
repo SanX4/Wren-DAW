@@ -819,6 +819,12 @@ impl Session {
         self.begin("Import MIDI file");
         if self.project.content_end() == 0.0 {
             self.project.set_tempo(file.tempo_bpm);
+            // The file's changes, from where it goes in.
+            let from = self.project.tempo_map().quarters_at(at);
+            self.project.tempo_changes.clear();
+            for &(quarters, bpm) in &file.tempo_changes {
+                self.project.put_tempo_change(from + quarters, bpm);
+            }
         }
         let single = file.parts.len() == 1;
         let mut made = BTreeSet::new();
@@ -1346,10 +1352,32 @@ mod tests {
             notes: vec![ld_media::FileNote { pitch: 60, velocity: 90, start: 0.5, length: 0.5 }],
             controls: vec![ld_media::FileControl { time: 0.25, number: 64, value: 127 }],
         };
-        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 120.0, length: 1.0 };
+        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 120.0, tempo_changes: Vec::new(), length: 1.0 };
         assert_eq!(s.import_midi("song", &file, 0.0), 1);
         let clip = &s.project.tracks.last().unwrap().clips[0];
         assert_eq!(clip.controls, [Control { time: 0.25, number: 64, value: 127 }]);
+        assert!(!s.project.has_tempo_changes());
+    }
+
+    #[test]
+    fn an_empty_project_takes_a_midi_files_tempo_changes() {
+        let mut s = Session::new();
+        let part = ld_media::FilePart {
+            name: "Piano".into(),
+            channel: 0,
+            notes: vec![ld_media::FileNote { pitch: 60, velocity: 90, start: 0.5, length: 0.5 }],
+            controls: Vec::new(),
+        };
+        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 90.0, tempo_changes: vec![(4.0, 60.0)], length: 1.0 };
+        s.import_midi("song", &file, 0.0);
+        assert_eq!((s.project.tempo_bpm, s.project.tempo_changes.clone()), (90.0, vec![ld_core::TempoChange { quarters: 4.0, bpm: 60.0 }]));
+        // A project with something in it keeps its own.
+        s.import_midi("again", &ld_media::MidiFile { tempo_bpm: 140.0, tempo_changes: vec![(2.0, 70.0)], ..file }, 0.0);
+        assert_eq!(s.project.tempo_changes, [ld_core::TempoChange { quarters: 4.0, bpm: 60.0 }]);
+        assert_eq!(s.project.tempo_bpm, 90.0);
+        s.undo();
+        s.undo();
+        assert_eq!((s.project.tempo_bpm, s.project.has_tempo_changes()), (120.0, false), "undone in one step with the import");
     }
 
     #[test]

@@ -16,6 +16,7 @@ impl Project {
     pub fn same_content(&self, other: &Project) -> bool {
         self.format_version == other.format_version
             && self.tempo_bpm == other.tempo_bpm
+            && self.tempo_changes == other.tempo_changes
             && self.time_signature == other.time_signature
             && self.media == other.media
             && self.tracks == other.tracks

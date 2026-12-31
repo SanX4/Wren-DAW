@@ -11,6 +11,7 @@
 //! Playback and export share the same processing path ([`render::render`]), so
 //! an export sounds like what was heard.
 
+mod beats;
 pub mod calibrate;
 mod controller;
 pub mod device;

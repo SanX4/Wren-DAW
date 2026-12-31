@@ -231,6 +231,9 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if controls::menu_line(ui, Some(app.follow), "Follow playhead", "", true).clicked() {
                     app.follow = !app.follow;
                 }
+                if controls::menu_line(ui, Some(app.show_tempo), "Tempo lane", "", true).clicked() {
+                    app.show_tempo = !app.show_tempo;
+                }
                 ui.separator();
                 let practising = app.screen == super::practice::Screen::Practice;
                 let label = if practising { "Back to Arrange" } else { "Practice" };
@@ -429,14 +432,17 @@ fn dock_controls(app: &mut App, ui: &mut Ui, tight: bool) {
         for state in [&mut w.hovered, &mut w.active, &mut w.open] {
             state.corner_radius = CornerRadius::same(16);
         }
-        let mut tempo = app.session.project.tempo_bpm;
+        // The tempo in force at the playhead, which may be a tempo change.
+        let here = app.position();
+        let mut tempo = app.session.project.tempo_at(here);
         let drag = egui::DragValue::new(&mut tempo)
             .range(MIN_TEMPO_BPM..=MAX_TEMPO_BPM)
             .speed(0.25)
             .max_decimals(2)
             .suffix(" BPM");
-        if ui.add(drag).on_hover_text("Project tempo (double-click to type)").changed() {
-            app.session.project.set_tempo(tempo);
+        let hint = if app.session.project.has_tempo_changes() { "Tempo at the playhead (double-click to type)" } else { "Project tempo (double-click to type)" };
+        if ui.add(drag).on_hover_text(hint).changed() {
+            app.session.project.set_tempo_at(here, tempo);
         }
         let signature = &mut app.session.project.time_signature;
         ui.spacing_mut().interact_size.x = 34.0;
@@ -541,8 +547,12 @@ fn clock(app: &App, ui: &mut Ui, width: f32) {
     // Before a punch-in's mark the song plays but nothing is replaced yet: the
     // clock counts the beats left to the mark.
     let run_up = app.punching.as_ref().filter(|p| position < p.from).map(|p| {
-        let beat = project.beat_seconds();
-        ((p.from - position) / beat).ceil().max(1.0) as u32
+        let beats = if project.has_tempo_changes() {
+            project.beat_at(p.from) - project.beat_at(position)
+        } else {
+            (p.from - position) / project.beat_seconds()
+        };
+        beats.ceil().max(1.0) as u32
     });
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
     let painter = ui.painter();

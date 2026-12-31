@@ -260,7 +260,12 @@ impl Project {
     /// A new, empty MIDI item on `track`, two bars long.
     pub fn add_midi_clip(&mut self, track: TrackId, start: f64) -> Option<ClipId> {
         self.track(track)?;
-        let length = NEW_MIDI_BEATS * 60.0 / self.tempo_bpm.max(1.0);
+        let length = if self.has_tempo_changes() {
+            let map = self.tempo_map();
+            map.seconds_at(map.quarters_at(start) + NEW_MIDI_BEATS) - start
+        } else {
+            NEW_MIDI_BEATS * 60.0 / self.tempo_bpm.max(1.0)
+        };
         self.add_midi_clip_with(track, start, length, "MIDI".into(), Vec::new())
     }
 
@@ -323,6 +328,7 @@ impl Project {
             || !self.sounds.is_empty()
             || self.tracks.iter().any(plays_differently_before_7)
             || self.fx_slots().any(|f| !f.zones.is_empty())
+            || self.has_tempo_changes()
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.
@@ -407,6 +413,12 @@ mod tests {
         assert!(clip.is_midi() && clip.notes.is_empty());
         assert_eq!((clip.start, clip.length), (1.0, 4.0), "8 beats at 120 BPM");
         assert_eq!(clip.source.media(), None);
+        // From 2 s: four quarters at 120 BPM (2 s), then four at 60 (4 s).
+        let mut slowing = Project::default();
+        let t2 = slowing.add_track("Keys");
+        slowing.put_tempo_change(8.0, 60.0);
+        let c2 = slowing.add_midi_clip(t2, 2.0).unwrap();
+        assert_eq!(slowing.clip(c2).unwrap().length, 6.0);
 
         let bad = Note { pitch: 200, velocity: 0, start: -1.0, length: 0.0 };
         assert!(p.set_notes(c, vec![note(64, 1.0, 0.5), note(60, 1.0, 0.5), note(67, 0.0, 1.0), bad]));

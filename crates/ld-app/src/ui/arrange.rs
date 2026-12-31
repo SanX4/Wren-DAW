@@ -2,7 +2,7 @@
 
 use super::automation::{self, LaneKey};
 use super::toolbar::{GAP, MARGIN};
-use super::{Action, App, auto_write, controls, theme, tracks};
+use super::{Action, App, auto_write, controls, tempo, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -119,7 +119,7 @@ impl View {
         self.scroll + f64::from(x - self.lanes.left()) / self.zoom
     }
 
-    fn visible_seconds(&self) -> f64 {
+    pub(super) fn visible_seconds(&self) -> f64 {
         f64::from(self.lanes.width().max(1.0)) / self.zoom
     }
 
@@ -551,7 +551,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         let split_x = (area.left() + PANEL_WIDTH).min(area.right());
         let lanes = Rect::from_min_max(
-            Pos2::new(split_x, area.top() + RULER_HEIGHT),
+            Pos2::new(split_x, area.top() + RULER_HEIGHT + tempo::lane_height(app)),
             Pos2::new(area.right() - SCROLLBAR_SIZE, area.bottom() - SCROLLBAR_SIZE),
         );
         if !lanes.is_positive() {
@@ -559,7 +559,8 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         }
         app.view.lanes = lanes;
         app.view.layout(&app.session.project);
-        let ruler = Rect::from_min_max(Pos2::new(split_x, area.top()), Pos2::new(lanes.right(), lanes.top()));
+        let ruler = Rect::from_min_max(Pos2::new(split_x, area.top()), Pos2::new(lanes.right(), area.top() + RULER_HEIGHT));
+        let tempo_lane = Rect::from_min_max(Pos2::new(split_x, ruler.bottom()), Pos2::new(lanes.right(), lanes.top()));
         let panel = Rect::from_min_max(Pos2::new(area.left(), lanes.top()), Pos2::new(split_x, lanes.bottom()));
         app.view.horizontal_bar =
             Rect::from_min_max(Pos2::new(split_x, lanes.bottom()), Pos2::new(lanes.right(), area.bottom()));
@@ -579,9 +580,11 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
 
         paint_lanes(app, ui, lanes);
         paint_ruler(app, ui, ruler);
+        let tempo_label = Rect::from_min_max(Pos2::new(area.left(), ruler.bottom()), Pos2::new(split_x, lanes.top()));
+        tempo::lane(app, ui, tempo_lane, tempo_label);
 
         tracks::show(app, ui, panel);
-        tracks::header(app, ui, Rect::from_min_max(area.min, Pos2::new(split_x, lanes.top())));
+        tracks::header(app, ui, Rect::from_min_max(area.min, Pos2::new(split_x, ruler.bottom())));
         // Over the panel's edge, so that both show whole at the song's start.
         automation::paint_points(app, ui, lanes);
         paint_cursors(app, ui, ruler.union(lanes));
@@ -1342,6 +1345,9 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
 /// Calls `line(time, is_bar, bar_index)` for every grid line in view.
 fn for_grid_lines(app: &App, mut line: impl FnMut(f64, bool, i64)) {
     let project = &app.session.project;
+    if project.has_tempo_changes() {
+        return tempo::grid_lines(app, MIN_GRID_SPACING, line);
+    }
     let (view, bar) = (&app.view, project.bar_seconds());
     let end = view.scroll + view.visible_seconds();
 
