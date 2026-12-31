@@ -7,15 +7,11 @@ Ordered by what a person using Wren would miss first. See
 
 ## 1. Trust it with real work
 
-- **Copy a found file into the project** when relinking.
 - **Round out ASIO.** Find the smallest buffer that does not crackle with amp
-  plugins and measure the round trip with a loopback cable. Then, as needed:
-  - open a driver's control panel when the driver is not running;
-  - restart a driver that stops asking for audio without asking for a restart;
-  - open one driver without loading the ones listed before it (`cpal` offers no
-    way to).
+  plugins and measure the round trip with a loopback cable. Then, as needed, open
+  one driver without loading the ones listed before it (`cpal` offers no way to).
 - **Round out exclusive mode.** Measure its round trip with a loopback cable on a
-  few interfaces, and reopen a device that was unplugged and plugged back in.
+  few interfaces.
 
 ## 2. Everyday editing
 

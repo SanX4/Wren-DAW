@@ -9,6 +9,18 @@ release may change how things work.
 
 ### Added
 
+- **A song in one file.** **File > Pack project...** puts a project and its audio in one
+  `.wrenpack` file. Opening one unpacks it into a project folder of its own.
+- **AI assistants can mix and edit.** They can work on tracks, the mixer, markers, items,
+  notes and built-in effects. Switch it on in **Options > AI assistants**, and an assistant
+  can work in the project you have open: it asks first, every change is one undo step, and
+  it cannot record, open an input or use plugins.
+- **Renamed audio files are found** by what is in them, and files you found can be copied
+  into the project.
+- **File > Give project its folders...** copies a project from before 0.7 into a folder
+  with a place for imports, recordings and saves.
+- **Calibration is offered** for a new audio setup. When its figure changes, earlier
+  recordings can move with it, and a MIDI keyboard has a figure of its own.
 - **Write automation while playing.** Switch it on with the red button beside Record, then
   move faders, pan knobs, sends and the settings of built-in effects. Each pass, from play
   to stop, is one undo step.
@@ -36,6 +48,13 @@ release may change how things work.
 
 ### Changed
 
+- **Less is lost in a crash.** A change reaches the recovery copy a quarter of a second
+  later, and plugin settings are read every five seconds while nothing sounds.
+- **Audio devices come back by themselves.** An ASIO driver that stops asking for audio is
+  started again, and a device in exclusive mode is reopened when it is plugged back in.
+- An ASIO driver's control panel can be opened when the driver is not running.
+- A project's folder can be renamed in Windows while the project is open.
+- **Clean up** and **Rename** offer to save a new project first.
 - **Count-in works for playing too.** With **Count-in** on, play counts first and the
   song starts on the beat after the last click. Turn it off for play to start at once.
 - **Long exports.** An export is written as it is mixed, so it needs little memory and

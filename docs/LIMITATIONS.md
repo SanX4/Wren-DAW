@@ -15,23 +15,32 @@
 - Each plugin in its own process uses a little more CPU than inside Wren. A
   plugin set to **Run inside Wren** closes Wren if it crashes. With `--inside`,
   `wren-cli render` ends if a plugin crashes.
-- An AI assistant works only on a project that is closed in Wren. It can set up a
-  song to practise, tempo, markers and loops, and export; it cannot add tracks,
-  mix, use plugins, play or record. It can undo only its own changes, and only
-  until it disconnects; after that there is the copy made before the first one.
-  Its answers about an open project are of how it was last saved.
-- While a project is open in Wren, its folder cannot be renamed or moved in
-  Windows. Wren itself can rename it.
-- A crash of Wren can lose the last second or two of changes, and up to 30
-  seconds of settings that a plugin changes without reporting it.
+- An AI assistant can edit tracks, the mixer, markers, items, notes and built-in
+  effects, set up a song to practise, and export. It works on a closed project,
+  and in the open window only once you switch that on; there it cannot export or
+  open another song, and plays only if you allow it. It cannot hear, record, arm
+  a track, open an input, use plugins or delete files. Takes, sends, automation
+  and importing audio are not among its tools.
+- In a closed project an assistant can undo only its own changes, and only until
+  it disconnects; after that there is the copy made before the first one.
+- A project's folder cannot be renamed in Windows while a take is recorded in it.
+  If you rename the folder of an open project at another time, Wren cannot save
+  to the old place and asks you to use **Save as**.
+- Version 0.11 and this one do not see that the other has a project open; two
+  copies of this version do.
+- A crash of Wren can lose the last quarter of a second of changes. Settings that
+  a plugin changes without reporting them are read every five seconds while
+  nothing sounds and every 30 seconds while something does.
 - Wren removes files only when you ask, with **Clean up project folder**, and only
   to the Recycle Bin: a drive without one (some USB sticks and network drives)
   cannot be cleaned up from Wren. Clean-up looks at the audio folders and the
   versions saved in `Saves`, and offers nothing if one of them cannot be read.
   A project with unsaved changes or a recording under way cannot be renamed or
   cleaned up until it is saved.
-  A project from before 0.7 keeps its one `audio` folder, and songs
-  saved in one folder share it. There is no single-file package of a song.
+- A project from before 0.7 keeps its one `audio` folder until you choose **Give
+  project its folders...**, and songs saved in one folder share it.
+- A pack holds a project and its audio, but not its plugins, nor the other
+  versions of the project in `Saves`. It is not compressed.
 - Wren reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus, AAC and ALAC, and the sound
   of an MP4, but not Opus inside an MP4 or WebM. An AAC file that is not in an M4A
   or MP4 starts with a few hundredths of a second of silence, as does an M4A that
@@ -40,14 +49,14 @@
   not faded.
 - Wren is in English. Names in Latin, Greek and Cyrillic letters show properly;
   those in other scripts are saved correctly but show as empty boxes.
-- A missing file that has been renamed is found only by picking it yourself.
-  A found file stays where it is until **Collect files**. Files that a plugin
-  loads itself, such as a sampler's sounds, are not collected.
-- Calibration is started by hand, once for each audio setup; changing the setup
-  does not start it. It does not move takes already recorded, and it does not
-  apply to notes recorded from a MIDI keyboard. A setting changed on the
-  interface or in its driver that is not part of the setup's name keeps the old
-  figure.
+- A missing file that has been renamed is found by what is in it only if the
+  project was saved by this version with the file in place; otherwise by name. A
+  search stops after 100,000 files and folders. Files that a plugin loads itself,
+  such as a sampler plugin's sounds, are not collected or packed.
+- Calibration is offered once for a setup that has no figure. When the figure
+  changes, only recordings made since Wren was started can be moved with it. The
+  delay of a MIDI keyboard is typed by hand. A setting changed on the interface or
+  in its driver that is not part of the setup's name keeps the old figure.
 - Of MIDI, Wren takes notes and how hard they are played, the sustain pedal,
   pitch bend, controllers, channel and key aftertouch, and program changes. Key
   aftertouch is not shown in the piano roll and cannot be drawn there. A project
@@ -120,13 +129,14 @@
 - A WAV file cannot be larger than 4 GB, which is about 3.1 hours of 32-bit float
   or 4.1 hours of 24-bit stereo at 48 kHz; FLAC and MP3 have no such limit. Wren
   plays in mono or stereo.
-- ASIO uses one driver for both input and output, and its control panel opens only
-  while Wren is running that driver. When a driver stops asking for audio without
-  asking to be restarted, Wren says so but does not restart it by itself.
+- ASIO uses one driver for both input and output. A driver that stops asking for
+  audio is started again at most three times a minute; Windows audio is not
+  restarted by itself.
 - MP3 export uses the encoder that comes with Windows. Windows N editions need
   Microsoft's Media Feature Pack for it; WAV and FLAC export work without it.
 - In exclusive mode Wren plays at a rate and sample format the device itself
   accepts. If the device is busy or does not allow exclusive mode, Wren says so
-  and plays nothing rather than switching to shared mode. When the device is
-  unplugged or changed, Wren says so and does not reopen it by itself.
+  and plays nothing rather than switching to shared mode. An unplugged device is
+  opened again when it comes back, if it was chosen by name and stayed away long
+  enough for Wren to see it gone, about two seconds.
 - Windows only.

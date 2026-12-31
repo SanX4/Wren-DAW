@@ -235,7 +235,7 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 - Windows only, and no code signing.
 - No VST2.
 - Plugin settings cannot be automated.
-- An AI assistant works only on projects that are closed in Wren, and cannot mix or record.
+- An AI assistant cannot hear, record or use plugins.
 
 The [full list](docs/LIMITATIONS.md) says exactly where the edges are.
 

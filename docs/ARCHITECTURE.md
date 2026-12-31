@@ -67,7 +67,7 @@ cannot detect locks or I/O, so check those in review.
   names Wren makes. A pack is not compressed and its claims are checked against its own
   length first, so it cannot write more than it is.
 - **A project's folder holds nothing of Wren's while it is open**, apart from a take being
-  recorded: the open-project mark is in the settings folder (`on_disk::keep_marks_in`), so
+  recorded: the open-project mark is a named object that Windows keeps (`on_disk::OpenMark`), so
   Windows can rename the folder. Saving where the folder has gone is refused, not remade.
 - **`Media::fingerprint`** is a hint to find a renamed file (`ld_core::fingerprint`), written
   when the project is saved and not part of an undo step. A file found by it is the one
@@ -688,12 +688,14 @@ mind when testing outside the editor.
 
 ## Autosave
 
-`ld-app/src/ui/autosave.rs` looks every second, and when the project differs
+`ld-app/src/ui/autosave.rs` looks four times a second (less often when
+looking takes long), and when the project differs
 from the last copy hands it to a writer thread (`recovery::Keeper`), so the
 window never waits for the disk. A write that a later one replaces is skipped.
 The copy also names the audio takes being recorded (`Recovery::takes`), and
 holds the notes played so far as items; restoring puts them on their tracks.
-Every 30 seconds plugins are asked for settings they changed without saying so.
+Every 5 seconds while nothing sounds, and every 30 while something does, plugins are
+asked for settings they changed without saying so.
 
 ## The look
 

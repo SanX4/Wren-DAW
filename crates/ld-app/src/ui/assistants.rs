@@ -101,9 +101,8 @@ pub(super) fn show(app: &mut super::App, ctx: &egui::Context, mut form: Form) ->
                 (
                     Client::ClaudeDesktop,
                     "Claude Desktop",
-                    "Choose Settings > Developer > Edit Config and paste it right after the first { in the file. If only } \
-                     follows, delete the last comma. If \"mcpServers\" is there already, add only the \"wren\" part to it. \
-                     Then quit Claude and start it again.",
+                    "In Settings > Developer > Edit Config, paste it after the first {, with no comma if only } follows. \
+                     If \"mcpServers\" is there, add only the \"wren\" part to it. Then restart Claude.",
                 ),
                 (Client::ClaudeCode, "Claude Code", "Paste it into a terminal and press Enter."),
             ] {

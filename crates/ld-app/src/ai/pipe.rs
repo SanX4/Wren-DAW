@@ -25,6 +25,7 @@ mod imp {
     use super::*;
     use std::fs::{File, OpenOptions};
     use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::FromRawHandle;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -230,11 +231,15 @@ mod imp {
         }
     }
 
+    /// Asks who we are, but cannot act as us, if the pipe turned out to be
+    /// somebody else's (SECURITY_IDENTIFICATION).
+    const IDENTIFY_ONLY: u32 = 1 << 16;
+
     /// Sends one request to the window and waits for the answer.
     pub fn call(name: &str, request: &str) -> io::Result<String> {
         let mut tries = 0;
         let mut pipe = loop {
-            match OpenOptions::new().read(true).write(true).open(name) {
+            match OpenOptions::new().read(true).write(true).security_qos_flags(IDENTIFY_ONLY).open(name) {
                 Ok(pipe) => break pipe,
                 // Every instance is busy for a moment (ERROR_PIPE_BUSY).
                 Err(e) if e.raw_os_error() == Some(231) && tries < 20 => {
