@@ -297,6 +297,11 @@ pub struct Clip {
     /// that they sound as they did. See [`Clip::heard_notes`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plays_held_notes: bool,
+    /// A MIDI item's fades make the notes in them softer. Items from before
+    /// Wren 0.12 kept fades they did not play, so they leave them unheard.
+    /// Format 7. See [`Clip::heard_notes`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fades_notes: bool,
     pub source: ClipSource,
 }
 
@@ -325,6 +330,12 @@ impl Clip {
     /// The place in the file heard at timeline position `time`.
     pub fn source_time(&self, time: f64) -> f64 {
         self.offset + (time - self.start) * self.speed
+    }
+
+    /// Where on the timeline the place `source` in the file, or in a MIDI
+    /// item's own time, is heard.
+    pub fn timeline_time(&self, source: f64) -> f64 {
+        self.start + (source - self.offset) / self.speed
     }
 
     /// How much of the file the clip plays.

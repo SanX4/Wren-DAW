@@ -198,16 +198,38 @@ impl Clip {
     /// The notes that are heard, with their start and end on the timeline,
     /// cut to the item's edges. A note that begins before the item's start is
     /// heard from there if the item [`Clip::plays_held_notes`], and not at all
-    /// otherwise.
+    /// otherwise. At another speed the notes are as much faster or slower, and
+    /// if the item [`Clip::fades_notes`], a note that starts in a fade is as
+    /// much softer.
     pub fn heard_notes(&self) -> impl Iterator<Item = (Note, f64, f64)> + '_ {
-        let (from, to) = (self.offset, self.offset + self.length);
+        let (from, to) = (self.offset, self.offset + self.source_length());
         let held = self.plays_held_notes;
         let heard = move |n: &&Note| n.start < to && (n.start >= from || held && n.end() > from);
         self.notes.iter().filter(heard).map(move |n| {
-            let on = self.start + (n.start.max(from) - self.offset);
-            let off = self.start + (n.end().min(to) - self.offset);
-            (*n, on, off)
+            let (on, off) = if self.speed == 1.0 {
+                // As always, so items at normal speed play to the sample as before.
+                (self.start + (n.start.max(from) - self.offset), self.start + (n.end().min(to) - self.offset))
+            } else {
+                (self.timeline_time(n.start.max(from)), self.timeline_time(n.end().min(to)))
+            };
+            let velocity = if self.fades_notes { self.faded_velocity(n.velocity, on) } else { n.velocity };
+            (Note { velocity, ..*n }, on, off)
         })
+    }
+
+    /// `velocity` lowered by the item's fades at `at` on the timeline, as its
+    /// sound would be: in proportion, and never below 1.
+    fn faded_velocity(&self, velocity: u8, at: f64) -> u8 {
+        let mut gain = 1.0;
+        let from_start = at - self.start;
+        if from_start < self.fade_in {
+            gain *= from_start.max(0.0) / self.fade_in;
+        }
+        let to_end = self.end() - at;
+        if to_end < self.fade_out {
+            gain *= to_end.max(0.0) / self.fade_out;
+        }
+        ((f64::from(velocity) * gain).round() as u8).clamp(1, 127)
     }
 
     /// Whether a note held over the item's start is heard from there.
@@ -223,7 +245,7 @@ impl Clip {
         if self.controls.is_empty() {
             return Vec::new();
         }
-        let (from, to) = (self.offset, self.offset + self.length);
+        let (from, to) = (self.offset, self.offset + self.source_length());
         // The last value of each number, to set at the start and end with.
         let mut held: [Option<Control>; CONTROL_NUMBERS] = [None; CONTROL_NUMBERS];
         let first = self.controls.partition_point(|c| c.time <= from);
@@ -238,7 +260,8 @@ impl Clip {
             if let Some(slot) = held.get_mut(usize::from(control.number)) {
                 *slot = Some(*control);
             }
-            heard.push(at(*control, self.start + (control.time - self.offset), false));
+            let when = if self.speed == 1.0 { self.start + (control.time - self.offset) } else { self.timeline_time(control.time) };
+            heard.push(at(*control, when, false));
         }
         for control in held.iter().flatten().filter(|c| c.number != KEY_PRESSURE) {
             if let Some(rest) = Control::rest(control.number).filter(|&rest| rest != control.value) {
@@ -290,6 +313,7 @@ impl Project {
             notes,
             controls: Vec::new(),
             plays_held_notes: true,
+            fades_notes: false,
             source: ClipSource::Midi,
         };
         self.track_mut(track)?.clips.push(clip);
@@ -330,6 +354,7 @@ impl Project {
             || self.fx_slots().any(|f| !f.zones.is_empty())
             || self.has_tempo_changes()
             || self.tracks.iter().any(|t| t.midi_input.is_some())
+            || self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_midi() && (c.speed != 1.0 || c.fades_notes))
     }
 
     /// Whether any MIDI item moves the pedal, the pitch wheel or a controller.
@@ -465,13 +490,42 @@ mod tests {
     }
 
     #[test]
-    fn midi_items_cannot_be_stretched() {
+    fn midi_items_are_stretched_but_not_pitched() {
         let mut p = Project::default();
         let t = p.add_track("");
-        let c = p.add_midi_clip(t, 0.0).unwrap();
-        assert!(!p.set_clip_speed(c, 2.0));
+        let c = p.add_midi_clip_with(t, 10.0, 2.0, "m".into(), vec![note(60, 0.0, 1.0), note(62, 1.5, 0.4)]).unwrap();
+        assert!(p.set_controls(c, vec![Control { time: 1.0, number: SUSTAIN_PEDAL, value: 127 }]));
+        assert!(!p.needs_format_7() || p.has_tempo_changes());
+        assert!(p.set_clip_speed(c, 0.5));
         assert!(!p.set_clip_pitch(c, 3.0));
-        assert!(!p.clip(c).unwrap().is_stretched());
+        let clip = p.clip(c).unwrap();
+        assert_eq!(clip.length, 4.0, "half as fast is twice as long");
+        let heard: Vec<(u8, f64, f64)> = clip.heard_notes().map(|(n, on, off)| (n.pitch, on, off)).collect();
+        assert_eq!(heard, [(60, 10.0, 12.0), (62, 13.0, 13.8)]);
+        let pedal: Vec<f64> = clip.heard_controls().iter().map(|h| h.at).collect();
+        assert_eq!(pedal, [12.0, 14.0], "pressed in time, and let go at the end");
+        assert!(p.needs_format_7(), "older versions play it at normal speed");
+    }
+
+    #[test]
+    fn a_midi_items_fades_make_its_notes_softer() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let notes = vec![note(60, 0.5, 0.2), note(64, 2.0, 0.1), note(62, 3.5, 0.1)];
+        let c = p.add_midi_clip_with(t, 10.0, 4.0, "m".into(), notes).unwrap();
+        let velocities = |p: &Project| p.clip(c).unwrap().heard_notes().map(|(n, ..)| n.velocity).collect::<Vec<_>>();
+        // Fades an older version left on a MIDI item are not heard, as then.
+        p.clip_mut(c).unwrap().fade_in = 1.0;
+        assert_eq!(velocities(&p), [100, 100, 100]);
+        assert!(!p.needs_format_7());
+
+        p.set_clip_fades(c, Some(1.0), Some(1.0));
+        assert!(p.clip(c).unwrap().fades_notes);
+        assert_eq!(velocities(&p), [50, 100, 50], "halfway through each fade");
+        p.set_clip_fades(c, None, Some(0.0));
+        p.set_clip_fades(c, Some(4.0), None);
+        assert_eq!(velocities(&p)[0], 13);
+        assert!(p.needs_format_7());
     }
 
     #[test]

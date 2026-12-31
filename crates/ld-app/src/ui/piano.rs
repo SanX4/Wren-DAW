@@ -192,7 +192,7 @@ fn contents(app: &mut App, ui: &mut Ui) {
     ui.allocate_rect(area, Sense::hover());
     let Some(piano) = &mut app.piano else { return };
     let Some(clip) = app.session.project.clip(piano.clip) else { return };
-    let (offset, length) = (clip.offset, clip.length);
+    let (offset, length) = (clip.offset, clip.source_length());
 
     let notes_area = Rect::from_min_max(area.min, Pos2::new(area.right(), area.bottom() - VELOCITY_HEIGHT - LANE_BAR - 10.0));
     let keys = Rect::from_min_max(notes_area.min, Pos2::new(notes_area.left() + KEYS_WIDTH, notes_area.bottom()));
@@ -350,11 +350,12 @@ fn snap(app: &App, piano: &PianoRoll, time: f64, free: bool, down: bool) -> f64 
         return time;
     }
     let (step, origin) = step(app, piano);
-    if app.session.project.has_tempo_changes() {
-        // In quarter notes on the timeline, through the tempo changes.
+    if let Some(clip) = timed_otherwise(app, piano) {
+        // In quarter notes on the timeline, through the tempo changes and the
+        // item's speed.
         let map = app.session.project.tempo_map();
-        let steps = map.quarters_at(time - origin) / piano.grid;
-        return map.seconds_at(if down { steps.floor() } else { steps.round() } * piano.grid) + origin;
+        let steps = map.quarters_at(clip.timeline_time(time)) / piano.grid;
+        return clip.source_time(map.seconds_at(if down { steps.floor() } else { steps.round() } * piano.grid));
     }
     let steps = (time - origin) / step;
     origin + if down { steps.floor() } else { steps.round() } * step
@@ -362,14 +363,18 @@ fn snap(app: &App, piano: &PianoRoll, time: f64, free: bool, down: bool) -> f64 
 
 /// How long one step of the grid lasts from `time` in item time.
 fn step_at(app: &App, piano: &PianoRoll, time: f64) -> f64 {
-    let (step, origin) = step(app, piano);
-    let project = &app.session.project;
-    if !project.has_tempo_changes() {
-        return step;
-    }
-    let map = project.tempo_map();
-    let from = (time - origin).max(0.0);
-    map.seconds_at(map.quarters_at(from) + piano.grid) - from
+    let (step, _) = step(app, piano);
+    let Some(clip) = timed_otherwise(app, piano) else { return step };
+    let map = app.session.project.tempo_map();
+    let from = clip.timeline_time(time).max(0.0);
+    (map.seconds_at(map.quarters_at(from) + piano.grid) - from) * clip.speed
+}
+
+/// The item, if its time does not run with the timeline's steady beats: the
+/// tempo changes, or the item plays faster or slower.
+fn timed_otherwise<'a>(app: &'a App, piano: &PianoRoll) -> Option<&'a ld_core::Clip> {
+    let clip = app.session.project.clip(piano.clip)?;
+    (app.session.project.has_tempo_changes() || clip.speed != 1.0).then_some(clip)
 }
 
 fn notes(app: &App) -> Vec<Note> {
@@ -691,17 +696,17 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
         }
     };
     let project = &app.session.project;
-    if project.has_tempo_changes() {
-        // In beats on the timeline, through the tempo changes. The roll's
-        // grid counts quarter notes.
+    if timed_otherwise(app, piano).is_some() {
+        // In beats on the timeline, through the tempo changes and the item's
+        // speed. The roll's grid counts quarter notes.
         let per_quarter = f64::from(project.time_signature.denominator.max(1)) / 4.0;
         let shortest = project.tempo_map().segments().iter().map(|s| s.bpm).fold(project.tempo_bpm, f64::max);
         let tempo_lines = |quarters: f64, stroke: Stroke| {
-            if quarters * 60.0 / shortest * frame.zoom < 6.0 {
+            if quarters * 60.0 / shortest * clip.speed * frame.zoom < 6.0 {
                 return;
             }
-            project.grid_lines(from - origin, to - origin, quarters * per_quarter, |t, _, _| {
-                painter.vline(frame.x(t + origin), grid.y_range(), stroke);
+            project.grid_lines(clip.timeline_time(from), clip.timeline_time(to), quarters * per_quarter, |t, _, _| {
+                painter.vline(frame.x(clip.source_time(t)), grid.y_range(), stroke);
             });
         };
         tempo_lines(piano.grid, Stroke::new(1.0, theme::faded(theme::c().roll_beat, 0.5)));
@@ -715,7 +720,7 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
 
     // Outside the item is darker: notes there are not heard.
     let shade = Color32::from_black_alpha(if theme::c().dark { 110 } else { 28 });
-    let (start_x, end_x) = (frame.x(clip.offset), frame.x(clip.offset + clip.length));
+    let (start_x, end_x) = (frame.x(clip.offset), frame.x(clip.offset + clip.source_length()));
     painter.rect_filled(Rect::from_min_max(grid.min, Pos2::new(start_x, grid.bottom())), CornerRadius::ZERO, shade);
     painter.rect_filled(Rect::from_min_max(Pos2::new(end_x, grid.top()), grid.max), CornerRadius::ZERO, shade);
     painter.vline(end_x, grid.y_range(), Stroke::new(1.0, theme::c().dim));
@@ -731,7 +736,7 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
         if !rect.intersects(grid) {
             continue;
         }
-        let heard = note.start >= clip.offset && note.start < clip.offset + clip.length;
+        let heard = note.start >= clip.offset && note.start < clip.offset + clip.source_length();
         let selected = piano.selected.contains(&i);
         let strength = 0.55 + 0.45 * f32::from(note.velocity) / 127.0;
         let vivid = theme::WaveColors::new(track_color).vivid;
@@ -755,7 +760,7 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
     }
 
     // The playhead, in the item's time.
-    let at = clip.offset + (app.position() - clip.start);
+    let at = clip.source_time(app.position());
     if (from..=to).contains(&at) {
         painter.vline(frame.x(at), grid.y_range(), Stroke::new(2.0, theme::c().playhead));
     }
@@ -869,9 +874,9 @@ fn paste(app: &mut App) {
     }
     let first = app.copied_notes.iter().map(|n| n.start).fold(f64::MAX, f64::min);
     let span = app.copied_notes.iter().map(Note::end).fold(0.0, f64::max) - first;
-    let cursor = clip.offset + (app.session.cursor - clip.start);
+    let cursor = clip.source_time(app.session.cursor);
     // Otherwise straight after the copied notes, as a repeat.
-    let at = if (clip.offset..clip.offset + clip.length).contains(&cursor) { cursor } else { first + span.max(0.0) };
+    let at = if (clip.offset..clip.offset + clip.source_length()).contains(&cursor) { cursor } else { first + span.max(0.0) };
     let id = piano.clip;
     let pasted: Vec<Note> = app.copied_notes.iter().map(|n| Note { start: n.start - first + at, ..*n }).collect();
     app.session.begin("Paste notes");

@@ -176,6 +176,7 @@ impl Project {
             notes: Vec::new(),
             controls: Vec::new(),
             plays_held_notes: false,
+            fades_notes: false,
             source: ClipSource::Audio { media },
         };
         self.track_mut(track)?.clips.push(clip);
@@ -321,9 +322,10 @@ impl Project {
 
     /// Plays a clip faster or slower, keeping its start and the part of the
     /// file it plays, so it gets shorter or longer. Its fades keep their share
-    /// of it. Speeds are kept to four decimals.
+    /// of it. Speeds are kept to four decimals. A MIDI item's notes play as
+    /// much faster or slower.
     pub fn set_clip_speed(&mut self, id: ClipId, speed: f64) -> bool {
-        let Some(clip) = self.clip_mut(id).filter(|c| !c.is_midi()) else { return false };
+        let Some(clip) = self.clip_mut(id) else { return false };
         if !speed.is_finite() {
             return false;
         }
@@ -363,6 +365,10 @@ impl Project {
 
     pub fn set_clip_fades(&mut self, id: ClipId, fade_in: Option<f64>, fade_out: Option<f64>) {
         let Some(clip) = self.clip_mut(id) else { return };
+        // A MIDI item given fades now plays them, and none it kept unheard.
+        if clip.is_midi() && !clip.fades_notes {
+            (clip.fade_in, clip.fade_out, clip.fades_notes) = (0.0, 0.0, true);
+        }
         // The fade being edited yields to the one that is left alone.
         if let Some(v) = fade_in {
             clip.fade_in = v.clamp(0.0, (clip.length - clip.fade_out).max(0.0));

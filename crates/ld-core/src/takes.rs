@@ -143,6 +143,7 @@ impl Project {
             notes: Vec::new(),
             controls: Vec::new(),
             plays_held_notes: false,
+            fades_notes: false,
             source,
         };
 

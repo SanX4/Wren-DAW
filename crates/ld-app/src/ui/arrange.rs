@@ -510,15 +510,12 @@ fn hit_test(view: &View, project: &Project, pointer: Pos2) -> Option<(ClipId, Zo
     track.clips.iter().rev().find_map(|clip| {
         let rect = clip_rect(view, row, clip);
         rect.contains(pointer).then(|| {
-            let zone = zone_at(
-                rect,
-                pointer,
-                (clip.fade_in * view.zoom) as f32,
-                (clip.fade_out * view.zoom) as f32,
-            );
-            // A MIDI item has no fades or volume to drag.
+            // Fades an older version left on a MIDI item are not heard.
+            let fades = if clip.is_midi() && !clip.fades_notes { 0.0 } else { view.zoom };
+            let zone = zone_at(rect, pointer, (clip.fade_in * fades) as f32, (clip.fade_out * fades) as f32);
+            // A MIDI item has no volume to drag.
             let zone = match zone {
-                Zone::FadeIn | Zone::FadeOut | Zone::Gain if clip.is_midi() => Zone::Body,
+                Zone::Gain if clip.is_midi() => Zone::Body,
                 zone => zone,
             };
             (clip.id, zone)
@@ -1098,6 +1095,10 @@ pub(super) fn speed_fields(app: &mut App, ui: &mut Ui, clip: ClipId, current: &C
         app.session.project.set_clip_speed(clip, speed);
     }
     ui.end_row();
+    // A MIDI item's notes are moved in the piano roll instead.
+    if current.is_midi() {
+        return;
+    }
     controls::name(ui, "Pitch");
     let field = egui::DragValue::new(&mut pitch)
         .range(-ld_core::MAX_CLIP_PITCH..=ld_core::MAX_CLIP_PITCH)
@@ -1176,7 +1177,7 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
             app.session.begin("Trim item start");
             Drag::TrimStart(clip)
         }
-        Zone::Right if modifiers.alt && !snapshot.is_midi() => {
+        Zone::Right if modifiers.alt => {
             app.session.begin("Stretch item");
             Drag::Stretch(clip)
         }
@@ -1794,13 +1795,15 @@ fn paint_clip(
     let out_x = bounds.right() - (clip.fade_out * view.zoom) as f32;
     let ink = theme::ink(base);
     let stroke = Stroke::new(1.5, theme::faded(ink, 0.8));
-    if clip.fade_in > 0.0 {
+    // Fades an older version left on a MIDI item are not heard, so not shown.
+    let fades = !clip.is_midi() || clip.fades_notes;
+    if clip.fade_in > 0.0 && fades {
         painter.line_segment([Pos2::new(bounds.left(), wave.bottom()), Pos2::new(in_x, wave.top())], stroke);
     }
-    if clip.fade_out > 0.0 {
+    if clip.fade_out > 0.0 && fades {
         painter.line_segment([Pos2::new(out_x, wave.top()), Pos2::new(bounds.right(), wave.bottom())], stroke);
     }
-    if selected && bounds.width() >= 18.0 && !clip.is_midi() {
+    if selected && bounds.width() >= 18.0 {
         for x in [in_x.max(bounds.left() + 6.0), out_x.min(bounds.right() - 6.0)] {
             painter.circle(Pos2::new(x, bounds.top() + 6.0), 4.0, t.point, Stroke::new(1.0, theme::mix(base, t.text, 0.3)));
         }
