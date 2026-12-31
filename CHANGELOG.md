@@ -45,6 +45,35 @@ release may change how things work.
 - **Aftertouch and program changes** are recorded from a keyboard, read from `.mid` files
   and played back.
 - **Closed folders** show their tracks' items in their lane, and fold away in the mixer.
+- **Tempo changes.** **View > Tempo lane** shows the tempo under the ruler. Double-click
+  it to change the tempo from a beat on, and drag a change to move it. The grid, snapping,
+  the click, the count-in, the clock, the piano roll, plugins, `.mid` import and AI
+  assistants follow it.
+- **Items can follow the tempo.** Tick **Follow tempo changes** in Item properties to keep
+  an item on its beats when the tempo changes.
+- **Stretch markers.** Right-click an audio item to pin a place in it, then drag the
+  marker to make each side play faster or slower.
+- **Several MIDI inputs at once.** Tick them in Audio settings. An instrument track can
+  listen to all of them or to one.
+- **A take for each time round** when recording MIDI round a loop.
+- **MIDI items can be stretched and faded.** Alt+drag the right edge, or set the speed in
+  Item properties. Notes that start in a fade are played softer.
+- **Automate VST3 and CLAP plugin settings.** A plugin's effect window lists its settings,
+  each with a lane to draw or to write while playing, also from the plugin's own window.
+- **Takes recorded together are comped together**, such as two microphones on one guitar.
+  **Comp this track on its own** in a take lane's menu comps one by itself.
+- **Turn items into takes** from the item menu, and **edit a take in its own lane**:
+  Alt+drag moves it, its edges trim it, and its menu splits it or deletes a part.
+- **Edit > Crossfade overlapping items** fades overlaps already in a project. An item
+  dropped wholly inside another fades in and out of it at both ends.
+- **Sends have a pan.**
+- **Choose where a sidechain key is taken**: before its track's effects, after them, or
+  after its fader. The gate and the limiter take keys too. A key chosen now is lined up
+  with the audio it drives when plugin delay makes it late.
+- **Practice with only the song and your guitar**: a switch mutes the rest of the project
+  while you practise.
+- **The Speed Trainer runs while you record** over the loop, and makes a take for each
+  time round.
 
 ### Changed
 
@@ -77,6 +106,12 @@ release may change how things work.
   the command.
 - A plugin in a process of its own uses no processor time while its window is closed
   and nothing plays.
+- **A stretched item keeps sounding** while its new version is made: a quick version plays
+  in time until then.
+- Comping keeps a take's speed and pitch.
+- The **Songs** menu keeps the last 200 songs and finds them by name. A loop can be as
+  short as a tenth of a second.
+- Replacing a practice song's file asks whether to keep its loops.
 
 ### Fixed
 

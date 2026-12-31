@@ -78,6 +78,16 @@ impl Clip {
         }
     }
 
+    /// Moves the sound `seconds` later inside the item, which stays where it
+    /// is, from when it played the file from `from_offset`. It stops where the
+    /// item would play past either end of the file, `duration` long.
+    pub fn slip(&mut self, from_offset: f64, seconds: f64, duration: f64) {
+        let length = self.length * self.speed;
+        let latest = self.unit_source(self.unit_time(duration) - length).max(0.0);
+        let to = self.unit_source(self.unit_time(from_offset) - seconds * self.speed);
+        self.offset = to.clamp(0.0, latest);
+    }
+
     /// The places in the file where the speed changes between `from` and `to`,
     /// with the speed from each on: the item's own and the markers'. Starts
     /// with `from`.
@@ -280,5 +290,31 @@ mod tests {
         p.clip_mut(c).unwrap().stretch_markers = vec![m(2.0, 2.0), m(0.0, 0.0), m(2.001, 2.5), m(3.0, 10.0), m(f64::NAN, 1.0), m(4.0, 3.0)];
         p.sanitize_stretch_markers();
         assert_eq!(p.clip(c).unwrap().stretch_markers, [m(0.0, 0.0), m(2.0, 2.0), m(4.0, 3.0)]);
+    }
+
+    #[test]
+    fn slipping_moves_the_sound_with_its_markers_and_stops_at_the_files_ends() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let m = p.add_media("a.wav".into(), 10.0, 1, 48_000);
+        let id = p.add_audio_clip(t, m, 0.0).unwrap();
+        let clip = p.clip_mut(id).unwrap();
+        // Between 2 and 6 s of the file, half as fast.
+        clip.stretch_markers = vec![StretchMarker { source: 2.0, at: 2.0 }, StretchMarker { source: 6.0, at: 10.0 }];
+        (clip.offset, clip.length) = (4.0, 3.0);
+        // What was heard at 0 s is heard one second later.
+        clip.slip(4.0, 1.0, 10.0);
+        assert!((clip.source_time(1.0) - 4.0).abs() < 1.0e-9);
+        clip.slip(4.0, 100.0, 10.0);
+        assert_eq!(clip.offset, 0.0);
+        clip.slip(4.0, -100.0, 10.0);
+        assert!((clip.source_time(clip.end()) - 10.0).abs() < 1.0e-9);
+        // Without markers, as always.
+        clip.stretch_markers.clear();
+        clip.speed = 2.0;
+        clip.slip(1.0, -1.0, 10.0);
+        assert_eq!(clip.offset, 3.0);
+        clip.slip(1.0, -9.0, 10.0);
+        assert_eq!(clip.offset, 4.0);
     }
 }

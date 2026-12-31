@@ -990,7 +990,6 @@ impl Session {
     /// over audio already on the track, or round a loop (`looped`), it becomes
     /// takes; see [`Project::record_takes`].
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub fn place_take(
         &mut self,
         path: PathBuf,

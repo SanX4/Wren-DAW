@@ -1357,10 +1357,10 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
             }
         }
         Drag::Slip { clip, anchor_time, from_offset } => {
-            if let Some((source, length)) = app.session.project.clip(*clip).map(|c| (c.source, c.source_length())) {
-                let longest = app.session.project.source_duration(source).map_or(0.0, |d| (d - length).max(0.0));
+            if let Some(source) = app.session.project.clip(*clip).map(|c| c.source) {
+                let duration = app.session.project.source_duration(source).unwrap_or(0.0);
                 if let Some(c) = app.session.project.clip_mut(*clip) {
-                    c.offset = (from_offset - (time - anchor_time) * c.speed).clamp(0.0, longest);
+                    c.slip(*from_offset, time - *anchor_time, duration);
                     c.fit_part();
                 }
             }

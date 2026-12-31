@@ -35,8 +35,8 @@ fn move_clip_earlier(clip: &mut Clip, seconds: f64) -> bool {
     if length < MIN_CLIP_LENGTH {
         return false;
     }
+    clip.offset = clip.source_time(clip.start + cut);
     clip.start = 0.0;
-    clip.offset += cut * clip.speed.max(f64::MIN_POSITIVE);
     clip.length = length;
     true
 }
@@ -74,5 +74,18 @@ mod tests {
         assert_eq!(clip.start, 0.0);
         assert!((clip.offset - 0.015).abs() < 1e-9 && (clip.length - 3.985).abs() < 1e-9);
         assert_eq!(p.tracks[0].clips[1].start, 10.0);
+    }
+
+    #[test]
+    fn a_recording_with_stretch_markers_cut_at_the_start_stays_in_step() {
+        let (mut p, file) = with_take(0.0);
+        let id = p.tracks[0].clips[0].id;
+        p.tracks[0].takes.clear();
+        assert!(p.add_stretch_marker(id, 1.0).is_some());
+        assert!(p.move_stretch_marker(id, 1, 1.5));
+        let was = p.clip(id).unwrap().source_time(2.0);
+        assert_eq!(p.move_recordings(&[file], 0.5), 1);
+        let now = p.clip(id).unwrap().source_time(1.5);
+        assert!((now - was).abs() < 1.0e-9, "{now} is not {was}");
     }
 }

@@ -212,4 +212,20 @@ mod tests {
         let heard: Vec<bool> = (0..4).map(|lane| !t.heard_parts(lane).is_empty()).collect();
         assert_eq!(heard, [false, false, false, true], "only the take that plays is shown as heard");
     }
+
+    #[test]
+    fn notes_recorded_round_a_loop_over_others_are_not_heard_with_them() {
+        let mut p = Project::default();
+        let t = p.add_track("Keys");
+        let note = |pitch, start| Note { pitch, velocity: 100, start, length: 0.5 };
+        // A note on every second from 0 to 6, and a loop from 2 to 4.
+        let old = p.add_midi_clip_with(t, 0.0, 6.0, "m".into(), (0..6).map(|i| note(40, f64::from(i))).collect()).unwrap();
+        p.set_clip_fades(old, Some(0.0), Some(0.0));
+        let pass = Pass { start: 2.0, offset: 0.0, length: 2.0 };
+        let passes = [(pass, vec![note(60, 0.0)], Vec::new()), (pass, vec![note(62, 0.0)], Vec::new())];
+        p.record_midi_takes(t, &passes, 1).unwrap();
+        let mut heard: Vec<(f64, u8, u8)> = p.track(t).unwrap().clips.iter().flat_map(|c| c.heard_notes().map(|(n, on, _)| (on, n.pitch, n.velocity)).collect::<Vec<_>>()).collect();
+        heard.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        assert_eq!(heard, [(0.0, 40, 100), (1.0, 40, 100), (2.0, 62, 100), (4.0, 40, 100), (5.0, 40, 100)]);
+    }
 }

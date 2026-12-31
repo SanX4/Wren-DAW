@@ -153,7 +153,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>🎚️ Mixing</h4>
-      Volume, balance, mute, solo · meters with clip lamps · buses and sends · folder tracks · sidechain · automation of volume, pan, sends and built-in effects, drawn or written while playing
+      Volume, balance, mute, solo · meters with clip lamps · buses and sends · folder tracks · sidechain · automation of volume, pan, sends, effects and plugin settings, drawn or written while playing
     </td>
     <td width="33%" valign="top">
       <h4>🎙️ Recording</h4>
@@ -234,7 +234,6 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 
 - Windows only, and no code signing.
 - No VST2.
-- Plugin settings cannot be automated.
 - An AI assistant cannot hear, record or use plugins.
 
 The [full list](docs/LIMITATIONS.md) says exactly where the edges are.

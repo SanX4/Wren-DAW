@@ -162,14 +162,14 @@ impl Project {
         let highest = clips.get(i + 1).map_or(f64::MAX, |n| n.start);
         let take = &mut clips[i];
         if start {
-            let earliest = (take.start - take.offset / take.speed).max(lowest);
+            let earliest = take.timeline_time(0.0).max(lowest);
             let new_start = to.clamp(earliest.min(take.start), (take.end() - MIN_CLIP_LENGTH).max(take.start.min(earliest)));
             let end = take.end();
             take.offset = take.source_time(new_start).max(0.0);
             take.start = new_start;
             take.length = end - new_start;
         } else {
-            let latest = (take.start + (file_length - take.offset) / take.speed).min(highest);
+            let latest = take.timeline_time(file_length).min(highest);
             take.length = (to.min(latest) - take.start).max(MIN_CLIP_LENGTH);
         }
         take.fit_part();

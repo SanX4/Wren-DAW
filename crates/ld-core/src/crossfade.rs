@@ -17,11 +17,7 @@ impl Project {
     /// one moved over a shorter one that it now holds.
     pub fn crossfade_inside(&mut self, before: &Project, moved: &[ClipId]) {
         let was = inside(before, |a, b| moved.contains(&a) || moved.contains(&b));
-        for (outer, inner) in inside(self, |a, b| moved.contains(&a) || moved.contains(&b)) {
-            if !was.contains(&(outer, inner)) {
-                self.cut_round(outer, inner);
-            }
-        }
+        self.cut_round_each(|a, b| (moved.contains(&a) || moved.contains(&b)) && !was.contains(&(a, b)));
     }
 
     /// Crossfades the overlaps among `clips`: an overlap at an edge over its
@@ -34,14 +30,7 @@ impl Project {
             self.set_clip_fades(second, Some(over), None);
             done += 1;
         }
-        for (outer, inner) in inside(self, |a, b| clips.contains(&a) && clips.contains(&b)) {
-            // An inner one may sit in a piece cut from the outer one already.
-            if self.clip(outer).zip(self.clip(inner)).is_some_and(|(o, i)| holds(o, i)) {
-                self.cut_round(outer, inner);
-                done += 1;
-            }
-        }
-        done
+        done + self.cut_round_each(|a, b| clips.contains(&a) && clips.contains(&b))
     }
 
     /// How many overlaps among `clips` have no crossfade.
@@ -49,11 +38,34 @@ impl Project {
         edges(self, clips).len() + inside(self, |a, b| clips.contains(&a) && clips.contains(&b)).len()
     }
 
+    /// Cuts each item in two round every one inside it, where `pick` takes the
+    /// pair. Returns how many cuts it made. An item with several inside it is
+    /// cut round each in the piece that holds it by then, and the longest go
+    /// first, so that one inside one inside another is cut round in order.
+    fn cut_round_each(&mut self, pick: impl Fn(ClipId, ClipId) -> bool) -> usize {
+        let wanted = inside(self, pick);
+        // Each piece cut off, and the item it came from.
+        let mut pieces: Vec<(ClipId, ClipId)> = Vec::new();
+        let mut done = 0;
+        loop {
+            let of = |id: ClipId| pieces.iter().find(|p| p.0 == id).map_or(id, |p| p.1);
+            let length = |id: ClipId| self.clip(id).map_or(0.0, |c| c.length);
+            let next = inside(self, |a, b| wanted.contains(&(of(a), of(b))))
+                .into_iter()
+                .max_by(|a, b| length(a.1).total_cmp(&length(b.1)));
+            let Some((outer, inner)) = next else { return done };
+            let from = of(outer);
+            let Some(piece) = self.cut_round(outer, inner) else { return done };
+            pieces.push((piece, from));
+            done += 1;
+        }
+    }
+
     /// Cuts `outer` in two round `inner`, each part overlapping it by a short
-    /// crossfade.
-    fn cut_round(&mut self, outer: ClipId, inner: ClipId) {
-        let (Some(o), Some(i)) = (self.clip(outer).cloned(), self.clip(inner).cloned()) else { return };
-        let Some((t, _)) = self.locate_clip(outer) else { return };
+    /// crossfade. Returns the new, later part.
+    fn cut_round(&mut self, outer: ClipId, inner: ClipId) -> Option<ClipId> {
+        let (o, i) = (self.clip(outer).cloned()?, self.clip(inner).cloned()?);
+        let (t, _) = self.locate_clip(outer)?;
         let fade = COMP_CROSSFADE.min(i.length / 2.0);
         let mut left = o.clone();
         left.length = i.start + fade - o.start;
@@ -69,6 +81,7 @@ impl Project {
         right.fade_in = fade;
         right.fit_part();
         crate::edit::clamp_fades(&mut right);
+        let piece = right.id;
         let clips = &mut self.tracks[t].clips;
         if let Some(c) = clips.iter_mut().find(|c| c.id == outer) {
             *c = left;
@@ -79,6 +92,7 @@ impl Project {
             c.fade_out = c.fade_out.max(fade);
             crate::edit::clamp_fades(c);
         }
+        Some(piece)
     }
 }
 
@@ -204,5 +218,48 @@ mod tests {
         let opened = persist::load(&file).unwrap();
         assert_eq!(opened.tracks, p.tracks);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two items in one longer one: what plays is the longer one's start, the
+    /// first, the longer one's middle, the second and its end.
+    fn check_two_inside(p: &Project, t: TrackId) {
+        let x = COMP_CROSSFADE;
+        let clips = sorted(p, t);
+        let spans: Vec<(f64, f64)> = clips.iter().map(|c| (c.start, c.end())).collect();
+        let wanted = [(0.0, 2.0 + x), (2.0, 3.0), (3.0 - x, 6.0 + x), (6.0, 7.0), (7.0 - x, 10.0)];
+        assert_eq!(spans.len(), wanted.len(), "{spans:?}");
+        for (is, want) in spans.iter().zip(wanted) {
+            assert!((is.0 - want.0).abs() < 1.0e-9 && (is.1 - want.1).abs() < 1.0e-9, "{spans:?}");
+        }
+        for i in [0, 2, 4] {
+            assert!((clips[i].offset - clips[i].start).abs() < 1.0e-9, "the longer one plays on where it was");
+        }
+    }
+
+    #[test]
+    fn two_items_dropped_inside_another_are_each_cut_round() {
+        for second_first in [false, true] {
+            let (mut p, t, _, one) = two((0.0, 10.0), (20.0, 21.0));
+            let m = p.clip(one).unwrap().source.media().unwrap();
+            let two = p.add_audio_clip(t, m, 24.0).unwrap();
+            p.clip_mut(two).unwrap().length = 1.0;
+            let before = p.clone();
+            let (first, second) = if second_first { (two, one) } else { (one, two) };
+            p.clip_mut(first).unwrap().start = 2.0;
+            p.clip_mut(second).unwrap().start = 6.0;
+            p.crossfade_inside(&before, &[one, two]);
+            check_two_inside(&p, t);
+        }
+    }
+
+    #[test]
+    fn two_items_already_inside_another_are_each_cut_round() {
+        let (mut p, t, outer, one) = two((0.0, 10.0), (2.0, 3.0));
+        let m = p.clip(one).unwrap().source.media().unwrap();
+        let two = p.add_audio_clip(t, m, 6.0).unwrap();
+        p.clip_mut(two).unwrap().length = 1.0;
+        assert_eq!(p.crossfade_existing(&[outer, one, two]), 2);
+        check_two_inside(&p, t);
+        assert_eq!(p.overlaps_without_crossfade(&p.track(t).unwrap().clips.iter().map(|c| c.id).collect::<Vec<_>>()), 0);
     }
 }

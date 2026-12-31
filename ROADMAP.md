@@ -38,7 +38,6 @@ Next:
 
 - Check each commonly used plugin's window.
 - Keep a plugin's window above Wren's while it runs in its own process.
-- Automation of plugin settings (built-in effects can be automated today).
 - Follow fixes to the borrowed host code (see
   [VENDORED.md](vendor/soundcraft/VENDORED.md)).
 
@@ -46,8 +45,4 @@ Next:
 
 - Process independent tracks on several CPU cores while playing, as export
   already does.
-- Time-stretching: items that follow a change of tempo, markers to stretch one
-  part of an item, and a quicker first version while the full one is made.
-- Takes: comp tracks recorded together as a group, turn imported files into
-  takes, and edit takes in their lanes.
 - Import of REAPER `.rpp` project files, which are plain text.

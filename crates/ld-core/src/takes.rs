@@ -143,11 +143,12 @@ impl Track {
         let mut parts = Vec::new();
         for take in &lane.clips {
             // Where the file's first sample would be on the timeline.
-            let begins = |c: &Clip| c.start - c.offset / c.speed;
+            let begins = |c: &Clip| c.timeline_time(0.0);
             let aligned = |c: &&Clip| {
                 c.source == take.source && c.speed == take.speed && (begins(c) - begins(take)).abs() < SAME_PLACE
                     // MIDI items have no file to tell them apart by.
                     && (!c.is_midi() || c.notes == take.notes)
+                    && c.stretch_markers == take.stretch_markers
             };
             for clip in self.clips.iter().filter(aligned) {
                 let (a, b) = (clip.start.max(take.start), clip.end().min(take.end()));
@@ -268,7 +269,8 @@ impl Project {
     /// Puts `a..b` of `take` in the comp in place of what was there. Where it
     /// meets what stays, the two overlap by a crossfade, kept inside the take.
     fn comp_piece(&mut self, t: usize, take: &Clip, a: f64, b: f64) -> ClipId {
-        let fade = COMP_CROSSFADE.min((b - a) / 2.0);
+        // Notes are not faded into each other: those in the overlap would play twice.
+        let fade = if take.is_midi() { 0.0 } else { COMP_CROSSFADE.min((b - a) / 2.0) };
         let in_from = (a - fade / 2.0).max(take.start);
         let in_to = in_from + fade;
         let out_to = (b + fade / 2.0).min(take.end());
@@ -302,7 +304,7 @@ impl Project {
                 }
                 let new_start = start.max(out_from);
                 right.fade_in = if new_start > start { out_to - new_start } else { right.fade_in.max(out_to - start) };
-                right.offset += (new_start - start) * right.speed;
+                right.offset = clip.source_time(new_start);
                 right.start = new_start;
                 right.length = end - new_start;
                 right.fit_part();
@@ -627,6 +629,52 @@ mod tests {
         p.record_takes(t, new, &[whole(5.0, 4.0)], 0);
         let take = p.track(t).unwrap().takes[1].clips[0].id;
         assert!(p.clip(take).is_none());
+    }
+
+    #[test]
+    fn comping_over_an_item_with_stretch_markers_leaves_the_rest_of_it_in_place() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let m = p.add_media("a.wav".into(), 30.0, 1, 48_000);
+        let long = p.add_audio_clip(t, m, 0.0).unwrap();
+        p.clip_mut(long).unwrap().length = 10.0;
+        assert!(p.add_stretch_marker(long, 4.0).is_some());
+        assert!(p.move_stretch_marker(long, 1, 6.0));
+        let was = p.clip(long).unwrap().clone();
+        let take = p.add_media("b.wav".into(), 1.0, 1, 48_000);
+        let one = p.add_audio_clip(t, take, 20.0).unwrap();
+        p.make_takes(t, &[one]);
+        p.tracks[0].takes[0].clips[0].start = 7.0;
+        p.comp(t, 0, 7.0, 8.0);
+        let after = p.track(t).unwrap().clips.iter().find(|c| c.source == was.source && c.start > 7.0).unwrap();
+        assert!((after.source_time(9.0) - was.source_time(9.0)).abs() < 1.0e-9, "{} is not {}", after.source_time(9.0), was.source_time(9.0));
+    }
+
+    #[test]
+    fn a_take_with_stretch_markers_is_trimmed_and_shown_where_it_plays() {
+        let mut p = Project::default();
+        let t = p.add_track("");
+        let m = p.add_media("a.wav".into(), 10.0, 1, 48_000);
+        let item = p.add_audio_clip(t, m, 0.0).unwrap();
+        p.add_stretch_marker(item, 4.0);
+        p.move_stretch_marker(item, 1, 6.0);
+        let playing = p.make_takes(t, &[item]);
+        assert_eq!(playing.len(), 1);
+        // A part in the middle of the take is comped, and shows as heard.
+        p.track_mut(t).unwrap().clips.clear();
+        p.comp(t, 0, 7.0, 9.0);
+        let parts = p.track(t).unwrap().heard_parts(0);
+        assert_eq!(parts.len(), 1);
+        assert!((parts[0].0 - 7.0).abs() < 1.0e-6 && (parts[0].1 - 9.0).abs() < 1.0e-6, "{parts:?}");
+        // Trimmed and drawn out again, it reaches the file's ends and no further.
+        let take = p.track(t).unwrap().takes[0].clips[0].id;
+        assert!(p.trim_take(t, 0, take, true, 7.0));
+        assert!(p.trim_take(t, 0, take, true, -5.0));
+        let clip = p.take(t, 0, take).unwrap();
+        assert!(clip.start.abs() < 1.0e-9 && clip.offset.abs() < 1.0e-9, "{} {}", clip.start, clip.offset);
+        assert!(p.trim_take(t, 0, take, false, 8.0));
+        assert!(p.trim_take(t, 0, take, false, 50.0));
+        assert!((p.take(t, 0, take).unwrap().end() - 10.0).abs() < 1.0e-9);
     }
 }
 

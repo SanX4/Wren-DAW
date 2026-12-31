@@ -157,8 +157,9 @@ impl Project {
     pub(crate) fn sanitize_tempo_changes(&mut self) {
         let changes = std::mem::take(&mut self.tempo_changes);
         for change in changes.into_iter().filter(|c| c.quarters.is_finite() && c.bpm.is_finite()) {
+            // Items that follow the tempo were saved where these put them.
             if change.quarters > SAME {
-                self.put_tempo_change(change.quarters, change.bpm);
+                self.place_tempo_change(change.quarters, change.bpm);
             }
         }
         self.tempo_changes.truncate(MAX_TEMPO_CHANGES);

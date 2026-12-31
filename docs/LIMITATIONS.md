@@ -41,12 +41,13 @@
   project its folders...**, and songs saved in one folder share it.
 - A pack holds a project and its audio, but not its plugins, nor the other
   versions of the project in `Saves`. It is not compressed.
-- Wren reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus, AAC and ALAC, and the sound
-  of an MP4, but not Opus inside an MP4 or WebM. An AAC file that is not in an M4A
-  or MP4 starts with a few hundredths of a second of silence, as does an M4A that
-  gives neither an edit list nor an `iTunSMPB` tag. An item gets a crossfade only when it is dragged, trimmed, stretched or
-  pasted over another; one wholly inside another gets none, and MIDI items are
-  not faded.
+- Wren reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus, AAC and ALAC, and the
+  sound of an MP4, but not Opus inside an MP4 or WebM. An AAC file that is not
+  in an M4A or MP4 starts with a few hundredths of a second of silence, as does
+  an M4A that gives neither an edit list nor an `iTunSMPB` tag. An item gets a
+  crossfade when it is dragged, trimmed, stretched or pasted over another, or
+  dropped wholly inside one. Overlaps already in a project are faded only by
+  **Edit > Crossfade overlapping items**.
 - Wren is in English. Names in Latin, Greek and Cyrillic letters show properly;
   those in other scripts are saved correctly but show as empty boxes.
 - A missing file that has been renamed is found by what is in it only if the
@@ -69,54 +70,62 @@
   pitch bend, unless **All controllers** is switched on. A VST 3 plugin gets a controller only if it assigns one of its
   settings to it, and no program change; a CLAP plugin gets them only if it
   takes MIDI.
-- One MIDI input works at a time, and it plays only armed tracks with an
-  instrument. Recording round a loop puts every time round in one item, and a
-  recording without any note makes no item. A `.mid` file's tempo changes set
-  when its notes play; an empty project takes its first tempo. MIDI items are
-  not stretched or faded. In items made with version 0.11 or earlier, a note
-  that starts before the item's start is not heard unless that is switched on in
-  **Item properties**.
+- Up to 16 MIDI inputs play at once, and they play only armed tracks with an
+  instrument; a track hears all of them or the one chosen for it. A recording
+  without any note makes no item, and a time round a loop without any note
+  makes no take. A `.mid` file's tempo changes set when its notes play; an
+  empty project takes its tempo and tempo changes. A MIDI item's fades make the
+  notes that start in them softer, and a note already sounding keeps its level.
+  MIDI items can be stretched but not pitch-shifted. In items made with version
+  0.11 or earlier, a note that starts before the item's start is not heard
+  unless that is switched on in **Item properties**.
 - The sampler plays files of up to a minute each. It does not crossfade between
   layers, zones or the ends of a loop, and always plays the same file for the
   same key and velocity. Files are added one at a time. No VST2.
 - Speed and pitch are set for a whole item, from 0.25x to 4x and up to 24
-  semitones either way. Items do not follow a change of tempo, and there are no
-  markers to stretch one part of an item. After a change, an item is silent
-  until its new version is made. Comping puts the pieces of takes in at normal
-  speed and pitch.
+  semitones either way, and stretch markers change the speed of parts of an
+  audio item within the same range. An item follows a change of tempo only when
+  **Follow tempo changes** is ticked for it; an audio item then changes speed
+  as a whole, so a tempo change inside it is met only at its ends. Until its
+  new version is made, an item plays a quick version in time but at another
+  pitch, and an item played from disk is silent.
+- Tempo changes are steps: the tempo does not rise or fall gradually. The time
+  signature is the same through the whole song.
 - A project holds one practice song; each song gets a project of its own, and
-  the **Songs** menu lists the last 30. **Replace this song** keeps the loops
-  only for the same file. A loop is at least half a second long, and a song
-  keeps up to 99 loops. Opening a song sets the timeline's loop to it, and
-  anything else in the project plays along with the song. The Speed Trainer
-  works only while the loop plays, not while recording over it, and needs each
-  new speed to be ready before it moves on. A project with a practice song is
-  saved in a newer file format, which earlier versions of Wren refuse to
-  open.
+  the **Songs** menu lists the last 200. A loop is at least a tenth of a second
+  long, and a song keeps up to 99 loops. Opening a song sets the timeline's
+  loop to it, and anything else in the project plays along with the song unless
+  **Only the song and your guitar** is on. The Speed Trainer needs each new
+  speed to be ready before it moves on, and does not run while notes are
+  recorded. If Wren crashes while recording with it, the recording is kept but
+  is cut into takes by one loop length. A project with a practice song is saved
+  in a newer file format, which earlier versions of Wren refuse to open.
 - Renaming, inserting a track and automation work on one track even with several
   selected. The balance of a group pulled all the way down is kept only while
   Wren is open and the project is not changed for another.
 - The items of a closed folder's tracks are shown in its lane but cannot be
   selected, moved or edited there.
-- Plugin settings cannot be automated, nor can mute and solo. With **Points move
+- Mute and solo cannot be automated, nor can a send's pan. With **Points move
   with items** on, points go with items that are dragged, and to another track
   only those of volume and pan. A setting glides to a new value over a few
-  milliseconds, as it does when a fader moves.
-- Takes are made only by recording. A take's own lane cannot be edited: its
-  pieces are moved, trimmed and faded once they are in the track. Each track is
-  comped on its own, so two tracks recorded together, such as two microphones on
-  one guitar, are comped one at a time. Deleting a take leaves the parts of it
-  that play.
+  milliseconds, as it does when a fader moves. A plugin is given an automated
+  setting every 64 samples.
+- A setting moved in a plugin's window while automation is written goes into
+  its lane and is also kept as a change of the plugin's settings. While a
+  plugin has an automation lane, a change it makes without reporting it, as
+  some do when a preset is loaded, is not saved with the project.
+- Deleting a take leaves the parts of it that play. Editing a take in its own
+  lane changes what plays only when that part is comped again.
 - Undo covers the changes a plugin reports, such as turned knobs. What a plugin
   changes without reporting it is saved but not undone. Ctrl+Z works in Wren's
   own window, not in a plugin's.
-- A sidechain key is taken after its track's effects and before its fader, pan,
-  mute and solo; there is no choice of another point. Of the built-in effects
-  only the compressor takes a key. Turning a VST3 plugin's sidechain on or off
-  silences that plugin for a moment.
-- A key that goes through more plugin delay than the audio it drives reaches the
-  effect late by the difference.
-- Sends are stereo and have a level but no pan of their own.
+- Of the built-in effects the compressor, the gate and the limiter take a key.
+  Turning a VST3 plugin's sidechain on or off silences that plugin for a
+  moment.
+- A key set in a song made with version 0.11 or earlier that goes through more
+  plugin delay than the audio it drives reaches the effect late by the
+  difference, unless **Line up with this track's sound** is switched on.
+- Sends are stereo.
 - A CLAP plugin that asks to be restarted, as some do when their delay changes,
   is restarted once nothing plays or records, at most five times while the
   project is open.

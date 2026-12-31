@@ -133,4 +133,18 @@ mod tests {
         assert!((a.start - 2.0).abs() < 1.0e-9 && (a.end() - 4.0).abs() < 1.0e-9 && (a.speed - 1.0).abs() < 1.0e-9);
         assert!((m.end() - 6.0).abs() < 1.0e-9 && (m.notes[3].start - 3.0).abs() < 1.0e-9);
     }
+
+    #[test]
+    fn opening_a_song_again_leaves_items_that_follow_the_tempo_alone() {
+        let (mut p, audio, midi) = song();
+        p.put_tempo_change(6.0, 60.0);
+        p.put_tempo_change(10.0, 90.0);
+        for id in [audio, midi] {
+            p.clip_mut(id).unwrap().follows_tempo = true;
+        }
+        let saved = p.clone();
+        crate::persist::sanitize(&mut p);
+        assert_eq!(p.tracks, saved.tracks);
+        assert_eq!(p.tempo_changes, saved.tempo_changes);
+    }
 }
