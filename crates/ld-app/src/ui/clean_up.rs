@@ -59,7 +59,7 @@ impl App {
             return;
         }
         let Some(file) = self.session.path.clone().filter(|p| p.is_file()) else {
-            self.report_error("Save the project first: until then it has no folder to clean up.");
+            self.ask_to_save_first(super::dialogs::Pending::CleanUp, "Cleaning up");
             return;
         };
         self.dialog = Some(Dialog::CleanUp(self.clean_up_form(file)));

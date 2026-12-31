@@ -26,7 +26,12 @@ pub(super) enum Purpose {
         collect: bool,
         /// What to do once it is saved, when that was a step towards it.
         then: Option<Pending>,
+        /// A project from before Wren 0.7 is being given the folders by
+        /// copying: its own file and audio stay where they are.
+        folders: bool,
     },
+    /// A packed project becomes a project folder of its own.
+    Unpack { pack: PathBuf },
     /// A new name for the project saved at `file`.
     Rename {
         file: PathBuf,
@@ -42,6 +47,8 @@ pub(super) struct Form {
     pub(super) name: String,
     /// The folder that the project's own folder goes in.
     pub(super) location: PathBuf,
+    /// What the name is made from while it is the one that was offered.
+    base: String,
     /// The name is still the one that was offered.
     offered: bool,
     /// Why this name cannot be used here.
@@ -53,8 +60,14 @@ pub(super) struct Form {
 
 impl Form {
     fn new(purpose: Purpose, location: PathBuf) -> Self {
-        let name = home::free_name(&location, UNTITLED);
-        Form { purpose, name, location, offered: true, problem: None, opened: None, started: false }
+        Form::called(purpose, location, UNTITLED)
+    }
+
+    /// For a name that begins as `base`, or as the first of `base 2`, `base 3`
+    /// that is free.
+    fn called(purpose: Purpose, location: PathBuf, base: &str) -> Self {
+        let name = home::free_name(&location, base);
+        Form { purpose, name, location, base: base.to_string(), offered: true, problem: None, opened: None, started: false }
     }
 
     /// For renaming the project saved at `file`.
@@ -70,7 +83,7 @@ impl Form {
         let location = if sorted { home.shelf().to_path_buf() } else { home.root().to_path_buf() };
         let name = before.clone();
         let purpose = Purpose::Rename { file, before, sorted };
-        Form { purpose, name, location, offered: false, problem: None, opened: None, started: false }
+        Form { purpose, name, location, base: String::new(), offered: false, problem: None, opened: None, started: false }
     }
 
     /// The name has not been changed yet.
@@ -112,7 +125,7 @@ impl Form {
     fn move_to(&mut self, location: PathBuf) {
         self.location = location;
         if self.offered {
-            self.name = home::free_name(&self.location, UNTITLED);
+            self.name = home::free_name(&self.location, &self.base);
         }
         self.check();
     }
@@ -133,7 +146,7 @@ impl App {
         }
         match self.session.path.clone().filter(|p| p.is_file()) {
             Some(file) => self.dialog = Some(Dialog::NewProject(Form::rename(file))),
-            None => self.report_error("Save the project first: then it has a name to change."),
+            None => self.ask_to_save_first(Pending::Rename, "Renaming a project"),
         }
     }
 
@@ -180,8 +193,39 @@ impl App {
     }
 
     pub(super) fn name_and_save(&mut self, collect: bool) {
-        let purpose = Purpose::Save { collect, then: None };
+        let purpose = Purpose::Save { collect, then: None, folders: false };
         self.dialog = Some(Dialog::NewProject(Form::new(purpose, self.projects_dir())));
+    }
+
+    /// File > Give project its folders: the project and its audio are copied
+    /// into a new folder with the three folders, and the project goes on there.
+    /// Nothing is moved, changed or removed where it is now.
+    pub(super) fn give_folders(&mut self) {
+        if self.recording_from.is_some() {
+            self.report_error("Stop recording first.");
+            return;
+        }
+        let Some(file) = self.session.path.clone().filter(|p| p.is_file()) else {
+            self.ask_to_save_first(Pending::Folders, "Giving a project its folders");
+            return;
+        };
+        if ProjectFolder::of(&file).is_sorted() {
+            self.info("This project has its folders already.");
+            return;
+        }
+        self.capture_plugins();
+        self.session.checkpoint();
+        let base = song_project_name(&file);
+        let purpose = Purpose::Save { collect: true, then: None, folders: true };
+        self.dialog = Some(Dialog::NewProject(Form::called(purpose, self.projects_dir(), &base)));
+    }
+
+    /// Asks where to unpack the pack `file`, and under what name.
+    pub(super) fn open_pack(&mut self, file: PathBuf) {
+        let base = ld_core::pack::folder_name(&file);
+        let base = if home::name_problem(&base).is_none() { base } else { "Unpacked".to_string() };
+        let purpose = Purpose::Unpack { pack: file };
+        self.dialog = Some(Dialog::NewProject(Form::called(purpose, self.projects_dir(), &base)));
     }
 
     /// Where new projects go: the folder chosen last, while it is there.
@@ -233,6 +277,11 @@ impl App {
                 }
             };
         }
+        if let Purpose::Unpack { pack } = &form.purpose {
+            let pack = pack.clone();
+            self.settings.projects_dir = Some(form.location.clone()).filter(|f| *f != documents_dir());
+            return Some(self.start_unpack(pack, form));
+        }
         let root = form.root();
         let file = match home::create(&root) {
             Ok(file) => std::path::absolute(&file).unwrap_or(file),
@@ -260,8 +309,8 @@ impl App {
                 self.info(format!("Created {}", root.display()));
                 None
             }
-            Purpose::Rename { .. } => None,
-            Purpose::Save { collect, then } => {
+            Purpose::Rename { .. } | Purpose::Unpack { .. } => None,
+            Purpose::Save { collect, then, .. } => {
                 if self.write_project(file, *collect) {
                     if let Some(action) = then.take() {
                         self.perform(action, ctx);
@@ -288,6 +337,8 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
         ctx.request_repaint();
     }
     let is_new = matches!(form.purpose, Purpose::New { .. });
+    let unpacking = matches!(form.purpose, Purpose::Unpack { .. });
+    let giving_folders = matches!(form.purpose, Purpose::Save { folders: true, .. });
     let renaming = match &form.purpose {
         Purpose::Rename { before, sorted, .. } => Some((before.clone(), *sorted)),
         _ => None,
@@ -302,6 +353,14 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
             Some((_, true)) => ("Rename project", "Its folder and this version's file take the new name. Nothing in them changes."),
             Some((_, false)) => ("Rename project", "Its file takes the new name. Nothing in it changes."),
             None if is_new => ("New project", "Give it a name. All its files stay together in one folder."),
+            None if unpacking => (
+                "Unpack project",
+                "The pack becomes a project with a folder of its own. The pack itself is not changed.",
+            ),
+            None if giving_folders => (
+                "Give project its folders",
+                "The project and its audio are copied into a new folder. Where they are now, nothing is moved, changed or removed.",
+            ),
             None => ("Save project", "Give it a name. All its files stay together in one folder."),
         };
         ui.heading(heading);
@@ -359,6 +418,8 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
             let button = match &renaming {
                 Some(_) => "Rename",
                 None if is_new => "Create",
+                None if unpacking => "Unpack",
+                None if giving_folders => "Copy",
                 None => "Save",
             };
             go |= ui.add_enabled(ready, Btn::main(button).min_width(84.0)).clicked();

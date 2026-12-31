@@ -16,6 +16,7 @@ pub mod midi;
 pub mod history;
 pub mod home;
 pub mod model;
+pub mod pack;
 pub mod persist;
 pub mod several;
 pub mod song;

@@ -121,9 +121,17 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Save as...", key(Action::SaveAs), true) {
                     app.save_as();
                 }
-                let saved = app.session.path.is_some() && app.recording_from.is_none();
-                if item(ui, "Rename project...", "", saved) {
+                // A project that has no folder yet is offered a save first.
+                let idle = app.recording_from.is_none();
+                if item(ui, "Rename project...", "", idle) {
                     app.name_anew();
+                }
+                if item(ui, "Pack project...", "", idle) {
+                    app.pack_project();
+                }
+                let from_before_0_7 = app.session.path.as_deref().is_some_and(|f| f.is_file() && !ld_core::home::ProjectFolder::of(f).is_sorted());
+                if from_before_0_7 && item(ui, "Give project its folders...", "", idle) {
+                    app.give_folders();
                 }
                 if ui
                     .button("Collect files")
@@ -138,7 +146,7 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Missing files...", "", lost) {
                     app.show_missing_files();
                 }
-                if item(ui, "Clean up project folder...", "", saved) {
+                if item(ui, "Clean up project folder...", "", idle) {
                     app.show_clean_up();
                 }
                 ui.separator();

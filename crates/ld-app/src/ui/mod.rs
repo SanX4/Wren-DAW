@@ -20,6 +20,7 @@ mod plugin_restarts;
 mod gesture_tests;
 mod mixer;
 mod new_project;
+mod packs;
 mod goal;
 mod hearing;
 pub(super) mod levels;
@@ -520,6 +521,10 @@ impl App {
     }
 
     fn load_project(&mut self, path: &Path) {
+        if has_extension(path, &[ld_core::pack::EXTENSION]) {
+            self.open_pack(path.to_path_buf());
+            return;
+        }
         // Before it is read: a change made in between is then noticed.
         let seen = fingerprint(path);
         match persist::load(path) {
@@ -1474,7 +1479,7 @@ impl App {
         }
         let (projects, audio): (Vec<_>, Vec<_>) = files
             .into_iter()
-            .partition(|p| has_extension(p, persist::PROJECT_EXTENSIONS));
+            .partition(|p| has_extension(p, persist::PROJECT_EXTENSIONS) || has_extension(p, &[ld_core::pack::EXTENSION]));
         if let Some(project) = projects.into_iter().next() {
             self.ask_then(dialogs::Pending::Open(Some(project)), ctx);
             return;

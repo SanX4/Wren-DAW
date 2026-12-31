@@ -31,6 +31,11 @@ pub(super) enum Pending {
     Quit,
     /// Closing to put a downloaded version in place.
     Update,
+    /// Not discarding anything: what to do once the project is saved, when it
+    /// had to be first.
+    CleanUp,
+    Rename,
+    Folders,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -185,6 +190,10 @@ pub(super) enum Dialog {
     CopyFound(files::CopyFound),
     /// Audio in the project's folder that nothing needs.
     CleanUp(super::clean_up::CleanUpForm),
+    /// A pack being made or unpacked.
+    Packing(super::packs::Job),
+    /// Whether to save the project, for what needs its folder.
+    SaveFirst(super::packs::SaveFirst),
 }
 
 impl App {
@@ -205,7 +214,9 @@ impl App {
             Pending::New => self.name_new_project(),
             Pending::Open(path) => {
                 let path = path.or_else(|| {
-                    let mut picker = rfd::FileDialog::new().add_filter("Wren project", PROJECT_EXTENSIONS);
+                    let mut picker = rfd::FileDialog::new()
+                        .add_filter("Wren project", PROJECT_EXTENSIONS)
+                        .add_filter("Wren pack", &[ld_core::pack::EXTENSION]);
                     // Without a saved project, Windows starts where it was last.
                     let home = self.session.path.as_deref().map(ProjectFolder::of);
                     if let Some(folder) = home.as_ref().map(ProjectFolder::shelf).filter(|f| f.is_dir()) {
@@ -234,6 +245,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Pending::Update => self.close_for_update(ctx),
+            Pending::CleanUp => self.show_clean_up(),
+            Pending::Rename => self.name_anew(),
+            Pending::Folders => self.give_folders(),
         }
     }
 
@@ -555,6 +569,8 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Missing(form) => files::missing_files(app, ctx, form),
         Dialog::CopyFound(offer) => files::copy_found(app, ctx, offer),
         Dialog::CleanUp(form) => super::clean_up::show(app, ctx, form),
+        Dialog::Packing(job) => super::packs::packing(app, ctx, job),
+        Dialog::SaveFirst(question) => super::packs::save_first(app, ctx, question),
     };
 }
 
