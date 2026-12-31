@@ -104,7 +104,9 @@ Move or rename the project's folder, and everything in it goes along.
 - **Projects from before version 0.7** have one `audio` folder beside the `.wren`
   file instead, and keep it. **File > Give project its folders...** offers them
   the three folders: it copies the project and its audio into a new folder and
-  carries on there. Where they were, nothing is moved, changed or removed.
+  carries on there. Where they were, nothing is moved, changed or removed; other
+  versions of the project beside it are not copied, and every audio file goes to
+  `Imported audio`.
 - To use files where they are instead, switch off **Options > Copy imported audio into
   the project folder**.
 - **File > Collect files** copies in all the audio the song plays from elsewhere,
@@ -137,7 +139,7 @@ Move or rename the project's folder, and everything in it goes along.
   recovery copy still uses are never listed, including unsaved work you kept
   for later with **Not now**.
 
-- Unsaved work reaches the recovery copy a quarter of a second after a change.
+- Unsaved work reaches the recovery copy about a quarter of a second after a change.
   Plugin settings you changed without Wren being told are read every five
   seconds while nothing plays, and every half minute while it does.
 

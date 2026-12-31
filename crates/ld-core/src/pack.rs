@@ -200,7 +200,9 @@ pub fn pack(project: &Project, name: &str, target: &Path, progress: &mut dyn FnM
     // What the song plays, one entry for each file.
     let mut entries: Vec<(PathBuf, Entry)> = Vec::new();
     let mut missing = Vec::new();
-    let used: HashSet<PathBuf> = crate::files::used_media(project).into_iter().map(|m| m.path.clone()).collect();
+    // What items, takes and samplers play, and the song on the Practice screen.
+    let mut used: HashSet<PathBuf> = crate::files::used_media(project).into_iter().map(|m| m.path.clone()).collect();
+    used.extend(project.song_media().map(|m| m.path.clone()));
     for media in &mut stored.media {
         let original = std::mem::take(&mut media.path);
         let there = used.contains(&original) && original.is_file();
@@ -703,5 +705,33 @@ mod tests {
         let written: u64 =
             everything_under(&done.root).iter().filter(|p| p.is_file() && !p.starts_with(&saves)).map(|p| fs::metadata(p).unwrap().len()).sum();
         assert!(written <= fs::metadata(&target).unwrap().len(), "{written}");
+    }
+}
+
+#[cfg(test)]
+mod practice_tests {
+    use super::*;
+    use crate::persist::tests::TempDir;
+
+    #[test]
+    fn the_song_on_the_practice_screen_is_packed_even_when_no_item_plays_it() {
+        let dir = TempDir::new();
+        let song = dir.0.join("Imported audio").join("song.wav");
+        fs::create_dir_all(song.parent().unwrap()).unwrap();
+        fs::write(&song, vec![9u8; 5000]).unwrap();
+        let mut project = Project::default();
+        project.add_track("");
+        let media = project.add_media(song, 200.0, 2, 44_100);
+        assert!(project.open_song(media));
+        for track in &mut project.tracks {
+            track.clips.clear();
+        }
+        let target = dir.0.join("p.wrenpack");
+        assert_eq!(pack(&project, "p", &target, &mut |_| true).unwrap().files, 1);
+        let location = dir.0.join("Out");
+        fs::create_dir(&location).unwrap();
+        let done = unpack(&target, &location, "p", &mut |_| true).unwrap();
+        let back = persist::load(&done.file).unwrap();
+        assert_eq!(fs::read(&back.song_media().unwrap().path).unwrap(), vec![9u8; 5000]);
     }
 }

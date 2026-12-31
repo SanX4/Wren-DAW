@@ -156,15 +156,27 @@ impl App {
         }
     }
 
+    /// Whether sound is, or may be, running through the plugins: the song is
+    /// playing or being recorded, the click runs, a track is armed and so passes
+    /// the live input, or the last of a sound is still dying away.
+    fn sound_running(&self) -> bool {
+        self.playing
+            || self.recording_from.is_some()
+            || self.practice_state().running
+            || self.session.project.tracks.iter().any(|t| t.armed)
+            || self.levels.values().any(|l| l.peak != [0.0; 2])
+    }
+
     /// Brings the recovery copy up to date a moment after a change. Writing it
     /// is left to another thread, so this does not hold the window.
     pub(super) fn autosave_if_due(&mut self) {
+        let sound = self.sound_running();
         let Some(autosave) = &mut self.autosave else { return };
         if let Some(message) = autosave.keeper.failure().and_then(|e| autosave.failed(&e)) {
             self.report_error(message);
             return;
         }
-        let ask = autosave.asked.elapsed() >= plugin_interval(self.playing || self.recording_from.is_some());
+        let ask = autosave.asked.elapsed() >= plugin_interval(sound);
         if !ask && autosave.looked.elapsed() < PAUSE.max(autosave.cost * LOOK_SHARE) {
             return;
         }

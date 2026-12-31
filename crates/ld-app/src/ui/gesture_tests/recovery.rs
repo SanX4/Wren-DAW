@@ -51,6 +51,12 @@ fn plugins_are_asked_every_few_seconds_while_nothing_plays_and_less_often_while_
     h.app.autosave.as_mut().unwrap().plugins_asked_ago(ago(6.0));
     h.frame(Vec::new());
     assert!(asked(&mut h) >= ago(6.0), "playing: a plugin's settings are not read in the middle of the sound");
+    h.app.playing = false;
+    h.app.session.project.tracks[0].armed = true;
+    h.app.autosave.as_mut().unwrap().plugins_asked_ago(ago(6.0));
+    h.frame(Vec::new());
+    assert!(asked(&mut h) >= ago(6.0), "armed: the live input goes through the plugins");
+    h.app.session.project.tracks[0].armed = false;
 
     h.app.autosave.as_mut().unwrap().plugins_asked_ago(ago(31.0));
     h.frame(Vec::new());

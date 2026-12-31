@@ -214,7 +214,9 @@ impl App {
             Pending::New => self.name_new_project(),
             Pending::Open(path) => {
                 let path = path.or_else(|| {
+                    let both: Vec<&str> = PROJECT_EXTENSIONS.iter().copied().chain([ld_core::pack::EXTENSION]).collect();
                     let mut picker = rfd::FileDialog::new()
+                        .add_filter("Wren projects and packs", &both)
                         .add_filter("Wren project", PROJECT_EXTENSIONS)
                         .add_filter("Wren pack", &[ld_core::pack::EXTENSION]);
                     // Without a saved project, Windows starts where it was last.
