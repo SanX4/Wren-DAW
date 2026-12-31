@@ -746,8 +746,25 @@ an assistant from a Windows app package may see its own copy of `%APPDATA%`.
 - `ui/assistants.rs` is **Options > AI assistants**: the text to paste into an assistant,
   and whether one is connected, from `install::assistant_connected`.
 
-To add an operation: a row in `OPS`, an arm in the `match` that its tool uses, a **1** in
-AI-OPERATIONS.md, a recipe in the guide if it needs one, and a test in `ai/tests.rs`.
+- `edits.rs` has the editing operations of phase 2 (tracks, mixer, markers, items, notes, built-in
+  effects). Every value is checked against its range there; plugins and instruments are not offered.
+- `live.rs` is phase 3 and has no window code: `permitted` is the one list of what may be done in an
+  open window (nothing that records, arms, opens an input or uses a plugin exists to ask for), and
+  `handle` turns a request into what the window should do (`Do`). A list of changes is made on a copy of the
+  open project and replaces it only whole, as one undo step ("AI: ..."), if its revision is the one the
+  assistant read and nothing is recording.
+- `pipe.rs` is a Windows named pipe, one request and one answer per connection. Its access list names the
+  current user and nobody else (`D:P(A;;GA;;;<SID>)`), it refuses remote clients, the first instance is made
+  with `FILE_FLAG_FIRST_PIPE_INSTANCE` so the name cannot be taken first, and a request is at most 1 MiB. Its
+  name has the user's SID in it. `wren-cli` sends a request for a project that is open there only when
+  `Places::link` is set, which it is only when `Settings::ai_link` is on.
+- `ui/assistant_link.rs` owns the pipe while `ai_link` is on, asks the user the first time each assistant
+  connects (kept for the run), holds requests while the user drags or types (ten seconds, then `busy`), and
+  shows what was done with an **Undo** button. Switching it off drops the pipe and what was approved.
+
+To add an operation: a row in `OPS`, an arm in the `match` that its tool uses, a **1** (or **2, built**,
+**3, built**) in AI-OPERATIONS.md, a recipe in the guide if it needs one, and a test in `ai/tests.rs`. For
+the open window, also decide whether it belongs in `live::permitted`; the default is that it does not.
 
 ### One project, two programs
 

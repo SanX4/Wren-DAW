@@ -183,6 +183,10 @@ fn state(window: &Window) -> Value {
 /// The project in the window, which has to be the one asked about.
 fn the_open_one(window: &Window, request: &Map<String, Value>) -> Result<(), Failure> {
     let asked = request.get("project").and_then(Value::as_str).unwrap_or_default();
+    // A project that was never saved has no file to name: it is called "unsaved".
+    if window.file.is_none() && (asked.is_empty() || asked == "unsaved") {
+        return Ok(());
+    }
     let asked = closed::local(asked)?;
     match window.file {
         Some(file) if std::path::absolute(file).ok().as_deref() == Some(asked.as_path()) => Ok(()),
@@ -191,11 +195,9 @@ fn the_open_one(window: &Window, request: &Map<String, Value>) -> Result<(), Fai
 }
 
 fn read_open(window: &Window, args: &Args) -> Answer {
-    let (Some(file), Some(asked)) = (window.file, args.text("project")) else {
-        return Err(Failure::new("not_found", "The project in this window has not been saved, so it has no file to name."));
-    };
+    let asked = args.text("project").unwrap_or_default();
     the_open_one(window, &Map::from_iter([("project".to_string(), json!(asked))]))?;
-    Ok(read::parts(file, window.project, &revision(window.project), args))
+    Ok(read::parts(window.file.unwrap_or(Path::new("")), window.project, &revision(window.project), args))
 }
 
 fn edit(window: &Window, request: &Map<String, Value>) -> Do {

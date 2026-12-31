@@ -48,6 +48,8 @@ versions.
 In the open window:
 
 - The first time you connect, the user is asked, and may refuse. Say who you are in plain words.
+- A project that was never saved has no file: call it `"unsaved"` in `project.read`, or leave `project`
+  out of a list of changes.
 - `live.state` says what the window is doing. `live.go_to` moves the cursor. `live.play` starts playing
   only if the user allowed playback when they connected you; `live.stop` always works.
 - While Wren records, only reading works (`busy`). You never record, arm a track, open an input or use

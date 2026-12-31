@@ -477,13 +477,18 @@ and in a settings file such as Claude Desktop's:
 
 **Good to know**
 
-- Close the project in Wren first. While it is open there, the assistant can only
-  read it.
+- A project that is open in Wren can only be read, unless you switch on **Options >
+  AI assistants > Let assistants work in the open window**. It is off until you do.
+  Each assistant then asks you once. What it changes is one step in **Edit > Undo**,
+  shown at the bottom of the window with an **Undo** button, and it cannot change a
+  project while you record or while you are dragging or typing. It plays only if you
+  allow that when it asks. Otherwise, close the project first.
 - Before its first change to a project, the assistant's tools save a copy beside it,
   called "... before AI" with the date, and another one if you worked on it in
   between. **File > Open project** opens it.
 - It cannot hear. It sets what you ask for, and you listen.
-- It never replaces or deletes a file, and it cannot record or play.
+- It never replaces or deletes a file, and it cannot record, arm a track, open an
+  input or use a plugin. In the open window it plays only if you allow it.
 - It most likely sends the names of your songs, tracks and folders to the company
   that makes it. The sound itself is not given to it.
 - Close the assistant before you update Wren.

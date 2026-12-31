@@ -1,6 +1,6 @@
 # Letting AI assistants work with Wren
 
-**Phase 1 is built. The rest is a proposal.** It was written against Wren 0.9.0. The guide's
+**Phases 1, 2 and 3 are built, in part (see [AI-OPERATIONS.md](AI-OPERATIONS.md) for which operations). Phase 4 is a proposal.** It was written against Wren 0.9.0. The guide's
 [Let an AI assistant help](GUIDE.md#let-an-ai-assistant-help) says how to connect one, and
 [ARCHITECTURE.md](ARCHITECTURE.md#ai-assistants) how phase 1 is made.
 

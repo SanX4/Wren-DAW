@@ -187,6 +187,8 @@ pub(super) enum Dialog {
     OfferCalibration(String),
     /// A figure changed: whether to move what was recorded with the old one.
     MoveTakes(super::driver_care::MoveTakes),
+    /// An assistant asks to work in the open window.
+    AssistantAsks(super::assistant_link::AskForm),
 }
 
 impl App {
@@ -543,7 +545,8 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Calibrate(form) => super::calibrate::show(app, ctx, form),
         Dialog::Levels(form) => super::levels::show(app, ctx, form),
         Dialog::Appearance => super::appearance::show(app, ctx),
-        Dialog::Assistants(form) => super::assistants::show(ctx, form),
+        Dialog::Assistants(form) => super::assistants::show(app, ctx, form),
+        Dialog::AssistantAsks(form) => super::assistant_link::ask(app, ctx, form),
         Dialog::Help => help(&app.keys, ctx),
         Dialog::About => about(app, ctx),
         Dialog::Update => super::updates::window(app, ctx),

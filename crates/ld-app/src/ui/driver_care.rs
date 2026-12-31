@@ -123,10 +123,10 @@ pub(super) struct Recorded {
 
 /// The question after a figure changed: whether to move what was recorded.
 pub(super) struct MoveTakes {
-    setup: String,
-    files: Vec<PathBuf>,
+    pub(super) setup: String,
+    pub(super) files: Vec<PathBuf>,
     /// How many milliseconds earlier than before.
-    by_ms: f32,
+    pub(super) by_ms: f32,
 }
 
 impl App {
@@ -175,10 +175,10 @@ impl App {
         let by_ms = self.settings.record_offset(setup) - before_ms;
         let files: Vec<PathBuf> =
             self.recorded.iter().filter(|r| r.setup == setup).flat_map(|r| r.files.iter().cloned()).collect();
-        let used = !files.is_empty() && by_ms.abs() >= 0.05;
         // Only what is in the open project can move.
-        let in_project = files.iter().any(|f| self.session.project.media.iter().any(|m| &m.path == f));
-        (used && in_project).then(|| Dialog::MoveTakes(MoveTakes { setup: setup.to_string(), files, by_ms }))
+        let files: Vec<PathBuf> =
+            files.into_iter().filter(|f| self.session.project.media.iter().any(|m| &m.path == f)).collect();
+        (!files.is_empty() && by_ms.abs() >= 0.05).then(|| Dialog::MoveTakes(MoveTakes { setup: setup.to_string(), files, by_ms }))
     }
 }
 
@@ -194,7 +194,7 @@ pub(super) fn offer(app: &mut App, ctx: &egui::Context, setup: String) -> Option
             "Wren has no measured recording delay for this setup, so recordings may land a little late. \
              Measuring it takes a minute and a cable from an output to an input.",
         );
-        ui.label(RichText::new("You can do it later in Options > Calibrate recording.").color(theme::c().dim));
+        ui.label(RichText::new("You can do it later: Options > Audio settings > Calibrate...").color(theme::c().dim));
         controls::footer(ui, |ui| {
             yes = ui.add(Btn::main("Calibrate...")).clicked();
             no = ui.add(Btn::quiet("Not now")).clicked();

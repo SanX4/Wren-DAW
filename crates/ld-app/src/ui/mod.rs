@@ -2,6 +2,7 @@
 
 mod appearance;
 mod arrange;
+mod assistant_link;
 mod assistants;
 mod audio;
 mod auto_write;
@@ -116,6 +117,8 @@ pub struct App {
     restarts: Restarts,
     /// Restarts after the driver stopped asking for audio, lately.
     stall_restarts: Restarts,
+    /// Assistants working in this window, when the user has allowed it.
+    link: assistant_link::Link,
     /// An exclusive-mode device that was lost, and waited for.
     unplugged: driver_care::Unplugged,
     unplugged_looked: Option<Instant>,
@@ -351,6 +354,7 @@ impl App {
             audio,
             restarts: Restarts::default(),
             stall_restarts: driver_care::stall_restarts(),
+            link: Default::default(),
             unplugged: Default::default(),
             unplugged_looked: None,
             recorded: Vec::new(),
@@ -1760,6 +1764,7 @@ impl App {
         self.on_disk.follow(self.session.path.as_deref());
         self.watch_audio();
         self.follow_driver(Instant::now());
+        self.serve_assistants(&ctx);
         self.receive_loaded();
         self.load_missing_media();
         self.stretch_clips();

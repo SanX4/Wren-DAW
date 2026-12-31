@@ -15,6 +15,9 @@ pub const MOST_BYTES: usize = 1 << 20;
 pub struct Incoming {
     pub text: String,
     pub reply: Sender<String>,
+    /// The program on the other end, as Windows says (0 if it would not say). A
+    /// name an assistant gives itself can be anyone's; this cannot.
+    pub pid: u32,
 }
 
 #[cfg(windows)]
@@ -31,7 +34,7 @@ mod imp {
     use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
-    use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
+    use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::core::{HSTRING, PWSTR};
 
@@ -201,7 +204,12 @@ mod imp {
             Ok(_) => {
                 let (reply, answer) = channel();
                 let text = String::from_utf8_lossy(&line).trim().to_string();
-                if send.send(Incoming { text, reply }).is_err() {
+                let mut pid = 0u32;
+                // SAFETY: the handle belongs to `pipe`, and `pid` is writable.
+                unsafe {
+                    let _ = GetNamedPipeClientProcessId(HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&pipe)), &mut pid);
+                }
+                if send.send(Incoming { text, reply, pid }).is_err() {
                     return;
                 }
                 match answer.recv_timeout(ANSWER_WITHIN) {

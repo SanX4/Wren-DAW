@@ -182,3 +182,13 @@ files come down to one, on every key and with no loop, goes back to being saved 
 (`FxSlot::sample`) with its Root note, so that a song which uses none of this opens in an older build
 as it did. Each file is one of the project's files like the single one, so collecting, finding missing
 files and clean-up treat them all the same.
+
+## 32. An assistant in the open window is off, asks, and is limited by a list
+The link from `wren-cli` to a project that is open is off until the user switches it on in Options > AI
+assistants, because anything that can talk to Wren could otherwise change the user's work. Switched on, it is
+a Windows named pipe: it can be limited to one Windows user and to this computer, which a network port
+cannot (AI-DESIGN.md turned a port down). Each assistant is asked once in the window, because an assistant's
+own program may not ask, and the name it gives is only a label. What it may do is one list in `ai::live`, so
+that something added later does not become reachable by accident. Recording, arming, inputs and plugins are
+not on it: the user decides when the microphone opens, and plugin windows and settings need a person.
+Undo and redo stay Wren's own, so that going back is the user's. A list of changes is one step.

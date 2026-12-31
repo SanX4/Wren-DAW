@@ -186,6 +186,20 @@ impl Session {
         self.label = Some(label);
     }
 
+    /// Takes a project that an assistant changed, as one undo step with `label`.
+    /// What was done before is a step of its own.
+    pub fn take_from_assistant(&mut self, label: &str, project: Project) {
+        self.holding = false;
+        self.checkpoint();
+        self.project = project;
+        if !self.project.same_content(&self.baseline) {
+            self.history.begin(label, &self.baseline);
+            self.history.commit(&self.project);
+        }
+        self.baseline = self.project.clone();
+        self.prune_selection();
+    }
+
     /// Holds every change in one step named `label`, until [`Session::let_go`].
     pub fn hold(&mut self, label: &'static str) {
         self.begin(label);

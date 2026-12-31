@@ -3379,3 +3379,4 @@ mod piano_lane;
 mod instruments;
 mod sampler;
 mod driver;
+mod assistants;
