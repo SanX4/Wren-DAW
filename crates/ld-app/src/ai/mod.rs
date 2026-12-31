@@ -8,6 +8,7 @@
 pub mod catalog;
 mod change;
 mod closed;
+mod edits;
 pub mod export;
 mod help;
 pub mod mcp;

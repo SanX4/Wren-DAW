@@ -1,6 +1,6 @@
 # What an AI assistant could do in Wren
 
-**The operations of phase 1 work. The others are a proposal.** [AI-DESIGN.md](AI-DESIGN.md) explains how
+**The operations of phase 1 work, and those marked 2, built. The others are a proposal.** [AI-DESIGN.md](AI-DESIGN.md) explains how
 they work, and [AI-GUIDE.md](AI-GUIDE.md) how an assistant uses them. `wren-cli ops <name>` gives the
 exact inputs of one that works, taken from the program itself.
 
@@ -14,7 +14,7 @@ exact inputs of one that works, taken from the program itself.
 | **Small** | Most of it exists, but part has to be moved out of the window code or added |
 | **Large** | Real work: something new, or the link to the open window |
 
-**Phase** is the phase in the design that adds it. Those with a **1** work now. An operation that works in phase 1 or 2 also
+**Phase** is the phase in the design that adds it. Those with a **1** or **2, built** work now. An operation that works in phase 1 or 2 also
 works in the open window from phase 3.
 
 **Used by all of them:**
@@ -109,11 +109,11 @@ go, so make a project for each song.
 
 | Operation | Does | Inputs | Errors | State | Phase |
 |---|---|---|---|---|---|
-| `track.add` | Adds a track. Gives its ID | name, colour, place, folder | – | Ready | 2 |
-| `track.set` | Sets any of these at once | name, colour, volume, pan, mute, solo | – | Small | 2 |
+| `track.add` | Adds a track. Gives its ID | name, colour, place, folder | – | Ready | 2, built |
+| `track.set` | Sets any of these at once | name, colour, volume, pan, mute, solo | – | Small | 2, built |
 | `track.change_volume` | Moves several tracks by the same dB | tracks, dB | – | Ready | 2 |
 | `track.move` | Moves a track | before, or into a folder | `not_possible` | Ready | 2 |
-| `track.remove` | Removes a track and its items. The files stay | track | – | Ready | 2 |
+| `track.remove` | Removes a track and its items. The files stay | track | – | Ready | 2, built |
 | `track.copy_effects` | Copies effects, with a plugin's own settings, from another track or project | from, to, which effects | `plugin_missing` | Small | 2 |
 | `track.set_input` | Chooses the input it records | input number, mono or stereo | – | Ready | 4 |
 | `folder.add` | Makes a folder around tracks | tracks, name | – | Ready | 2 |
@@ -123,7 +123,7 @@ go, so make a project for each song.
 | `route.add_send` | Sends a copy to another track | from, to, volume, before the fader | `makes_a_circle`, `exists` | Ready | 2 |
 | `route.set_send` | Changes a send | from, to, volume, before the fader | – | Ready | 2 |
 | `route.remove_send` | Removes a send | from, to | – | Ready | 2 |
-| `master.set` | Sets the master's volume | volume | – | Ready | 2 |
+| `master.set` | Sets the master's volume | volume | – | Ready | 2, built |
 
 Arming and monitoring are not here: they open an input. See part 9.
 
@@ -132,23 +132,23 @@ Arming and monitoring are not here: they open an input. See part 9.
 | Operation | Does | Inputs | Errors | State | Phase |
 |---|---|---|---|---|---|
 | `item.import` | Copies an audio file in and places it. Gives its ID | file, track (else a new one), at, channels | `unreadable` | Small | 2 |
-| `item.set` | Sets any of these at once | name, volume (up to +24 dB), fade in, fade out | – | Small | 2 |
-| `item.move` | Moves items, keeping their distances | items, at, or by, track | – | Ready | 2 |
+| `item.set` | Sets any of these at once | name, volume (up to +24 dB), fade in, fade out | – | Small | 2, built |
+| `item.move` | Moves items, keeping their distances | items, at, or by, track | – | Ready | 2, built |
 | `item.copy` | Copies items | items, at, track | – | Ready | 2 |
 | `item.repeat` | Puts copies one after another | item, times | – | Ready | 2 |
-| `item.split` | Cuts an item in two. Gives both IDs | item, at | `outside_item` | Ready | 2 |
+| `item.split` | Cuts an item in two. Gives both IDs | item, at | `outside_item` | Ready | 2, built |
 | `item.trim` | Changes where it starts or ends | item, start, end | `nothing_left` | Ready | 2 |
 | `item.slip` | Moves the sound inside the item | item, by | – | Small | 2 |
 | `item.set_speed` | Speeds up or slows down, same pitch | item, 25 to 400 percent | `not_audio` | Ready | 2 |
 | `item.set_pitch` | Changes the pitch, same speed | item, -24 to 24 semitones | `not_audio` | Ready | 2 |
-| `item.remove` | Removes items. The files stay | items | – | Ready | 2 |
+| `item.remove` | Removes items. The files stay | items | – | Ready | 2, built |
 | `take.use` | Plays one whole take | track, take | – | Ready | 2 |
 | `take.use_part` | Plays part of a take | track, take, from, to | `nothing_there` | Ready | 2 |
 | `take.remove` | Removes a take. Its file stays | track, take | – | Ready | 2 |
 | `take.keep_chosen` | Keeps only the parts that play | track | – | Ready | 2 |
 | `marker.add` | Adds a marker | at, name | – | Ready | 1 |
-| `marker.set` | Moves or renames a marker | marker, at, name | – | Small | 2 |
-| `marker.remove` | Removes a marker | marker | – | Ready | 2 |
+| `marker.set` | Moves or renames a marker | marker, at, name | – | Small | 2, built |
+| `marker.remove` | Removes a marker | marker | – | Ready | 2, built |
 | `loop.set` | Sets the timeline's loop, and turns it on or off | from, to, on | – | Ready | 1 |
 
 A practice song sets the timeline's loop itself, so use `song.set_loop` there.
@@ -158,7 +158,7 @@ A practice song sets the timeline's loop itself, so use `song.set_loop` there.
 | Operation | Does | Inputs | Errors | State | Phase |
 |---|---|---|---|---|---|
 | `midi.import` | Places a MIDI file, one track for each part, with the built-in synth | file, at | `unreadable` | Ready | 2 |
-| `midi.add_item` | Makes an item of notes. Gives its ID | track, at, length, notes | – | Ready | 2 |
+| `midi.add_item` | Makes an item of notes. Gives its ID | track, at, length, notes | – | Ready | 2, built |
 | `midi.set_notes` | Replaces the notes of an item, or those in a part of it | item, from, to, notes | `not_midi` | Ready | 2 |
 | `midi.set_controls` | Replaces the pedal, bend and controllers | item, values | `not_midi` | Ready | 2 |
 | `instrument.set` | Gives a track the synth, the sampler or a plugin | track, instrument, ready-made sound | `plugin_missing` | Ready | 2 |
@@ -176,11 +176,11 @@ takes a drum plugin, or a sampler track for each sound.
 
 | Operation | Does | Inputs | Errors | State | Phase |
 |---|---|---|---|---|---|
-| `effect.add` | Adds a built-in effect to a track or the master. Gives its ID | track, kind, settings, place | – | Ready | 2 |
-| `effect.set` | Changes settings, in their own units | effect, settings | `use_plugin_set` | Small | 2 |
-| `effect.bypass` | Switches one off or on | effect, on | – | Ready | 2 |
+| `effect.add` | Adds a built-in effect to a track or the master. Gives its ID | track, kind, settings, place | – | Ready | 2, built |
+| `effect.set` | Changes settings, in their own units | effect, settings | `use_plugin_set` | Small | 2, built |
+| `effect.bypass` | Switches one off or on | effect, on | – | Ready | 2, built |
 | `effect.move` | Changes its place in the chain | effect, place | – | Ready | 2 |
-| `effect.remove` | Removes it | effect | – | Ready | 2 |
+| `effect.remove` | Removes it | effect | – | Ready | 2, built |
 | `effect.set_key` | Lets another track drive a compressor (sidechain) | effect, track | `makes_a_circle`, `no_key_input` | Ready | 2 |
 | `plugin.add` | Adds a plugin from the scanned list | track, plugin, place | `plugin_missing`, `more_than_one` (gives the choices) | Ready | 2 |
 | `automation.set` | Replaces a curve, or part of it | track or master, target, from, to, points | `cannot_automate` | Small | 2 |

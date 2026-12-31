@@ -586,3 +586,5 @@ fn what_is_not_understood_is_answered_and_does_not_end_it() {
     let text = wrong["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("wren_edit"), "it says where it belongs: {text}");
 }
+
+mod edits;
