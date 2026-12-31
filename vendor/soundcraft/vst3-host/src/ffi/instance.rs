@@ -439,7 +439,7 @@ impl Instance {
     /// one wins per parameter), and `notes` (sorted by time) have their times made relative to
     /// `offset`.
     pub fn process(&mut self, input: ProcessInput<'_>) -> Result<(), Vst3Error> {
-        let ProcessInput { frames, inputs, outputs, params, controls, notes, offset, project_time, transport } = input;
+        let ProcessInput { frames, inputs, outputs, params, controls, automation, notes, offset, project_time, transport } = input;
         if !self.active {
             return Err(Vst3Error::Process("not active".into()));
         }
@@ -456,6 +456,12 @@ impl Instance {
         self.in_params.clear();
         for &(id, v) in params.iter().take(PARAM_QUEUE_CAP) {
             self.in_params.set(id, 0, v.clamp(0.0, 1.0));
+        }
+        // Automation: points in order, several to a queue (added by Wren).
+        for &(time, id, v) in automation {
+            if let Some(at) = time.checked_sub(offset).filter(|&t| (t as usize) < frames) {
+                self.in_params.add(id, i32::try_from(at).unwrap_or(0), v.clamp(0.0, 1.0));
+            }
         }
         for &(time, id, v) in controls {
             if let Some(at) = time.checked_sub(offset).filter(|&t| (t as usize) < frames) {
@@ -509,6 +515,8 @@ pub(crate) struct ProcessInput<'a> {
     pub outputs: &'a mut BusBuffers,
     pub params: &'a [(u32, f64)],
     pub controls: &'a [(u32, u32, f64)],
+    /// Automation points, as `controls` (added by Wren).
+    pub automation: &'a [(u32, u32, f64)],
     pub notes: &'a [NoteEvent],
     pub offset: u32,
     pub project_time: i64,

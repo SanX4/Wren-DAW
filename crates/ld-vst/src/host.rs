@@ -5,7 +5,7 @@ use crate::effect::{Change, Graveyard, PluginEffect};
 use crate::scan::{self, Catalog};
 use ld_core::{Blob, FxId, FxSlot, Project};
 use ld_engine::{EffectProvider, MAX_BLOCK, Supplied};
-use soundcraft_dsp::{Plugin, PluginEditor, PluginInfo, PluginStateReader};
+use soundcraft_dsp::{ParamInfo, Plugin, PluginEditor, PluginInfo, PluginStateReader};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -183,6 +183,8 @@ struct Live {
     restart: Arc<AtomicBool>,
     /// Whether its sidechain can be switched in this instance.
     switchable: bool,
+    /// Whether lanes change its settings, which then move without the user.
+    automated: bool,
 }
 
 impl Live {
@@ -259,6 +261,12 @@ impl Live {
             return None;
         }
         let by_user = self.by_user;
+        // Automation moves a plugin's settings while it plays. What it left
+        // there is not the user's and does not change the project, which keeps
+        // the settings the user gave; a change of the user's takes it all in.
+        if self.automated && !by_user {
+            return None;
+        }
         // A change still on its way stays the user's until it has been read.
         self.by_user = self.edited_at.is_some();
         if self.seen.as_ref() == Some(&settings) {
@@ -699,7 +707,7 @@ impl PluginHost {
     /// For an export: new instances, set up for rendering, that the editor
     /// does not follow.
     pub fn offline(&mut self) -> Offline<'_> {
-        Offline { host: self, problems: Vec::new(), started: HashMap::new() }
+        Offline { host: self, problems: Vec::new(), started: HashMap::new(), settings: HashMap::new() }
     }
 
     /// Starts the export's instances of the plugins in `slots` in helper
@@ -781,7 +789,7 @@ impl PluginHost {
     /// As [`PluginHost::offline`], with the instances [`PluginHost::start_offline`]
     /// and [`PluginHost::load_offline`] have made.
     pub fn offline_with(&mut self, started: OfflineReady) -> Offline<'_> {
-        Offline { host: self, problems: Vec::new(), started: started.0.into_iter().collect() }
+        Offline { host: self, problems: Vec::new(), started: started.0.into_iter().collect(), settings: HashMap::new() }
     }
 
     /// What has happened to a running plugin that can have left it out of step
@@ -805,11 +813,25 @@ impl PluginHost {
     /// Brings the stored settings of every running plugin up to date. Call
     /// before the project is saved, exported, compared or partly removed.
     pub fn capture(&mut self, project: &mut Project) {
+        self.note_automation(project);
         for slot in project.fx_slots_mut() {
             if let Some(live) = self.live.get_mut(&slot.id).filter(|l| l.kind == slot.kind) {
                 self.user_changes.extend(live.capture(slot));
             }
         }
+    }
+
+    /// Marks the running plugins whose settings lanes change.
+    fn note_automation(&mut self, project: &Project) {
+        for (id, live) in &mut self.live {
+            live.automated = project.plugin_is_automated(*id);
+        }
+    }
+
+    /// The settings of the plugin running in slot `id`, in its order, for
+    /// lanes that change them. `None` while it is not running.
+    pub fn settings(&self, id: FxId) -> Option<&'static [ParamInfo]> {
+        self.live.get(&id).map(|l| l.info.params)
     }
 
     /// What the user has changed since the last call, as found by
@@ -871,6 +893,7 @@ impl PluginHost {
         self.ready.retain(|id, (kind, _)| present(id, kind));
         self.loading.retain(|id, (_, kind)| present(id, kind));
         self.recovery.retain(|id, (kind, _)| present(id, kind));
+        self.note_automation(project);
 
         for slot in project.fx_slots_mut() {
             let Some(live) = self.live.get_mut(&slot.id) else { continue };
@@ -1014,6 +1037,7 @@ impl PluginHost {
             live.pump_window();
         }
         live.close_window();
+        live.automated = project.plugin_is_automated(id);
         if let Some(slot) = project.fx_slot_mut(id).filter(|s| s.kind == live.kind) {
             self.user_changes.extend(live.capture(slot));
         }
@@ -1165,6 +1189,11 @@ impl EffectProvider for PluginHost {
         }
     }
 
+    fn settings(&mut self, slot: &FxSlot) -> Vec<&'static str> {
+        let live = self.live.get(&slot.id).filter(|l| l.kind == slot.kind);
+        live.map(|l| l.info.params.iter().map(|p| p.id).collect()).unwrap_or_default()
+    }
+
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, running: &dyn Fn(u64) -> bool) -> Option<Supplied> {
         if !crate::is_plugin(&slot.kind) {
             return None;
@@ -1262,6 +1291,7 @@ impl EffectProvider for PluginHost {
                 recovering: false,
                 restart,
                 switchable,
+                automated: false,
             },
         );
         if let Some((_, unsaved)) = self.recovery.remove(&slot.id).filter(|(kind, _)| *kind == slot.kind) {
@@ -1312,6 +1342,8 @@ pub struct Offline<'a> {
     problems: Vec<String>,
     /// Plugins already started, by the slot that asked for them.
     started: HashMap<FxId, Result<Loaded, String>>,
+    /// The settings of each plugin supplied.
+    settings: HashMap<FxId, &'static PluginInfo>,
 }
 
 impl Offline<'_> {
@@ -1329,6 +1361,10 @@ impl EffectProvider for Offline<'_> {
         for (id, _, loaded) in start_together(self.host, &new, sample_rate, true) {
             self.started.insert(id, loaded);
         }
+    }
+
+    fn settings(&mut self, slot: &FxSlot) -> Vec<&'static str> {
+        self.settings.get(&slot.id).map(|info| info.params.iter().map(|p| p.id).collect()).unwrap_or_default()
     }
 
     fn supply(&mut self, slot: &FxSlot, sample_rate: u32, _running: &dyn Fn(u64) -> bool) -> Option<Supplied> {
@@ -1361,6 +1397,7 @@ impl EffectProvider for Offline<'_> {
                         }
                     }
                 }
+                self.settings.insert(slot.id, plugin.info());
                 let effect = PluginEffect::new(plugin, sample_rate, self.host.graveyard.clone());
                 let latency = effect.latency().load(Relaxed);
                 Some(Supplied { instance: self.host.new_instance(), effect: Some(Box::new(effect)), latency })

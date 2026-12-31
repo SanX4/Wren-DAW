@@ -4,6 +4,7 @@
 use crate::external::EffectProvider;
 use crate::library::{LoadedMedia, MediaLibrary};
 use crate::meter::Meter;
+use crate::plugin_auto::PluginCurve;
 use crate::processor::MAX_BLOCK;
 use crate::stream::{Plan, PlanClip, Stream, Streamer};
 use ld_core::{
@@ -60,6 +61,8 @@ pub(crate) struct FxNode {
     pub automated: bool,
     /// The effect has yet to be given its settings.
     pub pending: bool,
+    /// A plugin's settings by id, in its order; empty for built-in effects.
+    pub settings: Vec<&'static str>,
 }
 
 /// An envelope in samples, ready for the audio thread.
@@ -124,6 +127,7 @@ pub(crate) struct Automation {
     /// Send levels: the send's place, its envelope, its own level and its pan.
     pub sends: Vec<(usize, Curve, f32, f32)>,
     pub params: Vec<ParamCurve>,
+    pub plugins: Vec<PluginCurve>,
 }
 
 impl Automation {
@@ -637,6 +641,7 @@ fn built_in(
         sidechain: None,
         automated,
         pending: automated,
+        settings: Vec::new(),
     })
 }
 
@@ -649,6 +654,7 @@ fn plugin(slot: &FxSlot, tempo: f64, context: &mut CompileContext<'_>, sample_ra
         }
         return None;
     };
+    let settings = context.plugins.settings(slot);
     Some(FxNode {
         key: (slot.id, PLUGIN_KEY | supplied.instance),
         bypass: slot.bypass,
@@ -659,6 +665,7 @@ fn plugin(slot: &FxSlot, tempo: f64, context: &mut CompileContext<'_>, sample_ra
         sidechain: None,
         automated: false,
         pending: false,
+        settings,
     })
 }
 
@@ -703,7 +710,7 @@ fn compile_automation(
         return None;
     }
     let mut automation =
-        Automation { volume: None, pan: None, fader_db: knobs.0, pan_knob: knobs.1, heard, fader_lag: 0, sends: Vec::new(), params: Vec::new() };
+        Automation { volume: None, pan: None, fader_db: knobs.0, pan_knob: knobs.1, heard, fader_lag: 0, sends: Vec::new(), params: Vec::new(), plugins: Vec::new() };
     for envelope in envelopes.iter().filter(|e| !e.points.is_empty()) {
         let curve = |steps| Curve::new(envelope, rate, steps);
         match &envelope.target {
@@ -713,6 +720,11 @@ fn compile_automation(
                 if let Some(index) = sends.iter().position(|s| s.0 == Some(*target)) {
                     automation.sends.push((index, curve(false), sends[index].1, sends[index].2));
                 }
+            }
+            AutoTarget::Param { fx: id, param } if fx.iter().any(|n| n.key.0 == *id && n.key.1 & PLUGIN_KEY != 0) => {
+                let Some(place) = fx.iter().position(|n| n.key.0 == *id) else { continue };
+                let Some(setting) = fx[place].settings.iter().position(|s| s == param) else { continue };
+                automation.plugins.push(PluginCurve::new(place, setting, curve(false)));
             }
             AutoTarget::Param { fx: id, param } => {
                 let Some(place) = fx.iter().position(|n| n.key.0 == *id && n.key.1 & PLUGIN_KEY == 0) else { continue };
@@ -981,6 +993,9 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             automation.fader_lag = fader_lag;
             for param in &mut automation.params {
                 param.lag = (arrives + before[param.fx]) as i64;
+            }
+            for plugin in &mut automation.plugins {
+                plugin.lag = (arrives + before[plugin.fx]) as i64;
             }
         }
     }

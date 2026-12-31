@@ -85,6 +85,16 @@ Copy these again if the code is ever updated.
     plugin asked for with `request_restart`.
 22. `vst3-host`: `Vst3Plugin::switch_sidechain` switches the sidechain bus in the
     running instance (`Instance::set_aux_input`: off, bus, on).
+23. `dsp`, for Wren's automation: `Plugin::set_param_at` sets a parameter by its
+    place in the list from a sample offset into the next block, and is not an
+    edit. By default it calls `set_param`.
+24. `vst3-host`: `Vst3Plugin::set_param_at` queues automation points apart from
+    `set_param`'s changes and does not mark the controller out of step. A
+    parameter queue holds up to 8 points in a block, in order of offset
+    (`ParamChanges::add`), where it held one.
+25. `clap-host`: `ClapPlugin::set_param_at` sends a parameter event at the offset.
+26. `vst3-host/tests`: each point of the test plugin's "Fixture Gain" takes effect
+    on its own sample instead of the last one for the whole block.
 
 ## Running its tests
 

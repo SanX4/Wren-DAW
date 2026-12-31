@@ -6,7 +6,7 @@
 //! dialog of its own. A timer on the same window looks after the plugin's
 //! window.
 
-use super::shared::{Event, Handle, KEYED, Mapping, NOTES_OFF, RESET, SIDECHAIN, SIDECHAIN_ON, TRANSPORT, Woken};
+use super::shared::{Event, Handle, KEYED, Mapping, NOT_IN_BLOCK, NOTES_OFF, RESET, SIDECHAIN, SIDECHAIN_ON, TRANSPORT, Woken};
 use super::wire::{self, Reader, Writer};
 use super::HOST_FLAG;
 use ld_engine::MAX_BLOCK;
@@ -478,8 +478,10 @@ fn audio_thread(
             if b.flags & TRANSPORT != 0 {
                 plugin.set_transport(&b.transport.to_transport());
             }
-            for &(index, value) in &b.changes[..(b.change_count as usize).min(b.changes.len())] {
-                if let Some(param) = info.params.get(index as usize) {
+            for &(index, value, at) in &b.changes[..(b.change_count as usize).min(b.changes.len())] {
+                if at != NOT_IN_BLOCK {
+                    plugin.set_param_at(at as usize, index as usize, value);
+                } else if let Some(param) = info.params.get(index as usize) {
                     plugin.set_param(param.id, value);
                 }
             }

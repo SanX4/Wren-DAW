@@ -145,6 +145,15 @@ impl Effect for PluginEffect {
         });
     }
 
+    /// Automation is given to the plugin as a point at its place in the block,
+    /// not as a change of its settings: the host does not hear of it.
+    fn automate(&mut self, offset: usize, setting: usize, height: f32) {
+        let Some(plugin) = &mut self.plugin else { return };
+        if let Some(info) = plugin.info().params.get(setting) {
+            plugin.set_param_at(offset, setting, info.from_normalized(height));
+        }
+    }
+
     fn idle_bypassed(&mut self) {
         if !self.hand_over_changes() {
             return;

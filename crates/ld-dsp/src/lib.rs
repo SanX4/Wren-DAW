@@ -63,6 +63,13 @@ pub trait Effect: Send {
     /// waiting to be taken in.
     fn idle_bypassed(&mut self) {}
 
+    /// A plugin's setting, by its place in the plugin's list, as the height
+    /// of its automation lane (0.0 at the bottom of its travel, 1.0 at the
+    /// top), from `offset` samples into the next block. Several come in the
+    /// order of their offsets. Built-in effects take theirs through
+    /// [`Effect::set_params`].
+    fn automate(&mut self, _offset: usize, _setting: usize, _height: f32) {}
+
     /// Forgets what has been heard and starts again as a new instance would,
     /// keeping the settings. Called on the audio thread.
     fn restart(&mut self) {}

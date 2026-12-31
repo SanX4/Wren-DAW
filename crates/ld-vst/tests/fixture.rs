@@ -688,3 +688,6 @@ fn a_vst3_sidechain_is_switched_in_place_in_a_helper_too() {
     assert_eq!(host.helper_process_id(plugin), Some(helper), "in the same helper");
     host.collect();
 }
+
+#[path = "fixture/automation.rs"]
+mod automation;

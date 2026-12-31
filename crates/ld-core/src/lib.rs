@@ -25,6 +25,7 @@ pub mod takes;
 mod take_edit;
 mod crossfade;
 mod keys;
+mod plugin_auto;
 pub mod time;
 
 pub use auto_edit::Carried;

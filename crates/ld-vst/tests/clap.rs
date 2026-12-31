@@ -999,3 +999,6 @@ fn a_clap_plugin_that_reports_its_tail_is_given_that_and_one_that_does_not_the_m
     assert_eq!(tail_of(&mut host, &song.project, song.plugin), 2.0);
     host.collect();
 }
+
+#[path = "clap/automation.rs"]
+mod automation;

@@ -30,6 +30,8 @@ pub mod remote;
 pub mod scan;
 
 pub use host::{CopyMark, Offline, OfflineReady, OfflineStart, PluginHost, PluginStatus, Polled, UserChange};
+/// A plugin setting as the plugin describes it, for lanes that change it.
+pub use soundcraft_dsp::{ParamInfo, Unit};
 
 /// Every VST3 effect's [`ld_core::FxSlot::kind`] starts with this, followed by
 /// the plugin's 32-digit class id.

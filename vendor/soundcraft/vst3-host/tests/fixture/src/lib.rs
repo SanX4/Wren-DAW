@@ -3,7 +3,8 @@
 //! - "Fixture Gain" (`Fx`): stereo or mono in → out × gain, with a separate edit controller
 //!   (connected through IConnectionPoint, synced through the component state). Params: 7 "Gain"
 //!   (plain 0..2, linear, units dB), 3 "Mode" (3 steps: A/B/C), 12 "Freq" (20..20000 Hz, log),
-//!   9 hidden, 11 bypass. Starts at gain 0.5 (its state) although the declared default is 1.0.
+//!   9 hidden, 11 bypass. Each point of the gain takes effect on its own sample (added by Wren).
+//!   Starts at gain 0.5 (its state) although the declared default is 1.0.
 //!   Reports 3 samples of latency. State: the component stores the gain (one LE f64), the
 //!   controller the Freq value (one LE f64). Its controller has an editor view (`IPlugView`,
 //!   320×240, no real drawing) supporting NSView/HWND/X11.
@@ -197,25 +198,44 @@ impl IAudioProcessorTrait for GainProcessor {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let d = unsafe { &*data };
         assert!(!d.processContext.is_null());
+        // The gain's points, each taking effect on its own sample (added by Wren).
+        let mut points = [(0_usize, 0.0_f64); 16];
+        let mut count = 0;
         if let Some(changes) = unsafe { ComRef::from_raw(d.inputParameterChanges) } {
             for i in 0..unsafe { changes.getParameterCount() } {
                 let Some(q) = (unsafe { ComRef::from_raw(changes.getParameterData(i)) }) else { continue };
-                let (mut off, mut v) = (0, 0.0);
-                let n = unsafe { q.getPointCount() };
-                if unsafe { q.getParameterId() } == 7 && n > 0 && unsafe { q.getPoint(n - 1, &mut off, &mut v) } == kResultOk {
-                    self.gain.store(v.to_bits(), Ordering::Relaxed);
+                if unsafe { q.getParameterId() } != 7 {
+                    continue;
+                }
+                for k in 0..unsafe { q.getPointCount() }.clamp(0, 16) {
+                    let (mut off, mut v) = (0, 0.0);
+                    if unsafe { q.getPoint(k, &mut off, &mut v) } == kResultOk && count < points.len() {
+                        points[count] = (off.max(0) as usize, v);
+                        count += 1;
+                    }
                 }
             }
+        }
+        let frames = d.numSamples.max(0) as usize;
+        let mut gains = [0.0_f32; 4096];
+        let mut next = 0;
+        for (i, g) in gains.iter_mut().enumerate().take(frames.min(4096)) {
+            while next < count && points[next].0 <= i {
+                self.gain.store(points[next].1.to_bits(), Ordering::Relaxed);
+                next += 1;
+            }
+            *g = 2.0 * f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
+        }
+        for &(_, v) in &points[next..count] {
+            self.gain.store(v.to_bits(), Ordering::Relaxed);
         }
         if d.numInputs != 1 || d.numOutputs != 1 {
             return kResultOk;
         }
-        let frames = d.numSamples.max(0) as usize;
-        let g = 2.0 * f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
         let (ins, outs) = unsafe { (channels(&*d.inputs, frames), channels(&*d.outputs, frames)) };
         for (i, o) in ins.iter().zip(outs) {
-            for (x, y) in i.iter().zip(o.iter_mut()) {
-                *y = g * x;
+            for (k, (x, y)) in i.iter().zip(o.iter_mut()).enumerate() {
+                *y = gains[k.min(4095)] * x;
             }
         }
         kResultOk

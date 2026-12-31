@@ -197,7 +197,7 @@ fn run_track(track: &mut TrackNode, lane: &mut Lane, shared: &Shared<'_>) -> boo
         let right = &mut scratch.right[..frames];
         left.fill(0.0);
         right.fill(0.0);
-        automate(&mut track.strip, &mut track.sends, position);
+        automate(&mut track.strip, &mut track.sends, position, frames);
         for clip in &track.clips {
             let found = add_clip(clip, position, shared.clip_limit, left, right, &shared.envelope[..frames], from_disk, true);
             missed |= !found;
@@ -375,7 +375,7 @@ impl Processor {
             let here = offset..offset + frames;
             self.mix.left[..frames].copy_from_slice(&lanes.buses[master].left[here.clone()]);
             self.mix.right[..frames].copy_from_slice(&lanes.buses[master].right[here.clone()]);
-            automate(&mut self.graph.master, &mut [], position);
+            automate(&mut self.graph.master, &mut [], position, frames);
             let out_left = &mut self.mix.left[..frames];
             let out_right = &mut self.mix.right[..frames];
             let buses = &lanes.buses;

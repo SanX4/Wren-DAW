@@ -598,13 +598,13 @@ impl Processor {
         // there from the fader.
         let graph = &mut *self.graph;
         for track in &mut graph.tracks {
-            automate(&mut track.strip, &mut track.sends, position);
+            automate(&mut track.strip, &mut track.sends, position, 0);
             track.strip.gain = track.strip.target;
             for send in &mut track.sends {
                 send.gain = send.target;
             }
         }
-        automate(&mut graph.master, &mut [], position);
+        automate(&mut graph.master, &mut [], position, 0);
         graph.master.gain = graph.master.target;
         // A render is exact to the last bit: every effect runs all through it.
         for strip in graph.tracks.iter_mut().map(|t| &mut t.strip).chain(std::iter::once(&mut graph.master)) {
@@ -686,6 +686,8 @@ impl Processor {
         let held = self.held_by_keyboard();
         let resend = std::mem::take(&mut self.resend_live);
         let graph = &mut *self.graph;
+        // Standing still, plugins are given a setting only where it is.
+        let moving = if rolling { frames } else { 0 };
         // Tracks run in order, so whatever plays into a track is in its bus
         // before the track runs.
         for track in &mut graph.tracks {
@@ -693,7 +695,7 @@ impl Processor {
             let right = &mut self.track.right[..frames];
             left.fill(0.0);
             right.fill(0.0);
-            automate(&mut track.strip, &mut track.sends, self.position);
+            automate(&mut track.strip, &mut track.sends, self.position, moving);
             if rolling {
                 for clip in &track.clips {
                     let envelope = &self.envelope[..frames];
@@ -760,7 +762,7 @@ impl Processor {
             }
         }
 
-        automate(&mut self.graph.master, &mut [], self.position);
+        automate(&mut self.graph.master, &mut [], self.position, moving);
         let left = &mut self.mix.left[..frames];
         let right = &mut self.mix.right[..frames];
         run_effects(&mut self.graph.master, &self.graph.buses, left, right, &transport);
@@ -976,7 +978,7 @@ fn smooth(samples: &mut [f32], gain: &mut f32, target: f32, coefficient: f32) {
 /// Sets what follows automation to its value at `position`, the timeline
 /// sample this block starts at. Fader, pan and send levels glide there like
 /// any fader move.
-fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
+fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64, frames: usize) {
     let Strip { automation, fx, target, .. } = strip;
     let Some(automation) = automation else { return };
     if automation.volume.is_some() || automation.pan.is_some() {
@@ -995,6 +997,11 @@ fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
         if node.params[param.param] != value {
             node.params[param.param] = value;
             node.pending = true;
+        }
+    }
+    for plugin in &mut automation.plugins {
+        if let Some(node) = fx.get_mut(plugin.fx) {
+            plugin.deliver(node, position, frames);
         }
     }
     for node in fx.iter_mut().filter(|n| n.pending) {

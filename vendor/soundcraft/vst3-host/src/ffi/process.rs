@@ -3,13 +3,17 @@ use super::{
     MAX_BUS_CHANNELS, MAX_BUSES, MAX_STATE_BYTES, Mutex, Ordering, PoisonError, c_void, sb, sv,
 };
 
-/// One parameter's points for one block. SoundCraft sends at most one point per block; a
-/// plugin writing output changes may add more, of which only the last is kept.
+/// Points of automation one parameter's queue holds in a block (added by Wren).
+const QUEUE_POINTS: usize = 8;
+
+/// One parameter's points for one block. SoundCraft sent at most one point per block; Wren's
+/// automation adds up to [`QUEUE_POINTS`], in order. A plugin writing output changes may add
+/// more, of which only the last is kept.
 #[derive(Default)]
 pub(crate) struct ParamQueue {
     id: AtomicU32,
-    offset: AtomicI32,
-    value: AtomicU64,
+    offset: [AtomicI32; QUEUE_POINTS],
+    value: [AtomicU64; QUEUE_POINTS],
     points: AtomicI32,
 }
 
@@ -25,21 +29,22 @@ impl IParamValueQueueTrait for ParamQueue {
         self.points.load(Ordering::Relaxed)
     }
     unsafe fn getPoint(&self, index: sb::int32, offset: *mut sb::int32, value: *mut sv::ParamValue) -> sb::tresult {
-        if index != 0 || self.points.load(Ordering::Relaxed) < 1 {
+        if index < 0 || index >= self.points.load(Ordering::Relaxed) {
             return sb::kInvalidArgument;
         }
+        let i = index as usize;
         // SAFETY: out-pointers from the plugin (or null, handled).
         if let (Some(o), Some(v)) = (unsafe { offset.as_mut() }, unsafe { value.as_mut() }) {
-            *o = self.offset.load(Ordering::Relaxed);
-            *v = f64::from_bits(self.value.load(Ordering::Relaxed));
+            *o = self.offset[i].load(Ordering::Relaxed);
+            *v = f64::from_bits(self.value[i].load(Ordering::Relaxed));
             sb::kResultOk
         } else {
             sb::kInvalidArgument
         }
     }
     unsafe fn addPoint(&self, offset: sb::int32, value: sv::ParamValue, index: *mut sb::int32) -> sb::tresult {
-        self.offset.store(offset, Ordering::Relaxed);
-        self.value.store(value.to_bits(), Ordering::Relaxed);
+        self.offset[0].store(offset, Ordering::Relaxed);
+        self.value[0].store(value.to_bits(), Ordering::Relaxed);
         self.points.store(1, Ordering::Relaxed);
         // SAFETY: out-pointer from the plugin (or null, handled).
         if let Some(i) = unsafe { index.as_mut() } {
@@ -86,10 +91,26 @@ impl ParamChanges {
     /// Host side: one point for `id` at `offset` (replacing an earlier one this block).
     pub(super) fn set(&self, id: u32, offset: i32, value: f64) {
         if let Some((_, q)) = self.queue_for(id) {
-            q.offset.store(offset, Ordering::Relaxed);
-            q.value.store(value.to_bits(), Ordering::Relaxed);
+            q.offset[0].store(offset, Ordering::Relaxed);
+            q.value[0].store(value.to_bits(), Ordering::Relaxed);
             q.points.store(1, Ordering::Relaxed);
         }
+    }
+
+    /// Host side: a further point for `id` at `offset`, after those it has. One at the offset of
+    /// the last replaces it, as does one that comes earlier or finds the queue full. (Added by
+    /// Wren.)
+    pub(super) fn add(&self, id: u32, offset: i32, value: f64) {
+        let Some((_, q)) = self.queue_for(id) else { return };
+        let n = q.points.load(Ordering::Relaxed).clamp(0, QUEUE_POINTS as i32) as usize;
+        let last = n.checked_sub(1);
+        let i = match last {
+            Some(l) if n == QUEUE_POINTS || q.offset[l].load(Ordering::Relaxed) >= offset => l,
+            _ => n,
+        };
+        q.offset[i].store(offset, Ordering::Relaxed);
+        q.value[i].store(value.to_bits(), Ordering::Relaxed);
+        q.points.store((i + 1) as i32, Ordering::Relaxed);
     }
 
     fn queue_ptr(&self, index: usize) -> *mut sv::IParamValueQueue {
