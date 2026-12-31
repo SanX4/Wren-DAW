@@ -151,6 +151,31 @@ fn travel(assistant: &mut Assistant, file: &Path, revision: Option<&str>, places
     Ok(answer)
 }
 
+/// A list of changes made on a copy of a project that is open in a window.
+/// Gives the copy, what each change gave, and the warnings. Nothing changes if
+/// one fails.
+pub(super) fn run_list(
+    project: &Project,
+    file: &Path,
+    places: &Places,
+    changes: &[Value],
+) -> Result<(Project, Vec<Value>, Vec<String>), Failure> {
+    if changes.is_empty() || changes.len() > MOST_CHANGES {
+        return Err(Failure::new("bad_value", format!("changes must be a list of 1 to {MOST_CHANGES} changes.")));
+    }
+    let mut copy = project.clone();
+    let mut work = Work { file, places, names: HashMap::new(), brought: Vec::new(), warnings: Vec::new() };
+    let mut results = Vec::new();
+    for (index, change) in changes.iter().enumerate() {
+        let result = one(&mut copy, change, &mut work).map_err(|mut e| {
+            e.message = format!("{} Nothing in the list was done.", e.message);
+            e.with("change", index + 1)
+        })?;
+        results.push(result);
+    }
+    Ok((copy, results, work.warnings))
+}
+
 /// Makes one change, and gives what it made.
 fn one(project: &mut Project, change: &Value, work: &mut Work) -> Result<Value, Failure> {
     let Some(mut change) = change.as_object().cloned() else {

@@ -11,7 +11,9 @@ mod closed;
 mod edits;
 pub mod export;
 mod help;
+pub mod live;
 pub mod mcp;
+pub mod pipe;
 mod read;
 
 use crate::settings::{Settings, documents_dir, open_file, portable_root, recovery_dir};
@@ -31,6 +33,18 @@ pub struct Failure {
 impl Failure {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Failure { code, message: message.into(), more: Map::new() }
+    }
+
+    /// A failure that came back from the window.
+    fn from_json(code: &str, value: &Value) -> Self {
+        let known = catalog::COMMON_ERRORS.iter().map(|(c, _)| *c).chain(OPS.iter().flat_map(|o| o.errors.iter().copied()));
+        let code = known.into_iter().find(|c| *c == code).unwrap_or("bad_value");
+        let message = value.get("message").and_then(Value::as_str).unwrap_or("The window refused.");
+        let mut failure = Failure::new(code, message);
+        if let Some(all) = value.as_object() {
+            failure.more = all.iter().filter(|(k, _)| !["error", "message"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        }
+        failure
     }
 
     /// Adds something the assistant can use, such as a name that is free.
@@ -69,6 +83,9 @@ pub struct Places {
     pub practice: Vec<PathBuf>,
     /// The user has chosen to leave imported audio where it is.
     pub link_imports: bool,
+    /// The pipe of the open window, if the user has switched on assistants
+    /// working there. Without it, nothing is ever sent to a window.
+    pub link: Option<String>,
 }
 
 impl Places {
@@ -83,6 +100,7 @@ impl Places {
             last_project: settings.last_project.clone(),
             practice: settings.practice_songs.iter().map(|s| s.project.clone()).collect(),
             link_imports: settings.link_imports,
+            link: settings.ai_link.then(pipe::user_pipe).flatten(),
         }
     }
 }
@@ -96,6 +114,8 @@ pub struct Assistant {
     programs: PathBuf,
     closed: closed::Closed,
     jobs: export::Jobs,
+    /// What the assistant calls itself, which the window shows the user.
+    client: String,
 }
 
 impl Assistant {
@@ -106,7 +126,7 @@ impl Assistant {
 
     /// With the places given, for tests.
     pub fn with(places: impl Fn() -> Places + Send + 'static, programs: PathBuf) -> Self {
-        Assistant { places: Box::new(places), programs, closed: Default::default(), jobs: Default::default() }
+        Assistant { places: Box::new(places), programs, closed: Default::default(), jobs: Default::default(), client: "An assistant".into() }
     }
 
     /// Runs one request to `tool`. `latest` lets a list of changes leave its
@@ -115,6 +135,9 @@ impl Assistant {
         let Some(request) = request.as_object() else {
             return Err(Failure::new("bad_value", "The request must be a JSON object."));
         };
+        if let Some(answer) = self.to_the_window(tool, request) {
+            return answer;
+        }
         if tool == Tool::Edit {
             return change::list(self, request, latest);
         }
@@ -133,11 +156,37 @@ impl Assistant {
             "export.status" => export::status(self, &args),
             "export.cancel" => export::cancel(self, &args),
             "app.show_project" => self.show_project(&args),
+            name if name.starts_with("live.") => Err(Failure::new(
+                "needs_wren",
+                "This works only in an open Wren window, and only if the user has switched on Options > AI assistants > Let assistants work in the open window.",
+            )),
             other => Err(unknown(tool, other)),
         }
     }
 
     /// The tool `request` is for, by the operation it names.
+    /// A request for a project that is open in a window, sent to that window if
+    /// the user has let assistants work there. `None` if it is not for one, or
+    /// no window answers: then it is dealt with as for a closed project.
+    fn to_the_window(&self, tool: Tool, request: &Map<String, Value>) -> Option<Answer> {
+        let pipe = self.places().link?;
+        let name = request.get("do").and_then(Value::as_str).unwrap_or_default();
+        let live = name.starts_with("live.");
+        let project = request.get("project").and_then(Value::as_str).and_then(|p| closed::project_file(p).ok());
+        let open = project.as_ref().is_some_and(|p| crate::on_disk::OpenMark::is_held(p));
+        let for_the_window = live || (open && (tool == Tool::Edit || name == "project.read"));
+        if !for_the_window {
+            return None;
+        }
+        let sent = json!({ "tool": tool.name(), "request": request, "client": self.client }).to_string();
+        let reply = pipe::call(&pipe, &sent).ok()?;
+        let value: Value = serde_json::from_str(&reply).ok()?;
+        Some(match value.get("error").and_then(Value::as_str) {
+            Some(code) => Err(Failure::from_json(code, &value)),
+            None => Ok(value),
+        })
+    }
+
     pub fn tool_of(request: &Value) -> Result<Tool, Failure> {
         if request.get("changes").is_some() {
             return Ok(Tool::Edit);
@@ -149,6 +198,14 @@ impl Assistant {
             }
             Some(op) => Ok(op.tool),
             None => Err(Failure::new("bad_value", format!("There is no operation called {name:?}. wren-cli ops lists them."))),
+        }
+    }
+
+    /// The name the assistant gives itself, to be shown to the user.
+    pub fn call_itself(&mut self, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() && name.chars().count() <= 60 && !name.contains(char::is_control) {
+            self.client = name.to_string();
         }
     }
 

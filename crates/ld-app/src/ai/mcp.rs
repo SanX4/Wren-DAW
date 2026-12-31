@@ -115,6 +115,9 @@ impl Server {
 
     fn initialize(&mut self, params: &Value) -> Value {
         self.older = true;
+        if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
+            self.assistant.call_itself(name);
+        }
         let wanted = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
         let version = OLDER.iter().find(|v| **v == wanted).unwrap_or(&OLDER[0]);
         json!({

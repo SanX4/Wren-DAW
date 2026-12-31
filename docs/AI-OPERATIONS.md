@@ -62,7 +62,7 @@ works in the open window from phase 3.
 | `effect.list` | Lists built-in effects | – | Effects, settings, ranges, units, ready-made sounds | – | Ready | 2 |
 | `plugin.list` | Lists the plugins Wren has scanned | search, effects or instruments | Name, maker, version, kind | `not_scanned` | Ready | 2 |
 | `device.list` | Lists sound devices | – | Outputs, inputs, MIDI inputs, and which are chosen. Opens none | – | Small | 4 |
-| `live.state` | Says what the window is doing | – | Playing, recording, position, selection, loop, unsaved changes | – | Large | 3 |
+| `live.state` | Says what the window is doing | – | Playing, recording, position, selection, loop, unsaved changes | – | Large | 3, built |
 
 ## 2. Projects and files (`wren_make`, `wren_edit`)
 
@@ -228,8 +228,8 @@ table is old.
 | Operation | Does | Inputs | Errors | State | Phase |
 |---|---|---|---|---|---|
 | `app.show_project` | Opens Wren with a project, in a window of its own | project | `project_open` | Ready | 1 |
-| `live.play`, `live.stop` | Plays from a place, stops | from, loop on | `no_device`, `not_allowed` | Large | 3 |
-| `live.go_to` | Moves the cursor | at, or a marker | – | Large | 3 |
+| `live.play`, `live.stop` | Plays from a place, stops | from, loop on | `no_device`, `not_allowed` | Large | 3, built |
+| `live.go_to` | Moves the cursor | at, or a marker | – | Large | 3, built |
 | `live.select` | Selects items or tracks, to show the user what is meant | items, tracks | – | Large | 3 |
 | `live.show` | Switches to Arrange or Practice | screen | – | Large | 3 |
 | `metronome.set` | Sets the practice click | 20 to 300 BPM, beats 1 to 16, subdivision, accent, sound, volume | – | Large | 3 |

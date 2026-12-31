@@ -91,6 +91,9 @@ pub struct Settings {
     pub midi_record_offsets: BTreeMap<String, f32>,
     /// Audio setups that Wren has already offered to calibrate.
     pub calibration_offered: BTreeSet<String>,
+    /// Let AI assistants work in the window that has a project open. Off
+    /// until the user switches it on in Options > AI assistants.
+    pub ai_link: bool,
     /// Leave imported audio where it is, instead of copying it into the
     /// project's folder.
     pub link_imports: bool,
@@ -375,6 +378,16 @@ mod tests {
         assert_eq!((settings.record_offset("ASIO: a"), settings.record_offset("ASIO: b")), (7.0, 2.5));
         let text = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn assistants_cannot_work_in_the_window_until_the_user_says_so() {
+        assert!(!Settings::default().ai_link);
+        let old: Settings = serde_json::from_str(r#"{"output_device":"Speakers"}"#).unwrap();
+        assert!(!old.ai_link, "files from before it do not have it on");
+        let on = Settings { ai_link: true, ..Settings::default() };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(serde_json::from_str::<Settings>(&text).unwrap().ai_link);
     }
 
     #[test]

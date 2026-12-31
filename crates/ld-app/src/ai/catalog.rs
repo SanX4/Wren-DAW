@@ -129,6 +129,9 @@ pub const COMMON_ERRORS: &[(&str, &str)] = &[
     ("path_refused", "A network path, or a kind of file that Wren does not use"),
     ("newer_format", "The project was made by a newer Wren"),
     ("write_failed", "Windows could not write a file. Nothing was changed"),
+    ("needs_wren", "This works only in an open Wren window, and only if the user has let assistants work there"),
+    ("not_allowed", "The user has not allowed this kind of action"),
+    ("busy", "The user is in the middle of something, or Wren is recording. Try again in a moment"),
 ];
 
 pub static OPS: &[Op] = &[
@@ -418,6 +421,42 @@ pub static OPS: &[Op] = &[
         gives: "The loop as set",
         errors: &[],
         example: r#"{"do": "loop.set", "from": {"bar": 5}, "to": {"bar": 9}}"#,
+    },
+    Op {
+        name: "live.state",
+        tool: Tool::Read,
+        does: "Says what the open window is doing. Works only when the user has let assistants work in the window",
+        inputs: &[],
+        gives: "The open project, its revision, whether it plays or records, the position and whether there are unsaved changes",
+        errors: &["needs_wren"],
+        example: r#"{"do": "live.state"}"#,
+    },
+    Op {
+        name: "live.go_to",
+        tool: Tool::Play,
+        does: "Moves the cursor in the open window",
+        inputs: &[needed("at", Kind::Time, "Where")],
+        gives: "The place",
+        errors: &["needs_wren", "busy"],
+        example: r#"{"do": "live.go_to", "at": {"bar": 5}}"#,
+    },
+    Op {
+        name: "live.play",
+        tool: Tool::Play,
+        does: "Plays from the cursor. Only if the user allowed playback when they connected you",
+        inputs: &[may("from", Kind::Time, "Where to start. The cursor without it")],
+        gives: "That it plays",
+        errors: &["needs_wren", "not_allowed", "no_device", "busy"],
+        example: r#"{"do": "live.play"}"#,
+    },
+    Op {
+        name: "live.stop",
+        tool: Tool::Play,
+        does: "Stops playing",
+        inputs: &[],
+        gives: "That it stopped",
+        errors: &["needs_wren"],
+        example: r#"{"do": "live.stop"}"#,
     },
     Op {
         name: "track.add",

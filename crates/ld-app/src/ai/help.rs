@@ -138,7 +138,7 @@ mod tests {
     fn the_list_of_operations_says_which_ones_work() {
         const LIST: &str = include_str!("../../../../docs/AI-OPERATIONS.md");
         // Phase 1, and the part of phase 2 that is built.
-        let works = |l: &str| l.trim_end().ends_with("| 1 |") || l.trim_end().ends_with("| 2, built |");
+        let works = |l: &str| l.trim_end().ends_with("| 1 |") || l.trim_end().ends_with("| 2, built |") || l.trim_end().ends_with("| 3, built |");
         for row in LIST.lines().filter(|l| l.starts_with("| `") && works(l)) {
             for name in named(row.split('|').nth(1).unwrap()) {
                 assert!(catalog::find(name).is_some(), "{name} is listed as working");
