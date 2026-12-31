@@ -22,6 +22,8 @@ pub mod several;
 mod shift;
 pub mod song;
 pub mod takes;
+mod take_edit;
+mod crossfade;
 pub mod time;
 
 pub use auto_edit::Carried;

@@ -194,6 +194,16 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "Delete items", key(Action::Delete), selected) {
                     app.session.delete_selection();
                 }
+                // Of the selected items, or of all of them.
+                let chosen: Vec<ld_core::ClipId> = if selected {
+                    app.session.selection.iter().copied().collect()
+                } else {
+                    app.session.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
+                };
+                let open = app.session.project.overlaps_without_crossfade(&chosen);
+                if item(ui, "Crossfade overlapping items", "", idle && open > 0) {
+                    app.session.crossfade_existing(&chosen);
+                }
                 if item(ui, "Select all items", key(Action::SelectAll), true) {
                     app.session.select_all();
                 }

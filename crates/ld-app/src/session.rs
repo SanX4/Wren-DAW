@@ -600,6 +600,41 @@ impl Session {
     /// Part of the step under way.
     pub fn crossfade(&mut self, moved: &[ClipId]) {
         self.project.crossfade_overlaps(&self.baseline, moved);
+        self.project.crossfade_inside(&self.baseline, moved);
+    }
+
+    /// Crossfades the overlaps among `clips` that have none. Returns how many.
+    pub fn crossfade_existing(&mut self, clips: &[ClipId]) -> usize {
+        if self.project.overlaps_without_crossfade(clips) == 0 {
+            return 0;
+        }
+        self.begin("Crossfade overlaps");
+        let done = self.project.crossfade_existing(clips);
+        self.checkpoint();
+        done
+    }
+
+    /// Turns the selected audio items of one track into takes, and returns
+    /// the track. Nothing if they are not all audio on one track.
+    pub fn make_takes(&mut self) -> Option<TrackId> {
+        let track = self.takes_track()?;
+        let chosen: Vec<ClipId> = self.selection.iter().copied().collect();
+        self.begin("Turn into takes");
+        let playing = self.project.make_takes(track, &chosen);
+        self.selection = playing.into_iter().collect();
+        self.checkpoint();
+        Some(track)
+    }
+
+    /// The track whose items are all selected ones, if they are audio on one
+    /// track.
+    pub fn takes_track(&self) -> Option<TrackId> {
+        let mut tracks = self.selection.iter().map(|id| {
+            let (t, c) = self.project.locate_clip(*id)?;
+            (!self.project.tracks[t].clips[c].is_midi()).then(|| self.project.tracks[t].id)
+        });
+        let first = tracks.next()??;
+        tracks.all(|t| t == Some(first)).then_some(first)
     }
 
     /// Puts the copied items at the cursor. With `crossfade` they fade into
@@ -973,6 +1008,7 @@ impl Session {
         let media = self.project.add_media(path, duration, channels, sample_rate);
         let (passes, play) = ld_core::loop_passes(start, duration, looped);
         let id = self.project.record_takes(track, media, &passes, play);
+        self.project.group_recorded_with(track, media);
         if let Some(id) = id {
             self.selection = [id].into();
             self.selected_track = Some(track);
@@ -1001,6 +1037,7 @@ impl Session {
         self.begin("Punch in");
         let media = self.project.add_media(path, duration, channels, sample_rate);
         let id = self.project.record_takes(track, media, &[pass], 0);
+        self.project.group_recorded_with(track, media);
         if let Some(id) = id {
             self.selection = [id].into();
             self.selected_track = Some(track);
@@ -1012,14 +1049,14 @@ impl Session {
     /// Comps in the whole of each take in a lane.
     pub fn use_take(&mut self, track: TrackId, lane: usize) {
         self.begin("Use take");
-        self.project.use_take(track, lane);
+        self.project.use_take_together(track, lane);
         self.checkpoint();
     }
 
     /// Comps in a stretch of one take.
     pub fn comp(&mut self, track: TrackId, lane: usize, from: f64, to: f64) {
         self.begin("Comp takes");
-        self.project.comp(track, lane, from, to);
+        self.project.comp_together(track, lane, from, to);
         self.checkpoint();
     }
 

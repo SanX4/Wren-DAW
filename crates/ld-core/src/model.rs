@@ -62,6 +62,9 @@ pub struct Project {
     /// Automation points move with the items over them. Off unless chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub automation_follows_items: bool,
+    /// Tracks recorded together, whose takes are comped together. Needs format 7.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub take_groups: Vec<Vec<TrackId>>,
     /// The user's own instrument sounds that its instruments use, so that they
     /// keep their names on a computer that does not have them. Needs format 7.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -85,6 +88,7 @@ impl Default for Project {
             markers: Vec::new(),
             song: None,
             automation_follows_items: false,
+            take_groups: Vec::new(),
             sounds: Vec::new(),
             next_id: 1,
         }

@@ -15,7 +15,7 @@ pub const COMP_CROSSFADE: f64 = 0.010;
 /// there are others.
 const SHORTEST_EXTRA_PASS: f64 = 1.0;
 /// Clips this close in alignment play the same audio at the same time.
-const SAME_PLACE: f64 = 1.0e-6;
+pub(crate) const SAME_PLACE: f64 = 1.0e-6;
 
 /// One stretch of a recording, placed on the timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,7 +177,7 @@ impl Project {
     }
 
     /// The first take lane with nothing between `a` and `b`, added if needed.
-    fn free_lane(&mut self, t: usize, a: f64, b: f64) -> usize {
+    pub(crate) fn free_lane(&mut self, t: usize, a: f64, b: f64) -> usize {
         let takes = &mut self.tracks[t].takes;
         let busy = |lane: &TakeLane| lane.clips.iter().any(|c| c.start < b && c.end() > a);
         match takes.iter().position(|lane| !busy(lane)) {

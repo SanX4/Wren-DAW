@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 mod auto_lanes;
+mod take_lanes;
 mod mixing;
 
 const RATE: u32 = 48_000;

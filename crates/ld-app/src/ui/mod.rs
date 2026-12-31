@@ -6,6 +6,7 @@ mod assistant_link;
 mod assistants;
 mod audio;
 mod auto_write;
+mod take_lanes;
 mod automation;
 mod autosave;
 mod calibrate;
