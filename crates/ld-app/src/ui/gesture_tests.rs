@@ -3376,5 +3376,6 @@ fn escape_closes_an_open_menu_and_leaves_the_loop() {
 }
 
 mod piano_lane;
+mod recovery;
 mod instruments;
 mod sampler;

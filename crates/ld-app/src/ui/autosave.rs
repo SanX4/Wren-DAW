@@ -12,9 +12,20 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How soon a change is in the recovery copy: this much work a crash can lose.
-const PAUSE: Duration = Duration::from_secs(1);
-/// How often plugins are asked for settings they changed without saying so.
+const PAUSE: Duration = Duration::from_millis(250);
+/// Looking at the project takes this share of the time at most: after a look
+/// that took long, the next waits ten times as long, so that a big project is
+/// not slowed by it.
+const LOOK_SHARE: u32 = 10;
+/// How often plugins are asked for settings they changed without saying so:
+/// while nothing plays, and while something does, when reading a plugin must
+/// not come between it and the sound.
+const INTERVAL_STOPPED: Duration = Duration::from_secs(5);
 const INTERVAL: Duration = Duration::from_secs(30);
+
+fn plugin_interval(playing: bool) -> Duration {
+    if playing { INTERVAL } else { INTERVAL_STOPPED }
+}
 
 pub(super) struct Autosave {
     /// Writes the copy, off the window's thread.
@@ -27,6 +38,8 @@ pub(super) struct Autosave {
     /// What the keeper was last given to write.
     written: Option<Work>,
     failure_told: bool,
+    /// How long the last look at the project took.
+    cost: Duration,
 }
 
 impl Autosave {
@@ -59,12 +72,36 @@ impl Autosave {
             asked: Instant::now(),
             written: None,
             failure_told: false,
+            cost: Duration::ZERO,
         }
     }
 
     pub(super) fn discard(&mut self) {
         self.keeper.discard_now();
         self.written = None;
+    }
+
+    /// Pretends the last look was `ago` ago.
+    #[cfg(test)]
+    pub(super) fn looked_ago(&mut self, ago: Duration) {
+        self.looked = Instant::now().checked_sub(ago).expect("the clock has run long enough");
+    }
+
+    /// Pretends the plugins were last asked `ago` ago.
+    #[cfg(test)]
+    pub(super) fn plugins_asked_ago(&mut self, ago: Duration) {
+        self.asked = Instant::now().checked_sub(ago).expect("the clock has run long enough");
+    }
+
+    #[cfg(test)]
+    pub(super) fn since_plugins_asked(&self) -> Duration {
+        self.asked.elapsed()
+    }
+
+    /// Pretends the last look took `cost`.
+    #[cfg(test)]
+    pub(super) fn looks_cost(&mut self, cost: Duration) {
+        self.cost = cost;
     }
 
     /// Lets the plugins' interval pass.
@@ -127,8 +164,8 @@ impl App {
             self.report_error(message);
             return;
         }
-        let ask = autosave.asked.elapsed() >= INTERVAL;
-        if !ask && autosave.looked.elapsed() < PAUSE {
+        let ask = autosave.asked.elapsed() >= plugin_interval(self.playing || self.recording_from.is_some());
+        if !ask && autosave.looked.elapsed() < PAUSE.max(autosave.cost * LOOK_SHARE) {
             return;
         }
         if ask {
@@ -137,7 +174,11 @@ impl App {
                 self.capture_plugins();
             }
         }
+        let started = Instant::now();
         self.keep_work(false);
+        if let Some(autosave) = &mut self.autosave {
+            autosave.cost = started.elapsed();
+        }
     }
 
     /// Brings the recovery copy up to date and waits until it is on disk. Called
