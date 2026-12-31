@@ -927,8 +927,6 @@ fn destination<'a>(buses: &'a mut [Stereo], mix: &'a mut Stereo, bus: Option<usi
     (&mut to.left[..frames], &mut to.right[..frames])
 }
 
-/// Adds a copy of a track's sound into `to`, through `delay` and at a smoothed
-/// level if `gains` gives one (current, target, smoothing coefficient).
 /// Adds a track's sound to the keys taken at `from`.
 fn tap_keys(keys: &mut [KeyTap], buses: &mut [Stereo], from: KeyFrom, left: &[f32], right: &[f32], copy: &mut Stereo) {
     let frames = left.len();
@@ -938,6 +936,8 @@ fn tap_keys(keys: &mut [KeyTap], buses: &mut [Stereo], from: KeyFrom, left: &[f3
     }
 }
 
+/// Adds a copy of a track's sound into `to`, through `delay` and at a smoothed
+/// level if `gains` gives one (current, target, smoothing coefficient).
 fn pass_on(
     left: &[f32],
     right: &[f32],
