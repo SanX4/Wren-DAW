@@ -4,7 +4,8 @@
 //! `wren project.wren --screenshot out.png
 //! [--show fx|plugin|mixer|takes|render|audio|levels|help|shortcuts|update|update-offer|update-download
 //!     |update-ready|update-failed|practice|practice-running|practice-quote
-//!     |automation|automation-shapes|song|piano|properties|appearance|assistants|reopen|unsaved|changed|missing|whats-new|whats-new-menu
+//!     |automation|automation-shapes|song|piano|properties|appearance|assistants|assistant-asks|offer-calibration|move-takes
+//!     |reopen|unsaved|changed|missing|whats-new|whats-new-menu
 //!     |calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about
 //!     |unpack|give-folders|save-first|copy-found] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
@@ -300,6 +301,18 @@ impl App {
             Some("help") => self.dialog = Some(dialogs::Dialog::Help),
             Some("appearance") => self.dialog = Some(dialogs::Dialog::Appearance),
             Some("assistants") => self.dialog = Some(dialogs::Dialog::Assistants(super::assistants::Form::new())),
+            Some("assistant-asks") => {
+                let form = super::assistant_link::AskForm { client: "Claude Desktop".into(), pid: 4312, may_play: false };
+                self.dialog = Some(dialogs::Dialog::AssistantAsks(form));
+            }
+            Some("offer-calibration") => {
+                self.dialog = Some(dialogs::Dialog::OfferCalibration("ASIO: Focusrite USB ASIO, 48000 Hz, 128 samples".into()));
+            }
+            Some("move-takes") => {
+                let files = vec![PathBuf::from(r"C:\Songs\Night drive\Audio\Guitar 1.wav"), PathBuf::from(r"C:\Songs\Night drive\Audio\Guitar 2.wav")];
+                let question = super::driver_care::MoveTakes { setup: "ASIO: Focusrite USB ASIO, 48000 Hz, 128 samples".into(), files, by_ms: 4.5 };
+                self.dialog = Some(dialogs::Dialog::MoveTakes(question));
+            }
             Some("reopen") => self.dialog = Some(dialogs::Dialog::Reopen(PathBuf::from(r"C:\Songs\Night drive\Night drive.wren"))),
             Some("unsaved") => self.dialog = Some(dialogs::Dialog::Unsaved(dialogs::Pending::New)),
             Some("changed") => {

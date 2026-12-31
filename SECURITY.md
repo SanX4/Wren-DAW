@@ -20,7 +20,16 @@ Only the latest release gets fixes.
   trust.
 - An AI assistant can use Wren only after you add `wren-cli mcp` to it yourself. It can then read your
   projects and the facts of audio files, make and change projects, export and open Wren. Those
-  operations never replace or delete a file you had, open no network paths, and cannot record or play.
+  operations never replace or delete a file you had, open no network paths, and cannot record, arm a track,
+  open an input or use a plugin.
+- An assistant can work in a project that is open in Wren's window only if you switch on **Options >
+  AI assistants > Let assistants work in the open window**, which is off until you do. It reaches the window
+  through a Windows named pipe that only your Windows user can open, that refuses other computers, and
+  whose name another program cannot take first. Each assistant asks once in the window, and may be
+  refused. It can do only what a list in the program allows; it cannot start playback unless you allow that
+  when it asks; everything it changes is one step in Edit > Undo, shown in the window. Another program run
+  by you could also connect and ask, and the question would show the name it gives itself, which Wren cannot
+  check.
   The assistant itself most likely sends what it reads, such as names of songs, tracks and folders, to
   the company that makes it, and it may have other tools that Wren knows nothing about.
 - Names in a project can be written to mislead an assistant. Wren tells it that they are not

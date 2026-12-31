@@ -211,9 +211,21 @@ that was there.
 
 ## 35. Where a project is open is not marked in its folder
 The mark that tells another Wren a project is open was a file beside the project, which Windows will not let
-anyone rename the folder around. It is now a file in Wren's settings folder, named after the project's full path in
-lower case, so renaming a project's folder in Windows works while it is open. It is a file held open and removed
-by Windows when the program ends, as before. A take being recorded is a file in the folder held open, and is
+anyone rename the folder around. It is now a named lock that Windows keeps (a mutex), named after the project's full path
+in lower case, so renaming a project's folder in Windows works while it is open. Windows lets go of it however the
+program ends. It is not a file in the settings folder, because a program started by another app from the Microsoft
+Store can be shown a copy of that folder, and an assistant would then take an open project for a closed one. The
+file of older versions is still looked for. A take being recorded is a file in the folder held open, and is
 the one thing that still stops the rename, which is what keeps a recording safe. A project that is saved where its
 folder has gone is not saved, and the message says to use Save as, because making the folders again would leave
 a project with none of its audio.
+
+## 36. An assistant in the open window is off, asks, and is limited by a list
+The link from `wren-cli` to a project that is open is off until the user switches it on in Options > AI
+assistants, because anything that can talk to Wren could otherwise change the user's work. Switched on, it is
+a Windows named pipe: it can be limited to one Windows user and to this computer, which a network port
+cannot (AI-DESIGN.md turned a port down). Each assistant is asked once in the window, because an assistant's
+own program may not ask, and the name it gives is only a label. What it may do is one list in `ai::live`, so
+that something added later does not become reachable by accident. Recording, arming, inputs and plugins are
+not on it: the user decides when the microphone opens, and plugin windows and settings need a person.
+Undo and redo stay Wren's own, so that going back is the user's. A list of changes is one step.

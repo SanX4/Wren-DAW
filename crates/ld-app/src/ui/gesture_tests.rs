@@ -3381,3 +3381,5 @@ mod recovery;
 mod relink;
 mod instruments;
 mod sampler;
+mod driver;
+mod assistants;

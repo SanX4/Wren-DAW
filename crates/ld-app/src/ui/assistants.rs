@@ -49,7 +49,7 @@ impl Form {
     }
 }
 
-pub(super) fn show(ctx: &egui::Context, mut form: Form) -> Option<Dialog> {
+pub(super) fn show(app: &mut super::App, ctx: &egui::Context, mut form: Form) -> Option<Dialog> {
     let mut close = false;
     let modal = controls::modal(Id::unique("assistants")).show(ctx, |ui| {
         ui.set_width(WIDTH);
@@ -59,9 +59,9 @@ pub(super) fn show(ctx: &egui::Context, mut form: Form) -> Option<Dialog> {
         controls::note(ui, |ui| {
             egui::Grid::new("assistants-grid").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {
                 for (name, words) in [
-                    ("It can", "Set up songs to practise, export, and find missing files"),
-                    ("It cannot", "Hear, play or record, or delete your files"),
-                    ("Before you ask", "Close the project here. It can only read an open one"),
+                    ("It can", "Set up tracks, notes, effects and songs to practise, and export"),
+                    ("It cannot", "Hear, record, use plugins, or delete your files"),
+                    ("Open project", "Switch on the option below, or close the project here"),
                     ("It may send", "Names of songs, tracks and folders to its maker, not the sound"),
                 ] {
                     controls::name(ui, name);
@@ -70,7 +70,30 @@ pub(super) fn show(ctx: &egui::Context, mut form: Form) -> Option<Dialog> {
                 }
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(6.0);
+        ui.label(controls::strong("Open projects"));
+        let mut link = app.settings.ai_link;
+        let off = "Off until you switch it on. Only your Windows user on this computer can reach it.";
+        let changed = controls::check(ui, &mut link, "Let assistants work in the open window").on_hover_text(off).changed();
+        if changed {
+            app.settings.ai_link = link;
+            // Tests leave the real settings file alone.
+            if cfg!(not(test)) {
+                if let Err(e) = app.settings.save() {
+                    app.report_error(format!("Could not save settings: {e}"));
+                }
+            }
+        }
+        // Off, the words are in the tooltip, so that the window stays small.
+        let words = match (&app.link.error, app.settings.ai_link, app.link.running()) {
+            (Some(error), ..) => Some(error.clone()),
+            (None, true, true) => Some("On. Each assistant asks first. What it changes shows at the bottom, and Undo takes it back.".to_string()),
+            _ => None,
+        };
+        if let Some(words) = words {
+            ui.label(RichText::new(words).color(theme::c().dim));
+        }
+        ui.add_space(6.0);
         ui.label(controls::strong("Connect it once"));
         ui.add_space(4.0);
         if let Some(program) = &form.program {

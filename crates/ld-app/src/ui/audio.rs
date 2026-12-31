@@ -63,16 +63,31 @@ impl Watchdog {
 const RESTARTS_ALLOWED: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(20);
 
-#[derive(Default)]
-pub struct Restarts(Vec<Instant>);
+pub struct Restarts {
+    times: Vec<Instant>,
+    limit: usize,
+    window: Duration,
+}
+
+impl Default for Restarts {
+    fn default() -> Self {
+        Restarts::with(RESTARTS_ALLOWED, RESTART_WINDOW)
+    }
+}
 
 impl Restarts {
+    /// At most `limit` restarts within `window`.
+    pub fn with(limit: usize, window: Duration) -> Self {
+        Restarts { times: Vec::new(), limit, window }
+    }
+
     /// Whether to restart now. Counts it if so.
     pub fn allow(&mut self, now: Instant) -> bool {
-        self.0.retain(|&then| now.duration_since(then) < RESTART_WINDOW);
-        let allowed = self.0.len() < RESTARTS_ALLOWED;
+        let window = self.window;
+        self.times.retain(|&then| now.duration_since(then) < window);
+        let allowed = self.times.len() < self.limit;
         if allowed {
-            self.0.push(now);
+            self.times.push(now);
         }
         allowed
     }

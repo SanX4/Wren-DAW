@@ -70,6 +70,8 @@ pub enum Kind {
     Several(&'static [&'static str]),
     /// Seconds, or a bar and beat.
     Time,
+    /// A list or an object that the operation reads itself, such as notes.
+    Json,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +110,12 @@ pub const LATEST: f64 = 86_400.0;
 const SONG_TIME: Kind = Kind::Number { least: 0.0, most: LATEST, unit: "seconds" };
 const SONG_SPEED: Kind = Kind::Number { least: 25.0, most: 200.0, unit: "percent" };
 const LOOP_NUMBER: Kind = Kind::Whole { least: 1, most: 99 };
+const ID: Kind = Kind::Whole { least: 1, most: 1_000_000_000 };
+const VOLUME: Kind = Kind::Number { least: -90.0, most: 12.0, unit: "dB" };
+const PAN: Kind = Kind::Number { least: -100.0, most: 100.0, unit: "percent, negative is left" };
+const FADE: Kind = Kind::Number { least: 0.0, most: 600.0, unit: "seconds" };
+/// The effects an assistant may add. Plugins and instruments are for the user.
+pub const EFFECT_KINDS: &[&str] = &["gain", "eq", "filter", "compressor", "limiter", "delay", "double", "reverb"];
 
 pub const PARTS: &[&str] = &["summary", "tracks", "items", "effects", "song", "markers", "mixer"];
 
@@ -121,6 +129,9 @@ pub const COMMON_ERRORS: &[(&str, &str)] = &[
     ("path_refused", "A network path, or a kind of file that Wren does not use"),
     ("newer_format", "The project was made by a newer Wren"),
     ("write_failed", "Windows could not write a file. Nothing was changed"),
+    ("needs_wren", "This works only in an open Wren window, and only if the user has let assistants work there"),
+    ("not_allowed", "The user has not allowed this kind of action"),
+    ("busy", "The user is in the middle of something, or Wren is recording. Try again in a moment"),
 ];
 
 pub static OPS: &[Op] = &[
@@ -411,6 +422,205 @@ pub static OPS: &[Op] = &[
         errors: &[],
         example: r#"{"do": "loop.set", "from": {"bar": 5}, "to": {"bar": 9}}"#,
     },
+    Op {
+        name: "live.state",
+        tool: Tool::Read,
+        does: "Says what the open window is doing. Works only when the user has let assistants work in the window",
+        inputs: &[],
+        gives: "The open project, its revision, whether it plays or records, the position and whether there are unsaved changes",
+        errors: &["needs_wren"],
+        example: r#"{"do": "live.state"}"#,
+    },
+    Op {
+        name: "live.go_to",
+        tool: Tool::Play,
+        does: "Moves the cursor in the open window",
+        inputs: &[needed("at", Kind::Time, "Where")],
+        gives: "The place",
+        errors: &["needs_wren", "busy"],
+        example: r#"{"do": "live.go_to", "at": {"bar": 5}}"#,
+    },
+    Op {
+        name: "live.play",
+        tool: Tool::Play,
+        does: "Plays from the cursor. Only if the user allowed playback when they connected you",
+        inputs: &[may("from", Kind::Time, "Where to start. The cursor without it")],
+        gives: "That it plays",
+        errors: &["needs_wren", "not_allowed", "no_device", "busy"],
+        example: r#"{"do": "live.play"}"#,
+    },
+    Op {
+        name: "live.stop",
+        tool: Tool::Play,
+        does: "Stops playing",
+        inputs: &[],
+        gives: "That it stopped",
+        errors: &["needs_wren"],
+        example: r#"{"do": "live.stop"}"#,
+    },
+    Op {
+        name: "track.add",
+        tool: Tool::Edit,
+        does: "Adds a track at the end. Name it with \"as\" to use it later in the list",
+        inputs: &[may("name", Kind::Text(NAME), "\"Track 3\" and so on without it"), may("volume", VOLUME, "dB. 0 without it"), may("pan", PAN, "0 without it")],
+        gives: "Its ID",
+        errors: &[],
+        example: r#"{"do": "track.add", "name": "Rhythm L", "pan": -100}"#,
+    },
+    Op {
+        name: "track.set",
+        tool: Tool::Edit,
+        does: "Sets any of a track's name, volume, pan, mute and solo at once",
+        inputs: &[
+            needed("track", ID, "From project.read"),
+            may("name", Kind::Text(NAME), "The new name"),
+            may("volume", VOLUME, "dB"),
+            may("pan", PAN, "0 is the middle"),
+            may("mute", Kind::Flag, "Muted or not"),
+            may("solo", Kind::Flag, "Soloed or not"),
+        ],
+        gives: "The track as it is now",
+        errors: &[],
+        example: r#"{"do": "track.set", "track": 2, "volume": -2.5, "pan": 30}"#,
+    },
+    Op {
+        name: "track.remove",
+        tool: Tool::Edit,
+        does: "Removes a track and its items. The audio files stay. Undo brings it back",
+        inputs: &[needed("track", ID, "From project.read")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "track.remove", "track": 2}"#,
+    },
+    Op {
+        name: "master.set",
+        tool: Tool::Edit,
+        does: "Sets the master's volume",
+        inputs: &[needed("volume", VOLUME, "dB")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "master.set", "volume": -1}"#,
+    },
+    Op {
+        name: "marker.set",
+        tool: Tool::Edit,
+        does: "Moves or renames a marker",
+        inputs: &[needed("marker", ID, "From project.read"), may("at", Kind::Time, "Where"), may("name", Kind::Text(NAME), "The new name")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "marker.set", "marker": 1, "name": "Chorus"}"#,
+    },
+    Op {
+        name: "marker.remove",
+        tool: Tool::Edit,
+        does: "Removes a marker",
+        inputs: &[needed("marker", ID, "From project.read")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "marker.remove", "marker": 1}"#,
+    },
+    Op {
+        name: "item.set",
+        tool: Tool::Edit,
+        does: "Sets any of an item's name, volume and fades at once",
+        inputs: &[
+            needed("item", ID, "From project.read"),
+            may("name", Kind::Text(NAME), "The new name"),
+            may("volume", Kind::Number { least: -60.0, most: 24.0, unit: "dB" }, "The item's own gain"),
+            may("fade_in", FADE, "Seconds. Cut to fit the item"),
+            may("fade_out", FADE, "Seconds. Cut to fit the item"),
+        ],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "item.set", "item": 5, "volume": -3, "fade_out": 0.5}"#,
+    },
+    Op {
+        name: "item.move",
+        tool: Tool::Edit,
+        does: "Moves an item in time, and to another track if asked",
+        inputs: &[needed("item", ID, "From project.read"), needed("at", Kind::Time, "Where it starts"), may("track", ID, "The track to move it to")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "item.move", "item": 5, "at": {"bar": 9}}"#,
+    },
+    Op {
+        name: "item.split",
+        tool: Tool::Edit,
+        does: "Cuts an item in two. The halves play as the whole did",
+        inputs: &[needed("item", ID, "From project.read"), needed("at", Kind::Time, "Where, inside the item")],
+        gives: "Both IDs, in \"items\"",
+        errors: &["outside_item"],
+        example: r#"{"do": "item.split", "item": 5, "at": 12}"#,
+    },
+    Op {
+        name: "item.remove",
+        tool: Tool::Edit,
+        does: "Removes an item. The audio file stays. Undo brings it back",
+        inputs: &[needed("item", ID, "From project.read")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "item.remove", "item": 5}"#,
+    },
+    Op {
+        name: "midi.add_item",
+        tool: Tool::Edit,
+        does: "Makes an item of notes, such as a bass line or a drum part. Without an instrument on the track, it makes no sound",
+        inputs: &[
+            needed("track", ID, "From project.read"),
+            needed("at", Kind::Time, "Where the item starts"),
+            needed("length", Kind::Number { least: 0.01, most: 3600.0, unit: "seconds" }, "How long the item is"),
+            may("name", Kind::Text(NAME), "\"Notes\" without it"),
+            needed(
+                "notes",
+                Kind::Json,
+                "A list of at most 5000 notes: {\"pitch\": \"E2\" or 0 to 127 (60 is C4), \"at\": seconds from the item's start, \"length\": seconds, \"velocity\": 1 to 127, 100 without it}",
+            ),
+        ],
+        gives: "The item's ID",
+        errors: &[],
+        example: r#"{"do": "midi.add_item", "track": 2, "at": {"bar": 1}, "length": 4, "notes": [{"pitch": "E2", "at": 0, "length": 0.5}]}"#,
+    },
+    Op {
+        name: "effect.add",
+        tool: Tool::Edit,
+        does: "Adds a built-in effect at the end of a track's chain or the master's. Plugins are for the user to add",
+        inputs: &[
+            may("track", ID, "The track. Or master"),
+            may("master", Kind::Flag, "true for the master bus"),
+            needed("kind", Kind::Choice(EFFECT_KINDS), "Which effect"),
+            may("settings", Kind::Json, "An object of settings in their own units, as effect.set. The usual ones without it"),
+        ],
+        gives: "Its ID",
+        errors: &[],
+        example: r#"{"do": "effect.add", "track": 2, "kind": "compressor", "settings": {"threshold": -20, "ratio": 4}}"#,
+    },
+    Op {
+        name: "effect.set",
+        tool: Tool::Edit,
+        does: "Changes settings of a built-in effect. help.operation effect.add lists them with their ranges",
+        inputs: &[needed("effect", ID, "From project.read"), needed("settings", Kind::Json, "An object, such as {\"ratio\": 4}. A toggle is true or false, a choice is its name")],
+        gives: "The settings as they are now",
+        errors: &["use_plugin_set"],
+        example: r#"{"do": "effect.set", "effect": 7, "settings": {"ratio": 4}}"#,
+    },
+    Op {
+        name: "effect.bypass",
+        tool: Tool::Edit,
+        does: "Switches an effect off or on",
+        inputs: &[needed("effect", ID, "From project.read"), needed("on", Kind::Flag, "Whether it works")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "effect.bypass", "effect": 7, "on": false}"#,
+    },
+    Op {
+        name: "effect.remove",
+        tool: Tool::Edit,
+        does: "Removes an effect. Undo brings it back",
+        inputs: &[needed("effect", ID, "From project.read")],
+        gives: "-",
+        errors: &[],
+        example: r#"{"do": "effect.remove", "effect": 7}"#,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Op> {
@@ -431,6 +641,11 @@ pub enum When {
 impl Args {
     pub fn has(&self, name: &str) -> bool {
         self.0.contains_key(name)
+    }
+
+    /// The input as it came in, for those the operation reads itself.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.0.get(name)
     }
 
     pub fn text(&self, name: &str) -> Option<&str> {
@@ -489,6 +704,7 @@ impl Kind {
             Kind::Choice(list) => format!("one of {}", quoted(list)),
             Kind::Several(list) => format!("a list with any of {}", quoted(list)),
             Kind::Time => "seconds, or {\"bar\": 9, \"beat\": 1}".into(),
+            Kind::Json => "a list or an object, as the operation describes".into(),
         }
     }
 
@@ -513,6 +729,7 @@ impl Kind {
                 given.iter().all(|v| v.as_str().is_some_and(|t| list.contains(&t))).then(|| value.clone())
             }
             Kind::Time => when(value).map(|_| value.clone()),
+            Kind::Json => (value.is_array() || value.is_object()).then(|| value.clone()),
         }
     }
 
@@ -526,6 +743,7 @@ impl Kind {
             Kind::Choice(list) => json!({ "type": "string", "enum": list }),
             Kind::Several(list) => json!({ "type": "array", "items": { "type": "string", "enum": list } }),
             Kind::Time => json!({ "type": ["number", "object"] }),
+            Kind::Json => json!({ "type": ["array", "object"] }),
         }
     }
 }

@@ -65,18 +65,18 @@ pub fn create(assistant: &mut Assistant, args: &Args) -> Answer {
 // ---- a list of changes ---------------------------------------------------
 
 /// What one list is working with.
-struct Work<'a> {
-    file: &'a Path,
-    places: &'a Places,
+pub(super) struct Work<'a> {
+    pub(super) file: &'a Path,
+    pub(super) places: &'a Places,
     /// Results that later changes can name, as `"$left"`.
-    names: HashMap<String, i64>,
+    pub(super) names: HashMap<String, i64>,
     /// Files copied into the project, taken away again if the list fails.
-    brought: Vec<PathBuf>,
-    warnings: Vec<String>,
+    pub(super) brought: Vec<PathBuf>,
+    pub(super) warnings: Vec<String>,
 }
 
 /// What a change gives back, and the number that `as` names.
-type Done = Result<(Value, Option<i64>), Failure>;
+pub(super) type Done = Result<(Value, Option<i64>), Failure>;
 
 pub fn list(assistant: &mut Assistant, request: &Map<String, Value>, latest: bool) -> Answer {
     if let Some(key) = request.keys().find(|k| !["project", "revision", "changes"].contains(&k.as_str())) {
@@ -151,6 +151,31 @@ fn travel(assistant: &mut Assistant, file: &Path, revision: Option<&str>, places
     Ok(answer)
 }
 
+/// A list of changes made on a copy of a project that is open in a window.
+/// Gives the copy, what each change gave, and the warnings. Nothing changes if
+/// one fails.
+pub(super) fn run_list(
+    project: &Project,
+    file: &Path,
+    places: &Places,
+    changes: &[Value],
+) -> Result<(Project, Vec<Value>, Vec<String>), Failure> {
+    if changes.is_empty() || changes.len() > MOST_CHANGES {
+        return Err(Failure::new("bad_value", format!("changes must be a list of 1 to {MOST_CHANGES} changes.")));
+    }
+    let mut copy = project.clone();
+    let mut work = Work { file, places, names: HashMap::new(), brought: Vec::new(), warnings: Vec::new() };
+    let mut results = Vec::new();
+    for (index, change) in changes.iter().enumerate() {
+        let result = one(&mut copy, change, &mut work).map_err(|mut e| {
+            e.message = format!("{} Nothing in the list was done.", e.message);
+            e.with("change", index + 1)
+        })?;
+        results.push(result);
+    }
+    Ok((copy, results, work.warnings))
+}
+
 /// Makes one change, and gives what it made.
 fn one(project: &mut Project, change: &Value, work: &mut Work) -> Result<Value, Failure> {
     let Some(mut change) = change.as_object().cloned() else {
@@ -201,7 +226,10 @@ fn make(project: &mut Project, name: &str, args: &Args, work: &mut Work) -> Done
         }
         "loop.set" => set_timeline_loop(project, args, work),
         "song.open" => open_song(project, args, work),
-        _ => change_song(project, name, args, work),
+        _ => match super::edits::make(project, name, args, work) {
+            Some(done) => done,
+            None => change_song(project, name, args, work),
+        },
     }
 }
 
@@ -212,7 +240,7 @@ fn warn_of_items(project: &Project, what: &str, work: &mut Work) {
 }
 
 /// An input that is a place on the timeline, in seconds.
-fn time(project: &Project, args: &Args, name: &str) -> Result<Option<f64>, Failure> {
+pub(super) fn time(project: &Project, args: &Args, name: &str) -> Result<Option<f64>, Failure> {
     match args.when(name) {
         None => Ok(None),
         Some(When::Seconds(at)) => Ok(Some(at)),

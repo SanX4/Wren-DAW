@@ -474,12 +474,22 @@ WASAPI itself through the `windows` crate.
   fall back to Windows audio: sound must not appear somewhere unexpected.
 - A driver's control panel comes from the SDK's `ASIOControlPanel`, which
   `asio-sys` links but does not bind, so `device.rs` declares it. It acts on the
-  one loaded driver, hence only the running one. `asio-sys` also leaves unset the
+  one loaded driver. For a driver that is not the running one, the Audio window
+  loads it first with the driver and buffer chosen there (what Apply would do for
+  those two), then asks for its panel. `asio-sys` also leaves unset the
   window handle that ASIO passes to a driver at start, which a driver may want as
   its panel's parent.
 - A driver's request to be restarted arrives from `cpal` as an invalidated
   stream. The editor then reopens the device, a limited number of times in a
   short while so that a driver that keeps asking cannot loop.
+- A driver that stops asking for audio without asking for a restart is found by
+  the watchdog in `ui/audio.rs`. The editor closes any take first (`stop`), and
+  opens the device again only for ASIO, only when no take is still open, and at
+  most three times a minute (`ui/driver_care.rs`, `after_stall`).
+- A failed exclusive-mode device that has a name is waited for: every two seconds
+  the output list is read, and when the device is listed again after having been
+  missing, it is opened again (`Unplugged`). One that was never missing is not
+  retried, so a busy device does not loop. The system default has no name to wait for.
 - **Exclusive mode.** Each stream has its own thread that joins COM, raises
   itself with MMCSS ("Pro Audio") and runs WASAPI's event-driven exclusive
   mode. Opening tries the asked rates, then the device's mix format rate, then
@@ -504,6 +514,13 @@ WASAPI itself through the `windows` crate.
   delay lines them all up; each must then match, be loud enough not to be
   crosstalk, and agree with the others. The editor makes three tries, offers
   the middle one and keeps it under a name for the setup (`setup_name`).
+  Notes from a MIDI keyboard have a figure of their own for the setup
+  (`midi_record_offsets`, 0 until set, by hand), applied when the notes are
+  placed. The first time a setup with an input is open and has no figure, a window
+  offers the calibration (`calibration_offered` remembers it). The files of
+  recordings made in this run are kept by setup; if the figure changes, a window
+  asks whether to move the clips that play them (`Project::move_recordings`), as
+  one undo step.
 
 ## Undo
 
@@ -741,8 +758,25 @@ an assistant from a Windows app package may see its own copy of `%APPDATA%`.
 - `ui/assistants.rs` is **Options > AI assistants**: the text to paste into an assistant,
   and whether one is connected, from `install::assistant_connected`.
 
-To add an operation: a row in `OPS`, an arm in the `match` that its tool uses, a **1** in
-AI-OPERATIONS.md, a recipe in the guide if it needs one, and a test in `ai/tests.rs`.
+- `edits.rs` has the editing operations of phase 2 (tracks, mixer, markers, items, notes, built-in
+  effects). Every value is checked against its range there; plugins and instruments are not offered.
+- `live.rs` is phase 3 and has no window code: `permitted` is the one list of what may be done in an
+  open window (nothing that records, arms, opens an input or uses a plugin exists to ask for), and
+  `handle` turns a request into what the window should do (`Do`). A list of changes is made on a copy of the
+  open project and replaces it only whole, as one undo step ("AI: ..."), if its revision is the one the
+  assistant read and nothing is recording.
+- `pipe.rs` is a Windows named pipe, one request and one answer per connection. Its access list names the
+  current user and nobody else (`D:P(A;;GA;;;<SID>)`), it refuses remote clients, the first instance is made
+  with `FILE_FLAG_FIRST_PIPE_INSTANCE` so the name cannot be taken first, and a request is at most 1 MiB. Its
+  name has the user's SID in it. `wren-cli` sends a request for a project that is open there only when
+  `Places::link` is set, which it is only when `Settings::ai_link` is on.
+- `ui/assistant_link.rs` owns the pipe while `ai_link` is on, asks the user the first time each assistant
+  connects (kept for the run), holds requests while the user drags or types (ten seconds, then `busy`), and
+  shows what was done with an **Undo** button. Switching it off drops the pipe and what was approved.
+
+To add an operation: a row in `OPS`, an arm in the `match` that its tool uses, a **1** (or **2, built**,
+**3, built**) in AI-OPERATIONS.md, a recipe in the guide if it needs one, and a test in `ai/tests.rs`. For
+the open window, also decide whether it belongs in `live::permitted`; the default is that it does not.
 
 ### One project, two programs
 

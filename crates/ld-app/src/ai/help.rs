@@ -137,13 +137,15 @@ mod tests {
     #[test]
     fn the_list_of_operations_says_which_ones_work() {
         const LIST: &str = include_str!("../../../../docs/AI-OPERATIONS.md");
-        for row in LIST.lines().filter(|l| l.starts_with("| `") && l.trim_end().ends_with("| 1 |")) {
+        // Phase 1, and the part of phase 2 that is built.
+        let works = |l: &str| l.trim_end().ends_with("| 1 |") || l.trim_end().ends_with("| 2, built |") || l.trim_end().ends_with("| 3, built |");
+        for row in LIST.lines().filter(|l| l.starts_with("| `") && works(l)) {
             for name in named(row.split('|').nth(1).unwrap()) {
                 assert!(catalog::find(name).is_some(), "{name} is listed as working");
             }
         }
         for op in OPS {
-            assert!(LIST.lines().any(|l| l.contains(&format!("`{}`", op.name)) && l.trim_end().ends_with("| 1 |")), "{} is not listed", op.name);
+            assert!(LIST.lines().any(|l| l.contains(&format!("`{}`", op.name)) && works(l)), "{} is not listed", op.name);
         }
     }
 }
