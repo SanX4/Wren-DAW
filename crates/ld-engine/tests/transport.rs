@@ -404,6 +404,28 @@ fn notes_recorded_round_a_loop_say_which_time_round_they_were_played() {
     assert_eq!(controller.shared().capture_laps(), 1, "gone round once since recording began");
 }
 
+#[test]
+fn a_stretched_item_plays_a_quick_version_until_its_copy_is_made_but_never_in_an_export() {
+    let mut f = Fixture::new();
+    let ramp: Vec<f32> = (0..SR as usize).map(|i| i as f32 / SR as f32).collect();
+    let (_, clip) = f.track_with(ramp.clone(), 0.0);
+    assert!(f.project.set_clip_speed(clip, 2.0));
+    let (mut controller, mut processor) = start(&f);
+    controller.play();
+    let out = pull(&mut processor, 12_000);
+    // Read twice as fast: at the right time, at a higher pitch.
+    for i in [4_000, 9_000, 11_999] {
+        assert!((out[i] - ramp[2 * i]).abs() < 1.0e-6, "at {i}: {} for {}", out[i], ramp[2 * i]);
+    }
+    // Half a second long: it ends where the item does, before the file's end.
+    let rest = pull(&mut processor, 12_000);
+    assert!((rest[11_999] - ramp[47_998]).abs() < 1.0e-6);
+    assert!(pull(&mut processor, 1_000).iter().all(|&s| s == 0.0), "and nothing after it");
+    let options = ld_engine::render::RenderOptions { start: 0.0, end: 0.5, include_tail: false, sample_rate: SR };
+    let export = ld_engine::render::render(&f.project, &f.library, options, |_| true);
+    assert!(export.is_err(), "an export waits for the real copy and plays no stand-in");
+}
+
 fn settings(pairs: &[(&str, f32)]) -> BTreeMap<String, f32> {
     pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
 }

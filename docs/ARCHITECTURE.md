@@ -272,8 +272,13 @@ The engine never stretches while playing. `ld_media::stretch` makes a whole
 stretched copy of the file ahead of time with the Signalsmith Stretch library,
 in memory or, when long, as a working copy on disk. The `MediaLibrary` keeps
 copies by `StretchKey` (file, speed, pitch), and the graph plays a stretched
-clip from its copy, with `source_delta` divided by the speed. A clip whose copy
-is not made yet is silent, and export refuses with `RenderError::Stretching`.
+clip from its copy, with `source_delta` divided by the speed. While its copy
+is not made yet, a clip playing live reads its file in memory as a quick
+version: `ClipNode::quick` holds pieces (from a timeline sample, a place in the
+file and a rate), and `add_quick` reads between samples, so the clip is in time
+at another pitch. A file played from disk has no quick version and is silent.
+The graph is made again when the copy arrives. Export never plays a quick
+version: it refuses with `RenderError::Stretching`.
 In the editor, `stretcher.rs` makes copies on two worker threads for every key
 the project uses, and stops work on keys it no longer uses. The library lets go
 of copies no clip plays. Projects with stretched clips are format 4.

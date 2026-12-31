@@ -334,9 +334,13 @@ works on audio tracks: turn it off to record notes on an instrument track.
 2. Or right-click the item and open **Speed and pitch** to type a speed (`2x`
    is twice as fast and half as long) or a pitch in semitones. **Item
    properties** (F2) has the same fields.
-3. While Wren makes the new version, the item says *stretching...* and is
-   silent for a moment. **Normal speed and pitch** in the same menu puts it
-   back.
+3. While Wren makes the new version, the item says *stretching...* and plays
+   a quick version in time but at another pitch, until the new one is ready.
+   A file long enough to be played from disk is silent for that moment
+   instead. **Normal speed and pitch** in the same menu puts it back.
+4. A MIDI item can be stretched the same way: its notes play faster or slower.
+   Drag the handles in its top corners to fade it: the notes that start in a
+   fade are played softer.
 
 ## Play notes with an instrument
 

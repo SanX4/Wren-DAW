@@ -866,6 +866,10 @@ fn add_clip(
     from_disk: &mut Stereo,
     offline: bool,
 ) -> bool {
+    if !clip.quick.is_empty() {
+        add_quick(clip, position, limit, left, right, envelope);
+        return true;
+    }
     let frames = left.len() as i64;
     // The part of this block the clip covers and the source can supply.
     let first = position.max(clip.start).max(-clip.source_delta);
@@ -898,19 +902,47 @@ fn add_clip(
     };
     for (index, t) in (first..last).enumerate() {
         let out = (t - position) as usize;
-        let mut gain = clip.gain * envelope[out];
-        let from_start = t - clip.start;
-        if from_start < clip.fade_in {
-            gain *= from_start as f32 / clip.fade_in as f32;
-        }
-        let to_end = clip.end - 1 - t;
-        if to_end < clip.fade_out {
-            gain *= to_end as f32 / clip.fade_out as f32;
-        }
+        let gain = clip_gain(clip, t, envelope[out]);
         left[out] += source_left[index] * gain;
         right[out] += source_right[index] * gain;
     }
     found
+}
+
+/// A clip's level at timeline sample `t`, with its fades.
+fn clip_gain(clip: &ClipNode, t: i64, envelope: f32) -> f32 {
+    let mut gain = clip.gain * envelope;
+    let from_start = t - clip.start;
+    if from_start < clip.fade_in {
+        gain *= from_start as f32 / clip.fade_in as f32;
+    }
+    let to_end = clip.end - 1 - t;
+    if to_end < clip.fade_out {
+        gain *= to_end as f32 / clip.fade_out as f32;
+    }
+    gain
+}
+
+/// Adds a quick version of a clip whose stretched copy is not made yet: the
+/// file in memory, read faster or slower between its samples.
+fn add_quick(clip: &ClipNode, position: i64, limit: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
+    let Samples::Memory(audio) = &clip.media.audio else { return };
+    let (source_left, source_right) = (audio.left(), audio.right());
+    let last_frame = source_left.len().min(source_right.len()) as f64 - 1.0;
+    let first = position.max(clip.start);
+    let last = (position + left.len() as i64).min(clip.end).min(limit);
+    for t in first..last {
+        let piece = clip.quick[clip.quick.partition_point(|p| p.at <= t).max(1) - 1];
+        let at = piece.source + (t - piece.at) as f64 * piece.rate;
+        if !(0.0..last_frame).contains(&at) {
+            continue;
+        }
+        let (index, part) = (at as usize, (at.fract()) as f32);
+        let out = (t - position) as usize;
+        let gain = clip_gain(clip, t, envelope[out]);
+        left[out] += (source_left[index] + (source_left[index + 1] - source_left[index]) * part) * gain;
+        right[out] += (source_right[index] + (source_right[index + 1] - source_right[index]) * part) * gain;
+    }
 }
 
 /// Silences `from..to` in a block that starts at `position`, fading out over the

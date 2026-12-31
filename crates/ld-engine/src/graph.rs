@@ -28,6 +28,24 @@ pub(crate) struct ClipNode {
     pub gain: f32,
     pub fade_in: i64,
     pub fade_out: i64,
+    /// While playing live, a stretched clip whose copy is still being made
+    /// reads the file itself in these pieces, faster or slower, so it is heard
+    /// in time at another pitch. Empty for a clip that reads `media` as it is.
+    pub quick: Vec<QuickPiece>,
+}
+
+/// From timeline sample `at` on, the file is read from sample `source`,
+/// `rate` samples of it for each sample of the timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QuickPiece {
+    pub at: i64,
+    pub source: f64,
+    pub rate: f64,
+}
+
+/// The pieces a quick version of `clip` is read in: one at its speed.
+fn quick_pieces(clip: &ld_core::Clip, rate: f64, to_samples: impl Fn(f64) -> i64) -> Vec<QuickPiece> {
+    vec![QuickPiece { at: to_samples(clip.start), source: clip.offset * rate, rate: clip.speed }]
 }
 
 /// Identifies a running effect instance across graph changes: the slot, and
@@ -795,8 +813,16 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             .filter_map(|clip| {
                 let ClipSource::Audio { media } = clip.source else { return None };
                 let path = &project.media(media)?.path;
-                // Missing, still-loading or still-stretching media is silent.
-                let media = context.library.for_clip(path, clip)?.clone();
+                // Missing or still-loading media is silent, and so is media still
+                // being stretched unless it can play a quick version.
+                let (media, quick) = match context.library.for_clip(path, clip) {
+                    Some(media) => (media.clone(), Vec::new()),
+                    None if clip.is_stretched() && context.streamer.is_some() => {
+                        let original = context.library.get(path).filter(|m| m.audio.memory().is_some())?;
+                        (original.clone(), quick_pieces(clip, f64::from(sample_rate), &to_samples))
+                    }
+                    None => return None,
+                };
                 let stream = match (&mut context.streamer, media.audio.memory()) {
                     (Some(streamer), None) => Some(streamer.stream(&media)),
                     _ => None,
@@ -815,6 +841,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                     gain: fader_gain(clip.gain_db),
                     fade_in: to_samples(clip.fade_in),
                     fade_out: to_samples(clip.fade_out),
+                    quick,
                 })
             })
             .collect();
