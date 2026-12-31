@@ -39,7 +39,10 @@
 4. Drag items to move them and drag their edges to trim them. Drag a top corner for
    a fade. Press **S** to split at the edit cursor. An item dragged or pasted over
    the end of another crossfades with it; **Options > Crossfade overlapping items**
-   turns that off.
+   turns that off. An item dropped wholly inside another fades in and out of it
+   at both ends. For items that overlapped before, choose **Edit > Crossfade
+   overlapping items**: it fades the selected items, or all of them when none
+   is selected.
 5. Press **Ctrl+S** to save, and **Ctrl+Alt+R** to export a WAV, FLAC or MP3 file.
 
 ## Select and move several items at once
@@ -298,6 +301,17 @@ works on audio tracks: turn it off to record notes on an instrument track.
    it there. **Use** plays a take everywhere, **X** deletes it.
 4. When you are happy, right-click the track and choose **Crop to comp** to keep
    only what plays. **Takes** on the track hides and shows the lanes.
+5. Tracks recorded at the same time, such as two microphones on one guitar,
+   are comped together: picking a part on one picks the same part on the
+   others. Right-click a take lane and choose **Comp this track on its own** to
+   pick its parts by itself.
+6. To edit a take, **Alt**+drag it in its lane to move it, or drag its edges to
+   trim it. Right-click it for **Split here** and **Delete this part**. What
+   plays stays as it was until you pick a part of the take again.
+7. To turn items you have into takes, such as files of the same part recorded
+   elsewhere, select them, right-click one and choose **Turn into takes**. Each
+   item gets a lane, and a take keeps its speed and pitch when you pick parts
+   of it.
 
 ## Group tracks in folders
 
@@ -311,6 +325,21 @@ works on audio tracks: turn it off to record notes on an instrument track.
    own colour; open the folder to edit them. In the mixer the folder's strip has
    the same arrow, and its tracks' strips fold away with it.
 4. **Folder > Make an ordinary track** ends a folder and keeps its tracks.
+
+## Send a track to another, or let it drive an effect
+
+1. In the mixer, click **Sends** on a track and choose **Add send to** to play a
+   copy of it into another track, such as a reverb bus. Each send has its own
+   level, a pan knob for where the copy sits, and **Pre** to take it before the
+   fader.
+2. To make one track duck or open another, add a **Compressor**, **Gate** or
+   **Limiter**, or a plugin with a sidechain input, to the track to be changed and choose the other under
+   **Sidechain** in its window. **Taken** says where on that track its sound
+   is taken: before its effects, after them, or after its fader, so that mute
+   and solo silence it.
+3. **Line up with this track's sound** holds the audio back when the key comes
+   later through plugin delay, so the effect acts on time. It is on for keys
+   chosen now; songs made before it keep the timing they had.
 
 ## Change an item's speed or pitch
 
@@ -381,7 +410,10 @@ works on audio tracks: turn it off to record notes on an instrument track.
 1. Right-click a track and choose **Automation**, then tick what should change,
    such as **Volume**. A lane opens under the track. For the master, right-click
    an empty part of the timeline and choose **Master automation**. In an effect
-   window, **A** beside a setting opens its lane.
+   window, **A** beside a setting opens its lane. A VST3 or CLAP plugin lists
+   its settings under **Automation** in its effect window, each with its own
+   **A**. Its lanes are named after the plugin, and stay, with their points,
+   while the plugin is missing or has stopped.
 2. Click in the lane to add a point, and drag a point to move it. Hold **Shift**
    to ignore the grid. Right-click a point to delete it.
 3. The setting follows the line from point to point. The track's fader and pan
@@ -405,7 +437,9 @@ works on audio tracks: turn it off to record notes on an instrument track.
    frame and says **Writing automation**.
 2. Play, and move a fader, a pan knob, a send or an effect setting. What you do
    is written into its lane while you hold it; let go and the lane goes back to
-   what it had. A switch or a list keeps its new value until you stop.
+   what it had. A switch or a list keeps its new value until you stop. A
+   setting moved in a plugin's own window is written too, until half a second
+   after it stops moving.
 3. While the song plays, the faders and knobs show what their lanes play.
 4. Stop. **Ctrl+Z** takes back everything written in that pass at once.
 5. Press the button again to switch writing off. Faders and knobs then move as
@@ -419,7 +453,9 @@ works on audio tracks: turn it off to record notes on an instrument track.
 3. For speed work, switch on the **Speed Trainer**: set a start tempo, a target,
    and how fast to climb.
 4. To hear your guitar here, pick your track under **Your guitar**, then click
-   its dot and **Mon**.
+   its dot and **Mon**. Switch on **Only the song and your guitar** to mute the
+   project's other tracks while you practise; the project keeps them as they
+   are.
 
 ## Loop and slow down a song
 
@@ -429,7 +465,7 @@ works on audio tracks: turn it off to record notes on an instrument track.
    violet part to adjust it, scroll over the waveform to zoom, and double-click
    to take the whole song again. The **Part** boxes take exact times such as
    `1:05.3`. The first loop is called *Whole song* until it is a part of it,
-   and then *Loop 1*.
+   and then *Loop 1*. A loop can be as short as a tenth of a second.
 3. Pick a speed: **50%** to **100%**, or type any speed from 25 to 200 in the
    **other** box. The
    pitch stays the same. For a moment after a change the loop says *Slowing the
@@ -445,14 +481,18 @@ works on audio tracks: turn it off to record notes on an instrument track.
    to start (say 60%), where to end (100%), and how much faster it gets every
    few times round. **Play loop** then starts slow and steps up each time the
    loop begins again; the bar shows how far it has come, and **Start over** goes
-   back to the slowest speed.
+   back to the slowest speed. It also runs while you record over the loop: each
+   time round is a take at the speed it was played.
 7. The loops, the speed and the trainer are saved with the project and are back
    when you open it again.
 
 Each song has a project of its own. The **Songs** menu at the top of the Song
 part lists the songs you have practised: click one to open it. **New song...**
 makes a project for another file, named after it, and **Replace this song...**
-puts a new file in this project.
+puts a new file in this project. When the song has loops, Wren asks whether to
+keep them at the same times in the new file, as for a better recording of the
+same song, or to start with the whole song. The menu keeps the last 200 songs,
+with a box to find one by its name.
 
 The song plays on a track of its own, as one item, from the start of the
 timeline, and the timeline's loop is set to the loop you picked.

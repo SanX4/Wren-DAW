@@ -38,6 +38,8 @@ mod song_trainer;
 mod sounds;
 #[cfg(feature = "ui-test")]
 mod screenshot;
+#[cfg(feature = "ui-test")]
+mod screenshot_more;
 mod shortcuts;
 pub mod theme;
 mod toolbar;

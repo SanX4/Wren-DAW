@@ -433,6 +433,7 @@ impl App {
                 trainer.unit = ld_engine::practice::StepUnit::Bars;
                 self.toggle_practice();
             }
+            Some(other) if super::screenshot_more::show(self, other) => {}
             _ => {}
         }
     }
