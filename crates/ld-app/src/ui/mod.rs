@@ -11,6 +11,7 @@ mod calibrate;
 mod clean_up;
 mod controls;
 mod devices;
+mod driver_care;
 mod dialogs;
 mod files;
 mod fx;
@@ -113,6 +114,13 @@ pub struct App {
     audio: Audio,
     /// Restarts an ASIO driver has asked for lately.
     restarts: Restarts,
+    /// Restarts after the driver stopped asking for audio, lately.
+    stall_restarts: Restarts,
+    /// An exclusive-mode device that was lost, and waited for.
+    unplugged: driver_care::Unplugged,
+    unplugged_looked: Option<Instant>,
+    /// What was recorded in this run, by audio setup.
+    recorded: Vec<driver_care::Recorded>,
     plugins: PluginHost,
     /// The engine is in calibration mode, for the window that measures the
     /// recording delay.
@@ -342,6 +350,10 @@ impl App {
             on_disk: OnDisk::default(),
             audio,
             restarts: Restarts::default(),
+            stall_restarts: driver_care::stall_restarts(),
+            unplugged: Default::default(),
+            unplugged_looked: None,
+            recorded: Vec::new(),
             plugins: PluginHost::new(Default::default()),
             window_wanted: None,
             calibrating: false,
@@ -797,7 +809,19 @@ impl App {
                 if let Some(controller) = &mut self.audio.controller {
                     controller.practice_stop();
                 }
-                self.report_error(STALLED);
+                // The take is closed by now. A driver that stalls is started again.
+                let asio = self.audio.io.as_ref().is_some_and(|io| io.is_asio());
+                let recording = self.audio.io.as_ref().is_some_and(|io| io.is_recording());
+                if driver_care::after_stall(asio, recording, &mut self.stall_restarts, Instant::now())
+                    == driver_care::StallStep::Restart
+                {
+                    self.reopen_audio();
+                    if self.audio.error.is_none() && self.audio_note().is_none() {
+                        self.info("The ASIO driver stopped asking for audio, so Wren started it again.");
+                    }
+                } else {
+                    self.report_error(STALLED);
+                }
             }
             Some(Pulse::Resumed) => self.info("The audio device is running again."),
             None => {}
@@ -1112,11 +1136,20 @@ impl App {
         let (Some(io), Some(controller)) = (&mut self.audio.io, &mut self.audio.controller) else { return };
         let short_of_mark = punch.is_some_and(|(from, _)| controller.position() <= from);
         let offset = record_offset(&self.settings, io);
+        let setup = io.input_info().map(|_| io.setup_name(""));
         match io.stop_recording(controller, offset) {
             Ok(_) if short_of_mark => self.info("Stopped before the mark, so nothing was replaced."),
             Ok(result) => {
                 // Playing only jumps back at the end of a loop it starts before.
                 let looped = looped.filter(|&(_, end)| result.played_from < end);
+                // Kept, so that a new figure for this setup can move them.
+                if let Some(setup) = &setup {
+                    let files = result.takes.iter().map(|t| t.path.clone());
+                    match self.recorded.iter_mut().find(|r| &r.setup == setup) {
+                        Some(r) => r.files.extend(files),
+                        None => self.recorded.push(driver_care::Recorded { setup: setup.clone(), files: files.collect() }),
+                    }
+                }
                 for take in &result.takes {
                     let (track, path, start) = (take.track, take.path.clone(), result.start);
                     self.load_take(PendingTake { track, path, start, looped, punch });
@@ -1142,7 +1175,12 @@ impl App {
         if self.audio.midi_input().is_none() {
             return;
         }
-        let Some(notes) = self.recorded_notes(&taken, from, stopped_at, looped) else { return };
+        let Some(mut notes) = self.recorded_notes(&taken, from, stopped_at, looped) else { return };
+        // The keyboard's own delay on this setup, as measured for it.
+        if let Some(io) = &self.audio.io {
+            let seconds = f64::from(self.settings.midi_record_offset(&io.setup_name(""))) / 1000.0;
+            driver_care::shift_recorded_notes(&mut notes.notes, &mut notes.controls, seconds);
+        }
         let count = self.session.add_recorded_notes(&notes.tracks, notes.start, notes.length, &notes.notes, &notes.controls);
         if !self.status.as_ref().is_some_and(|s| s.2) {
             match count {
@@ -1382,6 +1420,7 @@ impl App {
 
     /// Switches output device, reloading audio if the sample rate changes.
     fn reopen_audio(&mut self) {
+        self.unplugged.forget();
         self.stop();
         self.close_calibration();
         // New instances are made for the new device, from these settings. The
@@ -1709,6 +1748,9 @@ impl App {
                 self.audio.io = None;
                 self.audio.controller = None;
                 self.audio.error = Some(failure.clone());
+                if self.settings.exclusive && !self.settings.use_asio {
+                    self.unplugged.lost(self.settings.output_device.as_deref());
+                }
                 self.report_error(format!(
                     "The audio device stopped: {failure}. To restart it, press Apply in Audio settings."
                 ));
@@ -1717,6 +1759,7 @@ impl App {
 
         self.on_disk.follow(self.session.path.as_deref());
         self.watch_audio();
+        self.follow_driver(Instant::now());
         self.receive_loaded();
         self.load_missing_media();
         self.stretch_clips();

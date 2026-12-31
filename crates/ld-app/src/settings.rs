@@ -86,6 +86,11 @@ pub struct Settings {
     /// The same for each audio setup, by its name: measured with a loopback
     /// cable, or set by hand.
     pub record_offsets: BTreeMap<String, f32>,
+    /// The same for notes played on a MIDI keyboard, which have a delay of
+    /// their own. A setup with none has no correction.
+    pub midi_record_offsets: BTreeMap<String, f32>,
+    /// Audio setups that Wren has already offered to calibrate.
+    pub calibration_offered: BTreeSet<String>,
     /// Leave imported audio where it is, instead of copying it into the
     /// project's folder.
     pub link_imports: bool,
@@ -233,6 +238,11 @@ impl Settings {
         self.record_offsets.get(setup).copied().unwrap_or(self.record_offset_ms)
     }
 
+    /// How many milliseconds earlier notes from a MIDI keyboard are moved on this setup.
+    pub fn midi_record_offset(&self, setup: &str) -> f32 {
+        self.midi_record_offsets.get(setup).copied().unwrap_or(0.0)
+    }
+
     /// Where the list of installed plugins is kept.
     pub fn plugin_cache() -> Option<PathBuf> {
         Some(data_dir()?.join("vst3-plugins.json"))
@@ -365,6 +375,19 @@ mod tests {
         assert_eq!((settings.record_offset("ASIO: a"), settings.record_offset("ASIO: b")), (7.0, 2.5));
         let text = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn notes_from_a_keyboard_have_a_figure_of_their_own_that_older_files_lack() {
+        let old: Settings = serde_json::from_str(r#"{"record_offset_ms":2.5}"#).unwrap();
+        assert_eq!(old.midi_record_offset("ASIO: a"), 0.0, "the audio figure is not the notes' figure");
+        assert!(old.calibration_offered.is_empty());
+        let mut settings = old;
+        settings.midi_record_offsets.insert("ASIO: a".into(), 4.0);
+        settings.calibration_offered.insert("ASIO: a".into());
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+        assert_eq!(settings.midi_record_offset("ASIO: b"), 0.0);
     }
 
     #[test]

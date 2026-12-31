@@ -199,6 +199,13 @@ The figure is kept for that setup: its driver type, devices and sample rate, and
 with ASIO or exclusive mode its buffer size. You can also type it there by hand.
 Your song is not heard while the window is open.
 
+Notes from a MIDI keyboard have a figure of their own, **Move notes from a MIDI
+keyboard earlier by**, which you type there. It starts at 0.
+
+Wren offers the calibration once when it opens a setup with no figure. If you
+change the figure and have recorded in this run of Wren on that setup, it asks
+whether to move those recordings by the difference. **Edit > Undo** puts them back.
+
 <a id="get-ready-before-a-recording-starts"></a>
 
 ## Count in before playing or recording

@@ -183,6 +183,10 @@ pub(super) enum Dialog {
     Missing(files::MissingForm),
     /// Audio in the project's folder that nothing needs.
     CleanUp(super::clean_up::CleanUpForm),
+    /// A new audio setup: whether to measure its recording delay.
+    OfferCalibration(String),
+    /// A figure changed: whether to move what was recorded with the old one.
+    MoveTakes(super::driver_care::MoveTakes),
 }
 
 impl App {
@@ -552,6 +556,8 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::Changed(question) => changed_on_disk(app, ctx, question),
         Dialog::Missing(form) => files::missing_files(app, ctx, form),
         Dialog::CleanUp(form) => super::clean_up::show(app, ctx, form),
+        Dialog::OfferCalibration(setup) => super::driver_care::offer(app, ctx, setup),
+        Dialog::MoveTakes(question) => super::driver_care::move_takes(app, ctx, question),
     };
 }
 
@@ -1078,14 +1084,14 @@ fn device_picker(ui: &mut Ui, id: &str, choice: &mut Option<String>, names: &[St
 }
 
 /// Why the control panel button cannot be used, if it cannot. A driver draws
-/// its panel only while it is loaded, and ASIO loads one driver at a time, so
-/// it has to be the one running.
-fn panel_unavailable(chosen: Option<&str>, running: Option<&str>) -> Option<&'static str> {
-    match chosen {
-        None => Some("Choose a driver first."),
-        Some(chosen) if running == Some(chosen) => None,
-        Some(_) => Some("This driver is not running. Press Apply, then come back here."),
-    }
+/// its panel only while it is loaded, and ASIO loads one driver at a time.
+fn panel_unavailable(chosen: Option<&str>) -> Option<&'static str> {
+    chosen.is_none().then_some("Choose a driver first.")
+}
+
+/// Whether the chosen driver has to be started before its panel can show.
+fn panel_needs_the_driver_started(chosen: Option<&str>, running: Option<&str>) -> bool {
+    chosen.is_some() && running != chosen
 }
 
 /// `running` is the ASIO driver in use. Returns whether its panel was asked for.
@@ -1110,10 +1116,16 @@ fn asio_rows(ui: &mut Ui, form: &mut AudioForm, drivers: &[String], running: Opt
         .on_hover_text("Smaller means less delay, but too small makes the sound crackle.");
     ui.end_row();
     name(ui, "Driver settings");
-    let unavailable = panel_unavailable(form.settings.asio_driver.as_deref(), running);
+    let unavailable = panel_unavailable(form.settings.asio_driver.as_deref());
+    let start_first = panel_needs_the_driver_started(form.settings.asio_driver.as_deref(), running);
+    let label = if start_first { "Start driver and open its panel..." } else { "Open control panel..." };
     let clicked = ui
-        .add_enabled(unavailable.is_none(), Btn::soft("Open control panel..."))
-        .on_hover_text("The driver's own settings window.")
+        .add_enabled(unavailable.is_none(), Btn::soft(label))
+        .on_hover_text(if start_first {
+            "The driver is loaded first, with the driver and buffer chosen here, as Apply does. Its own settings window then opens."
+        } else {
+            "The driver's own settings window."
+        })
         .on_disabled_hover_text(unavailable.unwrap_or_default())
         .clicked();
     ui.end_row();
@@ -1305,9 +1317,22 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
     if open_panel {
         // Outside the window's drawing, as some drivers do not return until
         // their panel is closed.
+        // A driver that is not the one running is loaded first, with only the
+        // driver and buffer chosen here: the rest of the form waits for Apply.
+        if panel_needs_the_driver_started(form.settings.asio_driver.as_deref(), running.as_deref()) {
+            app.settings.use_asio = true;
+            app.settings.asio_driver = form.settings.asio_driver.clone();
+            app.settings.asio_buffer = form.settings.asio_buffer;
+            if let Err(e) = app.settings.save() {
+                app.report_error(format!("Could not save settings: {e}"));
+            }
+            app.reopen_audio();
+        }
         if let Some(io) = &app.audio.io {
             form.panel_error = io.open_control_panel().err().map(|e| e.to_string());
             form.panel_opened |= form.panel_error.is_none();
+        } else if let Some(error) = &app.audio.error {
+            form.panel_error = Some(error.clone());
         }
     }
     if !apply && !calibrate {
@@ -1554,13 +1579,15 @@ mod tests {
         ld_core::home::remove_if_empty(&root);
     }
 
-    use super::panel_unavailable;
+    use super::{panel_needs_the_driver_started, panel_unavailable};
 
     #[test]
-    fn only_the_running_driver_offers_its_control_panel() {
-        assert_eq!(panel_unavailable(Some("Interface"), Some("Interface")), None);
-        assert!(panel_unavailable(None, Some("Interface")).is_some());
-        assert!(panel_unavailable(Some("Interface"), None).is_some(), "Windows audio, or a failed start");
-        assert!(panel_unavailable(Some("Other"), Some("Interface")).is_some(), "chosen but not applied");
+    fn a_driver_that_is_not_running_is_started_to_show_its_panel() {
+        assert_eq!(panel_unavailable(Some("Interface")), None);
+        assert!(panel_unavailable(None).is_some(), "nothing chosen, nothing to start");
+        assert!(!panel_needs_the_driver_started(Some("Interface"), Some("Interface")));
+        assert!(panel_needs_the_driver_started(Some("Interface"), None), "Windows audio, or a failed start");
+        assert!(panel_needs_the_driver_started(Some("Other"), Some("Interface")), "chosen but not applied");
+        assert!(!panel_needs_the_driver_started(None, Some("Interface")));
     }
 }

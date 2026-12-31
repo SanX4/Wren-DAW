@@ -3378,3 +3378,4 @@ fn escape_closes_an_open_menu_and_leaves_the_loop() {
 mod piano_lane;
 mod instruments;
 mod sampler;
+mod driver;

@@ -32,6 +32,9 @@ pub(super) struct CalibrateForm {
     state: State,
     /// The figure was changed and the settings are not written yet.
     unsaved: bool,
+    /// The setup and its audio figure when the window first knew it, to ask
+    /// about earlier recordings if it changes.
+    began_with: Option<(String, f32)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -77,7 +80,7 @@ impl App {
             Some(ld_core::InputRouting::Stereo { first_channel }) => first_channel + 1,
             None => 1,
         };
-        Dialog::Calibrate(CalibrateForm { input_name, input, state: State::Ready, unsaved: false })
+        Dialog::Calibrate(CalibrateForm { input_name, input, state: State::Ready, unsaved: false, began_with: None })
     }
 
     /// Brings the song back once the window is gone, however it went, and
@@ -188,6 +191,18 @@ fn figure(app: &mut App, ui: &mut Ui, form: &mut CalibrateForm, setup: &str, bus
         "This setup has no figure of its own yet."
     };
     ui.label(RichText::new(kept).color(theme::c().dim));
+    ui.add_space(4.0);
+    // Notes from a MIDI keyboard do not go through the interface's input, so
+    // their delay is a figure of its own. It is set by hand.
+    let mut midi = app.settings.midi_record_offset(setup);
+    ui.horizontal(|ui| {
+        ui.label("Move notes from a MIDI keyboard earlier by");
+        let value = egui::DragValue::new(&mut midi).range(-500.0..=500.0).speed(0.1).max_decimals(1).suffix(" ms");
+        if ui.add_enabled(!busy, value).changed() {
+            app.settings.midi_record_offsets.insert(setup.to_string(), midi);
+            form.unsaved = true;
+        }
+    });
 }
 
 fn step_number(ui: &mut Ui, number: u32) {
@@ -301,9 +316,13 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: CalibrateForm) 
             }
         });
     });
+    if form.began_with.is_none() {
+        form.began_with = setup.as_ref().map(|s| (s.clone(), app.settings.record_offset(s)));
+    }
     if close || modal.should_close() {
         app.keep_calibration(form.unsaved);
-        return None;
+        // Recordings made with the old figure may be moved by the difference.
+        return form.began_with.as_ref().and_then(|(setup, before)| app.ask_to_move_takes(setup, *before));
     }
     if stop {
         if let (Some(io), Some(controller)) = (&mut app.audio.io, &mut app.audio.controller) {

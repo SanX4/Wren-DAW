@@ -462,12 +462,22 @@ WASAPI itself through the `windows` crate.
   fall back to Windows audio: sound must not appear somewhere unexpected.
 - A driver's control panel comes from the SDK's `ASIOControlPanel`, which
   `asio-sys` links but does not bind, so `device.rs` declares it. It acts on the
-  one loaded driver, hence only the running one. `asio-sys` also leaves unset the
+  one loaded driver. For a driver that is not the running one, the Audio window
+  loads it first with the driver and buffer chosen there (what Apply would do for
+  those two), then asks for its panel. `asio-sys` also leaves unset the
   window handle that ASIO passes to a driver at start, which a driver may want as
   its panel's parent.
 - A driver's request to be restarted arrives from `cpal` as an invalidated
   stream. The editor then reopens the device, a limited number of times in a
   short while so that a driver that keeps asking cannot loop.
+- A driver that stops asking for audio without asking for a restart is found by
+  the watchdog in `ui/audio.rs`. The editor closes any take first (`stop`), and
+  opens the device again only for ASIO, only when no take is still open, and at
+  most three times a minute (`ui/driver_care.rs`, `after_stall`).
+- A failed exclusive-mode device that has a name is waited for: every two seconds
+  the output list is read, and when the device is listed again after having been
+  missing, it is opened again (`Unplugged`). One that was never missing is not
+  retried, so a busy device does not loop. The system default has no name to wait for.
 - **Exclusive mode.** Each stream has its own thread that joins COM, raises
   itself with MMCSS ("Pro Audio") and runs WASAPI's event-driven exclusive
   mode. Opening tries the asked rates, then the device's mix format rate, then
@@ -492,6 +502,13 @@ WASAPI itself through the `windows` crate.
   delay lines them all up; each must then match, be loud enough not to be
   crosstalk, and agree with the others. The editor makes three tries, offers
   the middle one and keeps it under a name for the setup (`setup_name`).
+  Notes from a MIDI keyboard have a figure of their own for the setup
+  (`midi_record_offsets`, 0 until set, by hand), applied when the notes are
+  placed. The first time a setup with an input is open and has no figure, a window
+  offers the calibration (`calibration_offered` remembers it). The files of
+  recordings made in this run are kept by setup; if the figure changes, a window
+  asks whether to move the clips that play them (`Project::move_recordings`), as
+  one undo step.
 
 ## Undo
 

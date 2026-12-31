@@ -17,6 +17,7 @@ pub mod home;
 pub mod model;
 pub mod persist;
 pub mod several;
+mod shift;
 pub mod song;
 pub mod takes;
 pub mod time;

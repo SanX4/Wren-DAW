@@ -62,6 +62,11 @@ impl Devices {
         self.asio_drivers.ask(asio_driver_names);
     }
 
+    /// Looks again at the output devices only.
+    pub fn refresh_outputs(&mut self) {
+        self.outputs.ask(output_device_names);
+    }
+
     /// Takes in what has arrived. True while more is to come.
     pub fn poll(&mut self) -> bool {
         let lists = [&mut self.outputs, &mut self.inputs, &mut self.midi_inputs, &mut self.asio_drivers];
