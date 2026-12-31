@@ -178,6 +178,7 @@ impl Project {
             plays_held_notes: false,
             fades_notes: false,
             stretch_markers: Vec::new(),
+            follows_tempo: false,
             source: ClipSource::Audio { media },
         };
         self.track_mut(track)?.clips.push(clip);
@@ -655,7 +656,9 @@ impl Project {
 
     pub fn set_tempo(&mut self, bpm: f64) {
         if bpm.is_finite() {
+            let old = self.tempo_map();
             self.tempo_bpm = bpm.clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
+            self.follow_tempo(&old);
         }
     }
 }

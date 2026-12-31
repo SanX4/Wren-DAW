@@ -434,6 +434,14 @@ count-in and what plugins are told look up the stretch they are in with a
 binary search, which neither allocates nor locks. The tempo lane is
 `ui/tempo.rs`, under the ruler.
 
+An item with `follows_tempo` (`ld-core/src/follow_tempo.rs`) is put back on its
+beats by every edit of the tempo (`set_tempo`, `set_tempo_at` and the tempo
+change functions), which keep the map from before and call
+`Project::follow_tempo` with it. An audio item gets a new start, length and
+speed, so the same audio fills its beats; a MIDI item gets a new start and
+length, and each note and control is moved to its beat. The edit and the move
+are one undo step. No item has the flag unless the user ticks it.
+
 ## Automation
 
 `ld-core/src/automation.rs`. A track's `automation` (and the master's) is a list

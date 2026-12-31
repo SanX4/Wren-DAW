@@ -262,3 +262,12 @@ piece at each part's speed, in one pass, and is named by the markers as well as 
 marker makes a new copy. An item without markers takes every sum it took before, and a project with markers is
 format 7. Until a copy is ready the item plays a quick version, its file read faster or slower between
 samples, in time but at another pitch; an export never plays it and waits for the copy.
+
+## 40. Items follow the tempo only when the user asks
+An item keeps its place in seconds when the tempo changes, as it always has, unless "Follow tempo changes" is
+ticked for it in Item properties; no item is ticked for the user, so a song made before sounds the same after
+any tempo edit. A ticked item is moved by the edit that changes the tempo, in the same undo step, so nothing
+needs to watch for it later and playback never meets a half-moved song. An audio item keeps its beats by
+playing faster or slower as a whole, with its stretched copy made as for any speed; a tempo change in the
+middle of it is met at its two ends, not inside it, which stretch markers can do by hand. A MIDI item's notes
+are moved one by one, so they are on their beats on both sides of a change. The flag is format 7.

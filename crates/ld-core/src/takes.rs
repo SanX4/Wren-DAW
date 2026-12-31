@@ -145,6 +145,7 @@ impl Project {
             plays_held_notes: false,
             fades_notes: false,
             stretch_markers: Vec::new(),
+            follows_tempo: false,
             source,
         };
 

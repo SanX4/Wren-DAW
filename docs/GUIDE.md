@@ -241,7 +241,10 @@ whether to move those recordings by the difference. **Edit > Undo** puts them ba
 3. The **BPM** box in the transport shows and sets the tempo where the playhead is.
 4. The grid, snapping, the click, the count-in, the bar and beat clock and new
    MIDI items follow the changes. A change stays on its beat when an earlier tempo
-   changes. Items already there keep their place in seconds.
+   changes. Items keep their place in seconds, unless you tick **Follow tempo
+   changes** in an item's **Item properties** (F2). Such an item keeps its bars
+   and beats: an audio item plays faster or slower to fit, and a MIDI item's
+   notes move with the beats. It is off for every item until you tick it.
 5. The time signature is the same all through the song.
 6. Importing a `.mid` file into an empty project takes its tempo changes.
 

@@ -22,6 +22,7 @@ pub mod persist;
 pub mod several;
 mod shift;
 pub mod song;
+pub mod follow_tempo;
 pub mod stretch_markers;
 pub mod takes;
 pub mod tempo;

@@ -306,6 +306,10 @@ pub struct Clip {
     /// Format 7. See [`crate::stretch_markers`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stretch_markers: Vec<crate::StretchMarker>,
+    /// Keeps its beats when the tempo changes. Format 7. See
+    /// [`crate::follow_tempo`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_tempo: bool,
     pub source: ClipSource,
 }
 

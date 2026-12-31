@@ -1562,6 +1562,7 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
             }
             ui.end_row();
             super::arrange::speed_fields(app, ui, id, &clip);
+            follow_row(app, ui, id, &clip);
             fade_rows(app, ui, &mut fade_in, &mut fade_out);
             return;
         }
@@ -1574,6 +1575,7 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
         }
         ui.end_row();
         super::arrange::speed_fields(app, ui, id, &clip);
+        follow_row(app, ui, id, &clip);
         fade_rows(app, ui, &mut fade_in, &mut fade_out);
         if let Some((path, count, mut mix_down)) = channels {
             name(ui, "Channels");
@@ -1601,6 +1603,23 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
     if open_piano {
         super::piano::open(app, id);
     }
+}
+
+/// Whether the item keeps its beats when the tempo changes, for a two-column
+/// grid.
+fn follow_row(app: &mut App, ui: &mut Ui, id: ClipId, clip: &ld_core::Clip) {
+    name(ui, "Tempo");
+    let mut follows = clip.follows_tempo;
+    let how = if clip.is_midi() { "its notes move with the beats" } else { "it plays faster or slower to fit" };
+    let switch = controls::check(ui, &mut follows, "Follow tempo changes")
+        .on_hover_text(format!("When the tempo changes, the item keeps its bars and beats: {how}."));
+    if switch.changed() {
+        app.session.begin("Follow tempo changes");
+        if let Some(c) = app.session.project.clip_mut(id) {
+            c.follows_tempo = follows;
+        }
+    }
+    ui.end_row();
 }
 
 #[cfg(test)]

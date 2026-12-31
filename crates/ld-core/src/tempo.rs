@@ -95,19 +95,29 @@ impl Project {
         if !bpm.is_finite() {
             return;
         }
-        let quarters = self.tempo_map().quarters_at(seconds);
+        let old = self.tempo_map();
+        let quarters = old.quarters_at(seconds);
         let bpm = bpm.clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
         let before = self.tempo_changes.iter_mut().filter(|c| c.quarters <= quarters + 1e-9).max_by(|a, b| a.quarters.total_cmp(&b.quarters));
         match before {
             Some(change) => change.bpm = bpm,
             None => self.tempo_bpm = bpm,
         }
+        self.follow_tempo(&old);
     }
 
     /// Changes the tempo to `bpm` from `quarters` on, replacing a change there.
     /// At the start it sets the starting tempo. Gives the change's place in
     /// `tempo_changes`, if it is one.
     pub fn put_tempo_change(&mut self, quarters: f64, bpm: f64) -> Option<usize> {
+        let old = self.tempo_map();
+        let index = self.place_tempo_change(quarters, bpm);
+        self.follow_tempo(&old);
+        index
+    }
+
+    /// [`Project::put_tempo_change`], leaving items where they are.
+    fn place_tempo_change(&mut self, quarters: f64, bpm: f64) -> Option<usize> {
         if !quarters.is_finite() || !bpm.is_finite() {
             return None;
         }
@@ -127,13 +137,18 @@ impl Project {
         if index >= self.tempo_changes.len() {
             return None;
         }
+        let old = self.tempo_map();
         self.tempo_changes.remove(index);
-        self.put_tempo_change(quarters.max(SAME * 2.0), bpm)
+        let index = self.place_tempo_change(quarters.max(SAME * 2.0), bpm);
+        self.follow_tempo(&old);
+        index
     }
 
     pub fn remove_tempo_change(&mut self, index: usize) {
         if index < self.tempo_changes.len() {
+            let old = self.tempo_map();
             self.tempo_changes.remove(index);
+            self.follow_tempo(&old);
         }
     }
 
