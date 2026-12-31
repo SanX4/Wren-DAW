@@ -274,6 +274,15 @@ impl App {
     /// to a folder while imports are being copied. Returns whether the project
     /// is on disk now; a copy under way saves it when it is done.
     pub(super) fn write_project(&mut self, path: PathBuf, collect: bool) -> bool {
+        // Its folder was renamed or moved in Windows while it was open: saving
+        // would make the old folders again, with only this in them.
+        if self.session.path.as_deref() == Some(path.as_path()) && path.parent().is_some_and(|f| !f.exists()) {
+            self.report_error(
+                "The folder this project was in is gone. Was it renamed or moved? Nothing was saved. \
+                 File > Save as... keeps the work in a new folder, and File > Missing files... finds the audio again.",
+            );
+            return false;
+        }
         if persist::uses_file(&self.session.project, &path) {
             self.report_error("That file is audio this project uses. Choose another name.");
             return false;

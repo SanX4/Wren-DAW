@@ -404,6 +404,7 @@ fn main() -> Result<()> {
     if let Some(code) = ld_vst::run_child_if_asked(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
+    ld_app::on_disk::keep_marks_with_settings();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("render") => render_command(&args[1..]),

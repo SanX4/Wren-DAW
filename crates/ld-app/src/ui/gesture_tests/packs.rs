@@ -172,3 +172,27 @@ fn cleaning_up_and_renaming_offer_to_save_a_new_project_first() {
         }
     }
 }
+
+#[test]
+fn saving_after_the_folder_was_renamed_in_windows_says_so_and_makes_no_new_folder() {
+    let folder = crate::recovery::tests::TempDir::new();
+    let file = song_with_folder(&folder.0);
+    let (mut h, ..) = Harness::new();
+    h.app.load_project(&file);
+    h.settle();
+    let clip = h.app.session.project.tracks[0].clips[0].id;
+    h.app.session.begin("Move clip");
+    h.app.session.project.move_clip(clip, h.app.session.project.tracks[0].id, 3.0);
+
+    // Somebody renames the folder in Windows, which is allowed while it is open.
+    h.app.on_disk.let_go();
+    let root = folder.0.join("Night drive");
+    std::fs::rename(&root, folder.0.join("Day drive")).unwrap();
+
+    assert!(!h.app.save());
+    let (message, _, is_error) = h.app.status.clone().expect("it says why");
+    assert!(is_error && message.contains("renamed or moved"), "{message}");
+    assert!(!root.exists(), "no folder was made in its place");
+    assert!(h.app.session.is_dirty(), "the work is still unsaved, and the recovery copy has it");
+    assert!(folder.0.join("Day drive").join("Saves").join("Night drive.wren").is_file(), "what was saved is where it went");
+}

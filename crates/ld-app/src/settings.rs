@@ -202,6 +202,11 @@ pub(crate) fn recovery_dir() -> Option<PathBuf> {
     Some(data_dir()?.join("recovery"))
 }
 
+/// Where the marks of the projects that are open are kept.
+pub(crate) fn marks_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("open-projects"))
+}
+
 /// Where a new version is kept while it is put in place.
 pub(crate) fn update_dir() -> Option<PathBuf> {
     Some(data_dir()?.join("update"))
