@@ -256,7 +256,7 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add_sized([80.0, 28.0], egui::Label::new(name.as_str()).truncate());
                 let Some(send) = app.session.project.send(id, *target) else { return };
-                let (mut level, mut pre) = (send.volume_db, send.pre_fader);
+                let (mut level, mut pre, mut pan) = (send.volume_db, send.pre_fader, send.pan);
                 let moved = controls::fader(ui, &mut level, Vec2::new(120.0, 22.0), theme::c().violet).changed();
                 let lane = AutoTarget::Send { target: *target };
                 if moved && !auto_write::touch(app, Some(id), &lane, db_to_fader(level)) {
@@ -265,6 +265,12 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
                     }
                 }
                 ui.add_sized([56.0, 28.0], egui::Label::new(theme::format_db(level)));
+                let turned = controls::pan_knob(ui, &mut pan, theme::c().violet).on_hover_text("Pan of this send").changed();
+                if turned {
+                    if let Some(send) = app.session.project.send_mut(id, *target) {
+                        send.pan = pan;
+                    }
+                }
                 if controls::check(ui, &mut pre, "Pre").on_hover_text("Taken before the fader and pan").changed() {
                     app.session.begin("Change send");
                     if let Some(send) = app.session.project.send_mut(id, *target) {

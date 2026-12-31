@@ -321,6 +321,7 @@ impl Project {
         midi
             || self.automation_needs_format_7()
             || self.take_groups_need_format_7()
+            || self.keys_need_format_7()
             || !self.sounds.is_empty()
             || self.tracks.iter().any(plays_differently_before_7)
             || self.fx_slots().any(|f| !f.zones.is_empty())
@@ -348,6 +349,7 @@ impl Project {
             state: None,
             name,
             sidechain: None,
+            key: Default::default(),
             instrument: true,
             sample: None,
             zones: Vec::new(),

@@ -388,7 +388,7 @@ impl Project {
             self.track(t)?;
         }
         let id = FxId(self.alloc_id());
-        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None, sidechain: None, instrument: false, sample: None, zones: Vec::new() };
+        let slot = FxSlot { id, kind: kind.to_string(), bypass: false, params, state: None, name: None, sidechain: None, key: Default::default(), instrument: false, sample: None, zones: Vec::new() };
         self.fx_chain_mut(track)?.push(slot);
         Some(id)
     }
@@ -539,7 +539,7 @@ impl Project {
             return false;
         }
         let Some(track) = self.track_mut(from) else { return false };
-        track.sends.push(TrackSend { target: to, volume_db: 0.0, pre_fader: false });
+        track.sends.push(TrackSend { target: to, volume_db: 0.0, pre_fader: false, pan: 0.0 });
         true
     }
 
@@ -581,6 +581,10 @@ impl Project {
         }
         match self.fx_slot_mut(id) {
             Some(slot) => {
+                // A key chosen now is lined up with the audio it drives.
+                if source.is_some() && source != slot.sidechain {
+                    slot.key.lined_up = true;
+                }
                 slot.sidechain = source;
                 true
             }

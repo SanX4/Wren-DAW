@@ -2,12 +2,12 @@
 
 use crate::calibrate;
 use crate::follow::Follower;
-use crate::graph::{ClipNode, Delay, Graph, MidiEvent, SendNode, Stereo, Strip, TrackNode};
+use crate::graph::{ClipNode, Delay, Graph, KeyTap, MidiEvent, SendNode, Stereo, Strip, TrackNode};
 use crate::practice::{PracticeClick, PracticeSettings};
 use crate::shared::Shared;
 mod parallel;
 
-use ld_core::{FxId, InputRouting};
+use ld_core::{FxId, InputRouting, KeyFrom};
 use ld_dsp::Transport;
 use ld_dsp::util::smoothing_coefficient;
 use ld_media::Samples;
@@ -725,18 +725,19 @@ impl Processor {
                 let bus = &graph.buses[bus];
                 add(left, right, &bus.left[..frames], &bus.right[..frames]);
             }
+            // Keys are taken where each asks: before the effects, after
+            // them, or after the fader.
+            tap_keys(&mut track.keys, &mut graph.buses, KeyFrom::BeforeEffects, left, right, &mut self.copy);
             run_effects(&mut track.strip, &graph.buses, left, right, &transport);
-            // Keys and pre-fader sends are taken before the fader.
-            for key in &mut track.keys {
-                let bus = &mut graph.buses[key.bus];
-                pass_on(left, right, &mut self.copy, &mut key.delay, None, &mut bus.left[..frames], &mut bus.right[..frames]);
-            }
+            // Pre-fader sends are taken before the fader.
+            tap_keys(&mut track.keys, &mut graph.buses, KeyFrom::AfterEffects, left, right, &mut self.copy);
             for send in track.sends.iter_mut().filter(|s| s.pre_fader) {
                 let (to_left, to_right) = destination(&mut graph.buses, &mut self.mix, send.route.bus, frames);
                 let gains = Some((&mut send.gain, send.target, coefficient));
                 pass_on(left, right, &mut self.copy, &mut send.route.delay, gains, to_left, to_right);
             }
             run_fader(&mut track.strip, left, right, coefficient);
+            tap_keys(&mut track.keys, &mut graph.buses, KeyFrom::AfterFader, left, right, &mut self.copy);
             for send in track.sends.iter_mut().filter(|s| !s.pre_fader) {
                 let (to_left, to_right) = destination(&mut graph.buses, &mut self.mix, send.route.bus, frames);
                 let gains = Some((&mut send.gain, send.target, coefficient));
@@ -922,6 +923,15 @@ fn destination<'a>(buses: &'a mut [Stereo], mix: &'a mut Stereo, bus: Option<usi
 
 /// Adds a copy of a track's sound into `to`, through `delay` and at a smoothed
 /// level if `gains` gives one (current, target, smoothing coefficient).
+/// Adds a track's sound to the keys taken at `from`.
+fn tap_keys(keys: &mut [KeyTap], buses: &mut [Stereo], from: KeyFrom, left: &[f32], right: &[f32], copy: &mut Stereo) {
+    let frames = left.len();
+    for key in keys.iter_mut().filter(|k| k.from == from) {
+        let bus = &mut buses[key.bus];
+        pass_on(left, right, copy, &mut key.delay, None, &mut bus.left[..frames], &mut bus.right[..frames]);
+    }
+}
+
 fn pass_on(
     left: &[f32],
     right: &[f32],
@@ -968,9 +978,9 @@ fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64) {
     if automation.volume.is_some() || automation.pan.is_some() {
         *target = automation.gains(position);
     }
-    for (index, curve, level_db) in &automation.sends {
+    for (index, curve, level_db, pan) in &automation.sends {
         if let Some(send) = sends.get_mut(*index) {
-            send.target = [automation.send_gain(curve, *level_db, position); 2];
+            send.target = automation.send_gains(curve, *level_db, *pan, position);
         }
     }
     // Every value is in place before an effect is given them, so its first

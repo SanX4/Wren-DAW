@@ -7,7 +7,7 @@ use crate::meter::Meter;
 use crate::processor::MAX_BLOCK;
 use crate::stream::{Plan, PlanClip, Stream, Streamer};
 use ld_core::{
-    AutoTarget, ClipSource, Envelope, FxId, FxSlot, InputRouting, MAX_VOLUME_DB, MIN_VOLUME_DB, Project, TrackId, fader_to_db,
+    AutoTarget, ClipSource, Envelope, FxId, FxSlot, InputRouting, KeyFrom, MAX_VOLUME_DB, MIN_VOLUME_DB, Project, TrackId, fader_to_db,
     bent, lane_to_pan,
 };
 use ld_dsp::{Effect, ParamSpec};
@@ -121,8 +121,8 @@ pub(crate) struct Automation {
     pub heard: bool,
     /// Samples between a timeline position and the sound at the fader.
     pub fader_lag: i64,
-    /// Send levels: the send's place, its envelope and its own level.
-    pub sends: Vec<(usize, Curve, f32)>,
+    /// Send levels: the send's place, its envelope, its own level and its pan.
+    pub sends: Vec<(usize, Curve, f32, f32)>,
     pub params: Vec<ParamCurve>,
 }
 
@@ -141,9 +141,10 @@ impl Automation {
         pan_gains(gain, pan)
     }
 
-    /// A send's gain at `sample`.
-    pub fn send_gain(&self, curve: &Curve, level_db: f32, sample: i64) -> f32 {
-        if self.heard { automated_gain(Some(curve.at(sample - self.fader_lag)), level_db) } else { 0.0 }
+    /// A send's per-channel gains at `sample`.
+    pub fn send_gains(&self, curve: &Curve, level_db: f32, pan: f32, sample: i64) -> [f32; 2] {
+        let gain = if self.heard { automated_gain(Some(curve.at(sample - self.fader_lag)), level_db) } else { 0.0 };
+        pan_gains(gain, pan)
     }
 }
 
@@ -317,6 +318,8 @@ pub(crate) struct KeyTap {
     pub fx: FxId,
     pub bus: usize,
     pub delay: Delay,
+    /// Where on its track it is taken.
+    pub from: KeyFrom,
 }
 
 /// A note starting or ending, or the pedal, pitch wheel or a controller
@@ -691,7 +694,7 @@ fn compile_chain(
 fn compile_automation(
     envelopes: &[Envelope],
     fx: &[FxNode],
-    sends: &[(Option<TrackId>, f32)],
+    sends: &[(Option<TrackId>, f32, f32)],
     knobs: (f32, f32),
     heard: bool,
     rate: f64,
@@ -708,7 +711,7 @@ fn compile_automation(
             AutoTarget::Pan => automation.pan = Some(curve(false)),
             AutoTarget::Send { target } => {
                 if let Some(index) = sends.iter().position(|s| s.0 == Some(*target)) {
-                    automation.sends.push((index, curve(false), sends[index].1));
+                    automation.sends.push((index, curve(false), sends[index].1, sends[index].2));
                 }
             }
             AutoTarget::Param { fx: id, param } => {
@@ -832,12 +835,16 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             .filter(|s| later(s.target))
             .map(|s| {
                 let level = if heard { fader_gain(s.volume_db) } else { 0.0 };
-                SendNode { route: route(Some(s.target)), pre_fader: s.pre_fader, target: [level; 2], gain: [level; 2] }
+                let gains = pan_gains(level, s.pan);
+                SendNode { route: route(Some(s.target)), pre_fader: s.pre_fader, target: gains, gain: gains }
             })
             .collect::<Vec<SendNode>>();
-        let send_levels: Vec<(Option<TrackId>, f32)> = sends
+        let send_levels: Vec<(Option<TrackId>, f32, f32)> = sends
             .iter()
-            .map(|s| (s.route.to, project.send(track.id, s.route.to.unwrap_or_default()).map_or(0.0, |s| s.volume_db)))
+            .map(|s| {
+                let send = project.send(track.id, s.route.to.unwrap_or_default());
+                (s.route.to, send.map_or(0.0, |s| s.volume_db), send.map_or(0.0, |s| s.pan))
+            })
             .collect();
         let automation = compile_automation(&track.automation, &fx, &send_levels, (track.volume_db, track.pan), heard, rate);
         tracks.push(TrackNode {
@@ -866,6 +873,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     // Key signals: each keyed effect gets a bus, filled by its source track,
     // which always runs before the effect's own track.
     let key_source = |node: &FxNode| project.fx_slot(node.key.0).and_then(|s| s.sidechain);
+    let key_from = |node: &FxNode| project.fx_slot(node.key.0).map_or(KeyFrom::AfterEffects, |s| s.key.from);
     let mut taps: Vec<(usize, KeyTap)> = Vec::new();
     for place in 0..=tracks.len() {
         let strip = match tracks.get_mut(place) {
@@ -877,7 +885,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             let Some(&from) = position.get(&source).filter(|&&p| p < place) else { continue };
             let bus = new_bus();
             node.sidechain = Some(bus);
-            taps.push((from, KeyTap { fx: node.key.0, bus, delay: Delay::default() }));
+            taps.push((from, KeyTap { fx: node.key.0, bus, delay: Delay::default(), from: key_from(node) }));
         }
         // A keyed effect follows another track's sound, so it never rests.
         strip.rest = Rest::new(&strip.fx, sample_rate);
@@ -891,7 +899,32 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     let mut arrives = vec![0_usize; tracks.len()];
     let mut master_arrives = 0_usize;
     let place_of = |to: Option<TrackId>| to.and_then(|t| position.get(&t).copied());
-    for place in 0..tracks.len() {
+    // Where on its track's way a key leaves, from the start of the track's
+    // own sound.
+    let tapped = |tap: &KeyTap, strip: &Strip| if tap.from == KeyFrom::BeforeEffects { 0 } else { strip.latency() };
+    let lined_up: HashMap<FxId, (usize, usize)> = tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(from, t)| t.keys.iter().map(move |k| (from, k)))
+        .filter(|(_, k)| project.fx_slot(k.fx).is_some_and(|s| s.key.lined_up))
+        .map(|(from, k)| (k.fx, (from, tapped(k, &tracks[from].strip))))
+        .collect();
+    for place in 0..=tracks.len() {
+        // A late key holds back the audio it drives, so that it meets it.
+        let strip = tracks.get(place).map_or(&master, |t| &t.strip);
+        let mut needed = 0;
+        for (k, node) in strip.fx.iter().enumerate() {
+            if let Some(&(from, after)) = lined_up.get(&node.key.0) {
+                needed = needed.max((arrives[from] + after).saturating_sub(strip.latency_before(k)));
+            }
+        }
+        match arrives.get_mut(place) {
+            Some(at) => *at = (*at).max(needed),
+            None => master_arrives = master_arrives.max(needed),
+        }
+        if place == tracks.len() {
+            break;
+        }
         let leaves = arrives[place] + tracks[place].strip.latency();
         let track = &tracks[place];
         let routes = std::iter::once(&track.output).chain(track.sends.iter().map(|s| &s.route));
@@ -929,9 +962,11 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             }
         }
         for key in &mut track.keys {
-            // A key that comes later than the audio it drives cannot be helped.
-            let needed = key_needed.get(&key.fx).copied().unwrap_or(leaves);
-            key.delay = Delay::new(needed.saturating_sub(leaves));
+            // A key that comes later than the audio it drives is helped only
+            // if lined up, above; otherwise it is late.
+            let at = if key.from == KeyFrom::BeforeEffects { arrives[place] } else { leaves };
+            let needed = key_needed.get(&key.fx).copied().unwrap_or(at);
+            key.delay = Delay::new(needed.saturating_sub(at));
         }
     }
     let latency = master_arrives + master.latency();

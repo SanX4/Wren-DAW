@@ -322,8 +322,8 @@ pub(crate) fn sanitize(project: &mut Project) {
         outputs.push((track.id, track.output.take()));
         sends.extend(track.sends.drain(..).map(|s| (track.id, s)));
     }
-    let keys: Vec<(FxId, TrackId)> =
-        project.fx_slots_mut().filter_map(|f| Some((f.id, f.sidechain.take()?))).collect();
+    let keys: Vec<(FxId, TrackId, crate::KeyOptions)> =
+        project.fx_slots_mut().filter_map(|f| Some((f.id, f.sidechain.take()?, f.key))).collect();
     for (id, output) in outputs {
         project.set_track_output(id, output);
     }
@@ -332,11 +332,17 @@ pub(crate) fn sanitize(project: &mut Project) {
             if let Some(added) = project.send_mut(from, send.target) {
                 added.volume_db = volume(send.volume_db);
                 added.pre_fader = send.pre_fader;
+                added.pan = send.pan.clamp(-1.0, 1.0);
             }
         }
     }
-    for (fx, source) in keys {
-        project.set_fx_sidechain(fx, Some(source));
+    for (fx, source, key) in keys {
+        // As saved: a key from before keys were lined up stays as it was.
+        if project.set_fx_sidechain(fx, Some(source)) {
+            if let Some(slot) = project.fx_slot_mut(fx) {
+                slot.key = key;
+            }
+        }
     }
 
     // Automation is checked once the sends and effects it names are known.
@@ -538,6 +544,8 @@ pub(crate) mod tests {
         send.pre_fader = true;
         let fx = project.master.fx[0].id;
         assert!(project.set_fx_sidechain(fx, Some(a)));
+        // A key as set before keys were lined up.
+        project.fx_slot_mut(fx).unwrap().key.lined_up = false;
         save(&project, &file).unwrap();
         assert_eq!(version(), 3, "an older build would mix it wrongly, so it must refuse it");
         assert_eq!(load(&file).unwrap(), project);

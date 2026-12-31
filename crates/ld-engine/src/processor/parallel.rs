@@ -211,15 +211,14 @@ fn run_track(track: &mut TrackNode, lane: &mut Lane, shared: &Shared<'_>) -> boo
             let bus = &shared.buses[bus];
             add(left, right, &bus.left[here.clone()], &bus.right[here.clone()]);
         }
+        // The keys come first among the slots, in order; each is taken where
+        // it asks.
+        tap_into(&mut track.keys, slots, KeyFrom::BeforeEffects, left, right, copy, here.clone());
         let key = |bus: usize| (&shared.buses[bus].left[here.clone()], &shared.buses[bus].right[here.clone()]);
         run_effects_with(&mut track.strip, key, left, right, &shared.transports[index]);
+        tap_into(&mut track.keys, slots, KeyFrom::AfterEffects, left, right, copy, here.clone());
 
-        let mut next = 0;
-        for tap in &mut track.keys {
-            let slot = &mut slots[next].audio;
-            next += 1;
-            pass_on(left, right, copy, &mut tap.delay, None, &mut slot.left[here.clone()], &mut slot.right[here.clone()]);
-        }
+        let mut next = track.keys.len();
         for send in track.sends.iter_mut().filter(|s| s.pre_fader) {
             let slot = &mut slots[next].audio;
             next += 1;
@@ -227,6 +226,7 @@ fn run_track(track: &mut TrackNode, lane: &mut Lane, shared: &Shared<'_>) -> boo
             pass_on(left, right, copy, &mut send.route.delay, gains, &mut slot.left[here.clone()], &mut slot.right[here.clone()]);
         }
         run_fader(&mut track.strip, left, right, shared.coefficient);
+        tap_into(&mut track.keys, slots, KeyFrom::AfterFader, left, right, copy, here.clone());
         for send in track.sends.iter_mut().filter(|s| !s.pre_fader) {
             let slot = &mut slots[next].audio;
             next += 1;
@@ -238,6 +238,15 @@ fn run_track(track: &mut TrackNode, lane: &mut Lane, shared: &Shared<'_>) -> boo
         add(&mut slot.left[here.clone()], &mut slot.right[here.clone()], left, right);
     }
     missed
+}
+
+/// Adds a track's sound to its keys taken at `from`. The keys come first among
+/// its slots, in order.
+fn tap_into(keys: &mut [KeyTap], slots: &mut [Slot], from: KeyFrom, left: &[f32], right: &[f32], copy: &mut Stereo, here: std::ops::Range<usize>) {
+    for (k, tap) in keys.iter_mut().enumerate().filter(|(_, t)| t.from == from) {
+        let slot = &mut slots[k].audio;
+        pass_on(left, right, copy, &mut tap.delay, None, &mut slot.left[here.clone()], &mut slot.right[here.clone()]);
+    }
 }
 
 /// The tracks one thread has, run one after another.

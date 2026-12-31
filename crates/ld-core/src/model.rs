@@ -187,6 +187,9 @@ pub struct TrackSend {
     /// solo still apply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pre_fader: bool,
+    /// -1.0 is hard left. Needs format 7 when not centred.
+    #[serde(default, skip_serializing_if = "crate::keys::is_centre")]
+    pub pan: f32,
 }
 
 impl Default for Track {
@@ -441,6 +444,10 @@ pub struct FxSlot {
     /// mute and solo, so a muted track can still drive it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain: Option<TrackId>,
+    /// Where the key is taken and whether it is lined up. Needs format 7
+    /// unless as before.
+    #[serde(default, skip_serializing_if = "crate::KeyOptions::is_old")]
+    pub key: crate::KeyOptions,
     /// An instrument, which plays the track's notes. Only ever the first
     /// effect on a track.
     #[serde(default, skip_serializing_if = "is_false")]
