@@ -11,6 +11,7 @@
 //! Playback and export share the same processing path ([`render::render`]), so
 //! an export sounds like what was heard.
 
+mod beats;
 pub mod calibrate;
 mod controller;
 pub mod device;
@@ -36,5 +37,5 @@ pub use external::{EffectProvider, NoPlugins, Supplied};
 pub use library::{LoadedMedia, MediaLibrary, StretchKey};
 pub use meter::Meter;
 pub use practice::{PracticeSettings, PracticeState};
-pub use processor::{MAX_BLOCK, MidiFeed, MonitorFeed, Processor, RecordedMidi};
+pub use processor::{MAX_BLOCK, MAX_MIDI_INPUTS, MidiFeed, MonitorFeed, Processor, RecordedMidi};
 pub use shared::Shared;

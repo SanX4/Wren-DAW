@@ -29,6 +29,32 @@ pub(crate) struct ClipNode {
     pub gain: f32,
     pub fade_in: i64,
     pub fade_out: i64,
+    /// While playing live, a stretched clip whose copy is still being made
+    /// reads the file itself in these pieces, faster or slower, so it is heard
+    /// in time at another pitch. Empty for a clip that reads `media` as it is.
+    pub quick: Vec<QuickPiece>,
+}
+
+/// From timeline sample `at` on, the file is read from sample `source`,
+/// `rate` samples of it for each sample of the timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct QuickPiece {
+    pub at: i64,
+    pub source: f64,
+    pub rate: f64,
+}
+
+/// The pieces a quick version of `clip` is read in: one at its speed, and one
+/// more from each stretch marker it plays.
+fn quick_pieces(clip: &ld_core::Clip, rate: f64, to_samples: impl Fn(f64) -> i64) -> Vec<QuickPiece> {
+    let (from, to) = (clip.offset, clip.offset + clip.source_length());
+    clip.speed_pieces(from, to)
+        .into_iter()
+        .map(|(source, speed)| {
+            let at = to_samples(clip.timeline_time(source));
+            QuickPiece { at, source: clip.source_time(at as f64 / rate) * rate, rate: speed }
+        })
+        .collect()
 }
 
 /// Identifies a running effect instance across graph changes: the slot, and
@@ -350,6 +376,8 @@ pub(crate) struct TrackNode {
     pub records_audio: bool,
     /// Armed with an instrument: notes played on a MIDI keyboard are heard.
     pub midi_monitor: bool,
+    /// The MIDI input it hears, by name; `None` is every input.
+    pub midi_input: Option<String>,
     /// Where other tracks' sound for this one collects.
     pub input: Option<usize>,
     /// Holds back the track's own clips to meet what arrives at its input.
@@ -376,7 +404,8 @@ pub(crate) struct Graph {
     /// Inputs of tracks that others play into, and effects' key signals.
     pub buses: Vec<Stereo>,
     pub loop_samples: Option<(i64, i64)>,
-    pub samples_per_beat: f64,
+    /// Where the beats fall, through the tempo changes.
+    pub beats: crate::beats::Beats,
     pub beats_per_bar: u32,
     pub tempo_bpm: f64,
     pub time_signature: (u32, u32),
@@ -421,7 +450,7 @@ impl Graph {
             },
             buses: Vec::new(),
             loop_samples: None,
-            samples_per_beat: 24_000.0,
+            beats: crate::beats::Beats::constant(24_000.0, 120.0),
             beats_per_bar: 4,
             tempo_bpm: 120.0,
             time_signature: (4, 4),
@@ -807,8 +836,16 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             .filter_map(|clip| {
                 let ClipSource::Audio { media } = clip.source else { return None };
                 let path = &project.media(media)?.path;
-                // Missing, still-loading or still-stretching media is silent.
-                let media = context.library.for_clip(path, clip)?.clone();
+                // Missing or still-loading media is silent, and so is media still
+                // being stretched unless it can play a quick version.
+                let (media, quick) = match context.library.for_clip(path, clip) {
+                    Some(media) => (media.clone(), Vec::new()),
+                    None if clip.is_stretched() && context.streamer.is_some() => {
+                        let original = context.library.get(path).filter(|m| m.audio.memory().is_some())?;
+                        (original.clone(), quick_pieces(clip, f64::from(sample_rate), &to_samples))
+                    }
+                    None => return None,
+                };
                 let stream = match (&mut context.streamer, media.audio.memory()) {
                     (Some(streamer), None) => Some(streamer.stream(&media)),
                     _ => None,
@@ -823,10 +860,12 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                     // read exactly the same source samples.
                     // The stretched copy is `speed` times shorter than the file,
                     // and starts where its `part` does, if it has one.
-                    source_delta: to_samples((clip.offset - clip.copy_from()) / clip.speed - clip.start),
+                    // Stretch markers move where it falls in the copy.
+                    source_delta: to_samples(clip.copy_time(clip.copy_from(), clip.offset) - clip.start),
                     gain: fader_gain(clip.gain_db),
                     fade_in: to_samples(clip.fade_in),
                     fade_out: to_samples(clip.fade_out),
+                    quick,
                 })
             })
             .collect();
@@ -868,6 +907,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
             monitor: (track.armed && track.monitor).then_some(track.input),
             records_audio: track.armed && !track.has_instrument(),
             midi_monitor: track.armed && track.has_instrument(),
+            midi_input: track.midi_input.clone(),
             input: input_bus.get(&track.id).copied(),
             own_delay: Delay::default(),
             strip: Strip { rest: Rest::new(&fx, sample_rate), fx, target, gain: target, meter: context.meters.get(Some(track.id)), automation },
@@ -1013,7 +1053,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         master,
         buses: (0..buses).map(|_| Stereo::new()).collect(),
         loop_samples,
-        samples_per_beat: (project.beat_seconds() * rate).max(1.0),
+        beats: crate::beats::Beats::of(project, rate),
         beats_per_bar: project.time_signature.numerator.max(1),
         tempo_bpm: tempo,
         time_signature: (project.time_signature.numerator.max(1), project.time_signature.denominator.max(1)),

@@ -230,6 +230,48 @@ that something added later does not become reachable by accident. Recording, arm
 not on it: the user decides when the microphone opens, and plugin windows and settings need a person.
 Undo and redo stay Wren's own, so that going back is the user's. A list of changes is one step.
 
+## 37. Tempo changes are kept in beats, and one place turns time into beats
+A tempo change is kept at a place counted in quarter notes from the start, with its tempo, in the project's
+`tempo_changes`; items, markers and automation stay in seconds. Kept in beats, a change stays on its beat
+when a tempo before it changes, which is what a musician means by "from bar 17". `ld_core::tempo` and
+`ld_core::time` are the one place that turns seconds into beats and bars and back; the grid, snapping, the
+clock, the piano roll, the AI tools and the engine's click and count-in ask them. A project without changes
+takes the sums it always took, so it looks, plays and saves the same, byte for byte, and is written as format 6.
+The engine gets the map as a list of steady stretches made before it is handed over, and only looks one up
+while playing. The time signature stays one for the whole song: changing it is a separate step.
+
+## 38. Several MIDI inputs play at once, and a track can choose one
+Every input ticked in Audio settings is opened, each in one of 16 slots of the engine's; what is played is
+tagged with its slot. An armed track with an instrument hears all of them, as it heard the one before, until
+the user chooses one for it, which is kept with the track by name (format 7), so it still applies when the
+keyboard is plugged into another socket. A name that is not in use is kept and shown as such, not removed.
+The settings file keeps the first input where older versions read it. On an instrument track the input chip
+chooses the MIDI input in place of the audio input, which an instrument does not record from.
+Round a loop the engine numbers each message by the time round it was played in, and records the pedal and
+wheel again at the start of each one, so each time round is a take with what it needs to sound as played. The
+passes go in take lanes the way audio does, and the last whole one is comped in; a pass with no notes is left
+out rather than made an empty take.
+
+## 39. Stretch markers pin places in the file to places in the item
+A stretch marker holds a place in an audio item's file and where that place falls in the item's "unit time",
+the time it would take at speed 1. The item's speed scales unit time, so changing the speed keeps every
+part's share, and moving a marker changes only the parts on its two sides. The first marker added also pins
+the item's two ends, so the item keeps its length and its end stays in place. Kept in the file's time,
+markers stay with the sound when the item is split, trimmed or slipped. The stretched copy is made piece by
+piece at each part's speed, in one pass, and is named by the markers as well as the speed, so a changed
+marker makes a new copy. An item without markers takes every sum it took before, and a project with markers is
+format 7. Until a copy is ready the item plays a quick version, its file read faster or slower between
+samples, in time but at another pitch; an export never plays it and waits for the copy.
+
+## 40. Items follow the tempo only when the user asks
+An item keeps its place in seconds when the tempo changes, as it always has, unless "Follow tempo changes" is
+ticked for it in Item properties; no item is ticked for the user, so a song made before sounds the same after
+any tempo edit. A ticked item is moved by the edit that changes the tempo, in the same undo step, so nothing
+needs to watch for it later and playback never meets a half-moved song. An audio item keeps its beats by
+playing faster or slower as a whole, with its stretched copy made as for any speed; a tempo change in the
+middle of it is met at its two ends, not inside it, which stretch markers can do by hand. A MIDI item's notes
+are moved one by one, so they are on their beats on both sides of a change. The flag is format 7.
+
 ## 41. A key from an older song keeps its point and its timing
 A key (sidechain) can now be taken before its track's effects or after its fader, and lined up with the
 audio it drives when plugin delay makes it late. A key saved before these existed is taken after its

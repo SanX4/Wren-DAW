@@ -108,7 +108,9 @@ pub fn stretching(project: &Project, library: &MediaLibrary, start: f64, end: f6
         .filter_map(|c| Some(StretchKey::of(&project.media(c.source.media()?)?.path, c)))
         .filter(|key| !library.has_stretched(key))
         .collect();
-    waiting.sort_by(|a, b| (&a.path, a.speed(), a.pitch()).partial_cmp(&(&b.path, b.speed(), b.pitch())).unwrap());
+    waiting.sort_by(|a, b| {
+        (&a.path, a.speed(), a.pitch()).partial_cmp(&(&b.path, b.speed(), b.pitch())).unwrap().then_with(|| a.markers.cmp(&b.markers))
+    });
     waiting.dedup();
     waiting
 }

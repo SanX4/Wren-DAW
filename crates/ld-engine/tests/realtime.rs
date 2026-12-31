@@ -161,7 +161,7 @@ fn the_audio_callback_never_allocates_or_frees() {
     controller.set_monitor(Some(MonitorFeed::new(feed, 2)));
     let (mut keyboard, keys_in) = rtrb::RingBuffer::new(1_024);
     let (keys_out, mut recorded) = rtrb::RingBuffer::new(1_024);
-    controller.set_midi(Some(ld_engine::MidiFeed::new(keys_in, keys_out)));
+    controller.set_midi(0, "Keys", Some(ld_engine::MidiFeed::new(keys_in, keys_out)));
     controller.play();
     // The practice click runs alongside, with the Speed Trainer stepping fast.
     let mut practice = PracticeSettings {
@@ -186,8 +186,31 @@ fn the_audio_callback_never_allocates_or_frees() {
                 f.project.tracks[0].fx.remove(2);
                 f.project.tracks[1].volume_db = -12.0;
             }
+            22 => {
+                // Tempo changes, a MIDI item that follows them, faster and
+                // faded, and an audio item on its quick version, with markers.
+                let midi = f.project.tracks.iter().flat_map(|t| &t.clips).find(|c| c.is_midi()).unwrap().id;
+                f.project.clip_mut(midi).unwrap().follows_tempo = true;
+                f.project.put_tempo_change(0.5, 90.0);
+                f.project.put_tempo_change(1.5, 150.0);
+                f.project.set_clip_speed(midi, 1.5);
+                f.project.set_clip_fades(midi, Some(0.1), Some(0.1));
+                let audio = f.project.tracks[5].clips[0].id;
+                f.project.set_clip_speed(audio, 0.8);
+                f.project.add_stretch_marker(audio, 0.5);
+                f.project.move_stretch_marker(audio, 1, 0.55);
+            }
             25 => {
                 f.project.add_fx(extra, "reverb", Default::default());
+            }
+            27 => {
+                // The real copy arrives while playing.
+                f.make_stretched();
+            }
+            33 => {
+                let (_pads, pads_in) = rtrb::RingBuffer::new(64);
+                let (pads_out, _pads_recorded) = rtrb::RingBuffer::new(64);
+                controller.set_midi(1, "Pads", Some(ld_engine::MidiFeed::new(pads_in, pads_out)));
             }
             30 => {
                 f.project.remove_track(extra.unwrap());

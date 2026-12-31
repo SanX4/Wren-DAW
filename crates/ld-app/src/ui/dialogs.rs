@@ -138,7 +138,7 @@ impl Drop for RenderJob {
 }
 
 pub(super) struct AudioForm {
-    settings: Settings,
+    pub(super) settings: Settings,
     /// The driver's control panel was shown, so Apply starts the driver again
     /// in case it did not ask for that itself.
     panel_opened: bool,
@@ -1313,9 +1313,8 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
                     ui.end_row();
                     exclusive_rows(ui, settings);
                 }
-                name(ui, "MIDI input");
-                device_picker(ui, "midi-input", &mut form.settings.midi_input, &app.devices.midi_inputs.names, "None")
-                    .on_hover_text("A keyboard that plays armed tracks with an instrument");
+                name(ui, "MIDI inputs");
+                super::midi_inputs::settings_rows(ui, &mut form.settings, &app.devices.midi_inputs.names);
                 ui.end_row();
                 name(ui, "Recording delay");
                 let complete = !form.settings.use_asio || form.settings.asio_driver.is_some();
@@ -1501,6 +1500,22 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
         (count > 2).then(|| (m.path.clone(), count, m.mix_down))
     });
     let (mut end, mut fade_in, mut fade_out) = (clip.end(), clip.fade_in, clip.fade_out);
+    // Fades an older version left on a MIDI item are not heard.
+    if clip.is_midi() && !clip.fades_notes {
+        (fade_in, fade_out) = (0.0, 0.0);
+    }
+    let fade_rows = |app: &mut App, ui: &mut Ui, fade_in: &mut f64, fade_out: &mut f64| {
+        name(ui, "Fade in");
+        if ui.add(seconds(fade_in)).changed() {
+            app.session.project.set_clip_fades(id, Some(*fade_in), None);
+        }
+        ui.end_row();
+        name(ui, "Fade out");
+        if ui.add(seconds(fade_out)).changed() {
+            app.session.project.set_clip_fades(id, None, Some(*fade_out));
+        }
+        ui.end_row();
+    };
     let start = clip.start;
     fn seconds(v: &mut f64) -> egui::DragValue<'_> {
         egui::DragValue::new(v).speed(0.01).fixed_decimals(3).suffix(" s").range(0.0..=1.0e6)
@@ -1549,6 +1564,9 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
                 }
             }
             ui.end_row();
+            super::arrange::speed_fields(app, ui, id, &clip);
+            follow_row(app, ui, id, &clip);
+            fade_rows(app, ui, &mut fade_in, &mut fade_out);
             return;
         }
         name(ui, "Volume");
@@ -1560,16 +1578,8 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
         }
         ui.end_row();
         super::arrange::speed_fields(app, ui, id, &clip);
-        name(ui, "Fade in");
-        if ui.add(seconds(&mut fade_in)).changed() {
-            app.session.project.set_clip_fades(id, Some(fade_in), None);
-        }
-        ui.end_row();
-        name(ui, "Fade out");
-        if ui.add(seconds(&mut fade_out)).changed() {
-            app.session.project.set_clip_fades(id, None, Some(fade_out));
-        }
-        ui.end_row();
+        follow_row(app, ui, id, &clip);
+        fade_rows(app, ui, &mut fade_in, &mut fade_out);
         if let Some((path, count, mut mix_down)) = channels {
             name(ui, "Channels");
             let choice = controls::check(ui, &mut mix_down, &format!("Mix all {count} to stereo"))
@@ -1596,6 +1606,23 @@ fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
     if open_piano {
         super::piano::open(app, id);
     }
+}
+
+/// Whether the item keeps its beats when the tempo changes, for a two-column
+/// grid.
+fn follow_row(app: &mut App, ui: &mut Ui, id: ClipId, clip: &ld_core::Clip) {
+    name(ui, "Tempo");
+    let mut follows = clip.follows_tempo;
+    let how = if clip.is_midi() { "its notes move with the beats" } else { "it plays faster or slower to fit" };
+    let switch = controls::check(ui, &mut follows, "Follow tempo changes")
+        .on_hover_text(format!("When the tempo changes, the item keeps its bars and beats: {how}."));
+    if switch.changed() {
+        app.session.begin("Follow tempo changes");
+        if let Some(c) = app.session.project.clip_mut(id) {
+            c.follows_tempo = follows;
+        }
+    }
+    ui.end_row();
 }
 
 #[cfg(test)]

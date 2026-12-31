@@ -268,7 +268,7 @@ pub(super) fn paint(app: &App, ui: &Ui, frame: &Frame, lane: Rect, number: u8) {
     let painter = ui.painter_at(lane);
     // Outside the item is darker, as above.
     let shade = Color32::from_black_alpha(if t.dark { 110 } else { 28 });
-    let (start_x, end_x) = (frame.x(clip.offset), frame.x(clip.offset + clip.length));
+    let (start_x, end_x) = (frame.x(clip.offset), frame.x(clip.offset + clip.source_length()));
     painter.rect_filled(Rect::from_min_max(lane.min, Pos2::new(start_x, lane.bottom())), CornerRadius::ZERO, shade);
     painter.rect_filled(Rect::from_min_max(Pos2::new(end_x, lane.top()), lane.max), CornerRadius::ZERO, shade);
     if number == PITCH_BEND {
@@ -330,7 +330,7 @@ pub(super) fn paint(app: &App, ui: &Ui, frame: &Frame, lane: Rect, number: u8) {
         }
     }
 
-    let playhead = clip.offset + (app.position() - clip.start);
+    let playhead = clip.source_time(app.position());
     let x = frame.x(playhead);
     if lane.x_range().contains(x) {
         painter.vline(x, lane.y_range(), Stroke::new(2.0, t.playhead));

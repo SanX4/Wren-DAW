@@ -3,7 +3,7 @@
 use super::automation::{self, LaneKey};
 use super::plugin_lanes::KnownSettings;
 use super::toolbar::{GAP, MARGIN};
-use super::{Action, App, auto_write, controls, take_lanes, theme, tracks};
+use super::{Action, App, auto_write, controls, stretch_markers, take_lanes, tempo, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -123,7 +123,7 @@ impl View {
         self.scroll + f64::from(x - self.lanes.left()) / self.zoom
     }
 
-    fn visible_seconds(&self) -> f64 {
+    pub(super) fn visible_seconds(&self) -> f64 {
         f64::from(self.lanes.width().max(1.0)) / self.zoom
     }
 
@@ -267,7 +267,7 @@ impl View {
 
     /// The track row under `y`, lanes counted as part of their track. It may
     /// be outside the track list; the master's lanes are past its end.
-    fn row_at(&self, y: f32) -> isize {
+    pub(super) fn row_at(&self, y: f32) -> isize {
         let offset = y - self.lanes.top() + self.scroll_y;
         if offset < 0.0 {
             return (offset / self.track_height).floor() as isize;
@@ -379,6 +379,8 @@ pub enum Drag {
     Stretch(ClipId),
     FadeIn(ClipId),
     FadeOut(ClipId),
+    /// Moves stretch marker `index` of an audio item.
+    StretchMarker { clip: ClipId, index: usize },
     Gain { clip: ClipId, from_y: f32, from_db: f32 },
     /// Moves the audio inside a clip that stays where it is.
     Slip { clip: ClipId, anchor_time: f64, from_offset: f64 },
@@ -448,7 +450,7 @@ pub(super) fn zone_at(rect: Rect, pointer: Pos2, fade_in: f32, fade_out: f32) ->
     }
 }
 
-fn clip_rect(view: &View, row: usize, clip: &Clip) -> Rect {
+pub(super) fn clip_rect(view: &View, row: usize, clip: &Clip) -> Rect {
     let top = view.row_top(row);
     Rect::from_min_max(
         Pos2::new(view.x(clip.start), top + 2.0),
@@ -519,15 +521,12 @@ fn hit_test(view: &View, project: &Project, pointer: Pos2) -> Option<(ClipId, Zo
     track.clips.iter().rev().find_map(|clip| {
         let rect = clip_rect(view, row, clip);
         rect.contains(pointer).then(|| {
-            let zone = zone_at(
-                rect,
-                pointer,
-                (clip.fade_in * view.zoom) as f32,
-                (clip.fade_out * view.zoom) as f32,
-            );
-            // A MIDI item has no fades or volume to drag.
+            // Fades an older version left on a MIDI item are not heard.
+            let fades = if clip.is_midi() && !clip.fades_notes { 0.0 } else { view.zoom };
+            let zone = zone_at(rect, pointer, (clip.fade_in * fades) as f32, (clip.fade_out * fades) as f32);
+            // A MIDI item has no volume to drag.
             let zone = match zone {
-                Zone::FadeIn | Zone::FadeOut | Zone::Gain if clip.is_midi() => Zone::Body,
+                Zone::Gain if clip.is_midi() => Zone::Body,
                 zone => zone,
             };
             (clip.id, zone)
@@ -560,7 +559,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         let split_x = (area.left() + PANEL_WIDTH).min(area.right());
         let lanes = Rect::from_min_max(
-            Pos2::new(split_x, area.top() + RULER_HEIGHT),
+            Pos2::new(split_x, area.top() + RULER_HEIGHT + tempo::lane_height(app)),
             Pos2::new(area.right() - SCROLLBAR_SIZE, area.bottom() - SCROLLBAR_SIZE),
         );
         if !lanes.is_positive() {
@@ -568,7 +567,8 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         }
         app.view.lanes = lanes;
         app.view.layout(&app.session.project);
-        let ruler = Rect::from_min_max(Pos2::new(split_x, area.top()), Pos2::new(lanes.right(), lanes.top()));
+        let ruler = Rect::from_min_max(Pos2::new(split_x, area.top()), Pos2::new(lanes.right(), area.top() + RULER_HEIGHT));
+        let tempo_lane = Rect::from_min_max(Pos2::new(split_x, ruler.bottom()), Pos2::new(lanes.right(), lanes.top()));
         let panel = Rect::from_min_max(Pos2::new(area.left(), lanes.top()), Pos2::new(split_x, lanes.bottom()));
         app.view.horizontal_bar =
             Rect::from_min_max(Pos2::new(split_x, lanes.bottom()), Pos2::new(lanes.right(), area.bottom()));
@@ -588,9 +588,11 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
 
         paint_lanes(app, ui, lanes);
         paint_ruler(app, ui, ruler);
+        let tempo_label = Rect::from_min_max(Pos2::new(area.left(), ruler.bottom()), Pos2::new(split_x, lanes.top()));
+        tempo::lane(app, ui, tempo_lane, tempo_label);
 
         tracks::show(app, ui, panel);
-        tracks::header(app, ui, Rect::from_min_max(area.min, Pos2::new(split_x, lanes.top())));
+        tracks::header(app, ui, Rect::from_min_max(area.min, Pos2::new(split_x, ruler.bottom())));
         // Over the panel's edge, so that both show whole at the song's start.
         automation::paint_points(app, ui, lanes);
         paint_cursors(app, ui, ruler.union(lanes));
@@ -875,7 +877,9 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
 
     if app.drag.is_none() {
         if let Some(p) = response.hover_pos() {
-            if let Some((_, zone)) = hit_test(&app.view, &app.session.project, p) {
+            if stretch_markers::hit(&app.view, &app.session.project, p).is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            } else if let Some((_, zone)) = hit_test(&app.view, &app.session.project, p) {
                 ui.ctx().set_cursor_icon(cursor_for(zone));
             } else if let Some(icon) = take_lanes::cursor(app, p) {
                 ui.ctx().set_cursor_icon(icon);
@@ -991,6 +995,7 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
     if response.secondary_clicked() {
         app.menu_take = None;
         app.menu_auto = None;
+        app.menu_marker = pointer.and_then(|p| stretch_markers::hit(&app.view, &app.session.project, p));
         app.menu_clip = hit.map(|h| h.0);
         match app.menu_clip {
             Some(clip) => app.session.select_clip(clip, false),
@@ -1016,6 +1021,10 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
     }
     if let Some((owner, target)) = app.menu_auto.clone() {
         automation::lane_menu(app, ui, owner, &target);
+        return;
+    }
+    if let Some((clip, index)) = app.menu_marker {
+        stretch_markers::marker_menu(app, ui, clip, index);
         return;
     }
     if let Some(clip) = app.menu_clip.filter(|&c| app.session.project.clip(c).is_some()) {
@@ -1054,6 +1063,7 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
             }
         } else {
             ui.menu_button("Speed and pitch", |ui| speed_menu(app, ui, clip));
+            stretch_markers::item_menu(app, ui, clip);
         }
         if with_key(app, ui, "Item properties...", Action::Properties) {
             app.properties = Some(clip);
@@ -1090,6 +1100,7 @@ fn speed_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
         app.session.begin("Reset speed and pitch");
         app.session.project.set_clip_speed(clip, 1.0);
         app.session.project.set_clip_pitch(clip, 0.0);
+        app.session.project.clear_stretch_markers(clip);
         ui.close();
     }
 }
@@ -1112,6 +1123,10 @@ pub(super) fn speed_fields(app: &mut App, ui: &mut Ui, clip: ClipId, current: &C
         app.session.project.set_clip_speed(clip, speed);
     }
     ui.end_row();
+    // A MIDI item's notes are moved in the piano roll instead.
+    if current.is_midi() {
+        return;
+    }
     controls::name(ui, "Pitch");
     let field = egui::DragValue::new(&mut pitch)
         .range(-ld_core::MAX_CLIP_PITCH..=ld_core::MAX_CLIP_PITCH)
@@ -1172,6 +1187,11 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
     if take_lanes::start_drag(app, origin, modifiers) {
         return;
     }
+    if let Some((clip, index)) = stretch_markers::hit(&app.view, &app.session.project, origin) {
+        app.session.begin("Move stretch marker");
+        app.drag = Some(Drag::StretchMarker { clip, index });
+        return;
+    }
     let Some((clip, zone)) = hit_test(&app.view, &app.session.project, origin) else {
         let before = app.session.selection.clone();
         let kept = if modifiers.command { before.clone() } else { BTreeSet::new() };
@@ -1187,7 +1207,7 @@ fn start_drag(app: &mut App, origin: Pos2, modifiers: egui::Modifiers) {
             app.session.begin("Trim item start");
             Drag::TrimStart(clip)
         }
-        Zone::Right if modifiers.alt && !snapshot.is_midi() => {
+        Zone::Right if modifiers.alt => {
             app.session.begin("Stretch item");
             Drag::Stretch(clip)
         }
@@ -1314,6 +1334,9 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
         Drag::Stretch(clip) => {
             app.session.project.stretch_clip_end(*clip, snapped);
         }
+        Drag::StretchMarker { clip, index } => {
+            app.session.project.move_stretch_marker(*clip, *index, snapped);
+        }
         Drag::FadeIn(clip) => {
             if let Some(start) = app.session.project.clip(*clip).map(|c| c.start) {
                 app.session.project.set_clip_fades(*clip, Some(time - start), None);
@@ -1352,6 +1375,9 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
 /// Calls `line(time, is_bar, bar_index)` for every grid line in view.
 fn for_grid_lines(app: &App, mut line: impl FnMut(f64, bool, i64)) {
     let project = &app.session.project;
+    if project.has_tempo_changes() {
+        return tempo::grid_lines(app, MIN_GRID_SPACING, line);
+    }
     let (view, bar) = (&app.view, project.bar_seconds());
     let end = view.scroll + view.visible_seconds();
 
@@ -1584,6 +1610,7 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
             // Silent until its stretched copy is made.
             let waiting = media.is_some() && path.is_some_and(|p| app.audio.library.for_clip(p, clip).is_none());
             paint_clip(&painter, view, bounds, base, selected, lit, clip, media.map(|m| &**m), note, waiting);
+            stretch_markers::paint(&painter, view, bounds, base, clip);
         }
 
         if let (Some(from), true) = (app.recording_from, track.armed) {
@@ -1749,7 +1776,11 @@ fn paint_clip(
                 let to = (view.time(x + 1.0) - clip.start).min(clip.length);
                 if to > from {
                     let level = gain * fade_level(clip, (from + to) / 2.0);
-                    let (start, end) = ((clip.offset + from * clip.speed) * rate, (clip.offset + to * clip.speed) * rate);
+                    let (start, end) = if clip.stretch_markers.is_empty() {
+                        ((clip.offset + from * clip.speed) * rate, (clip.offset + to * clip.speed) * rate)
+                    } else {
+                        (clip.source_time(clip.start + from) * rate, clip.source_time(clip.start + to) * rate)
+                    };
                     for (channel, eased) in glow.iter_mut().enumerate() {
                         let (low, high) = media.peaks.range(&media.audio, channel, start, end);
                         let bright = media.peaks.brightness(channel, start, end);
@@ -1798,13 +1829,15 @@ fn paint_clip(
     let out_x = bounds.right() - (clip.fade_out * view.zoom) as f32;
     let ink = theme::ink(base);
     let stroke = Stroke::new(1.5, theme::faded(ink, 0.8));
-    if clip.fade_in > 0.0 {
+    // Fades an older version left on a MIDI item are not heard, so not shown.
+    let fades = !clip.is_midi() || clip.fades_notes;
+    if clip.fade_in > 0.0 && fades {
         painter.line_segment([Pos2::new(bounds.left(), wave.bottom()), Pos2::new(in_x, wave.top())], stroke);
     }
-    if clip.fade_out > 0.0 {
+    if clip.fade_out > 0.0 && fades {
         painter.line_segment([Pos2::new(out_x, wave.top()), Pos2::new(bounds.right(), wave.bottom())], stroke);
     }
-    if selected && bounds.width() >= 18.0 && !clip.is_midi() {
+    if selected && bounds.width() >= 18.0 {
         for x in [in_x.max(bounds.left() + 6.0), out_x.min(bounds.right() - 6.0)] {
             painter.circle(Pos2::new(x, bounds.top() + 6.0), 4.0, t.point, Stroke::new(1.0, theme::mix(base, t.text, 0.3)));
         }

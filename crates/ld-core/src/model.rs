@@ -69,6 +69,9 @@ pub struct Project {
     /// keep their names on a computer that does not have them. Needs format 7.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<SavedSound>,
+    /// Where the tempo changes from `tempo_bpm`. Needs format 7. See [`crate::tempo`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tempo_changes: Vec<crate::TempoChange>,
     /// Source of every id in the project. It only ever grows, so an id is never
     /// reused for a different object, not even after undo.
     pub(crate) next_id: u64,
@@ -90,6 +93,7 @@ impl Default for Project {
             automation_follows_items: false,
             take_groups: Vec::new(),
             sounds: Vec::new(),
+            tempo_changes: Vec::new(),
             next_id: 1,
         }
     }
@@ -168,6 +172,10 @@ pub struct Track {
     /// A folder whose tracks are hidden in the track list.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
+    /// The MIDI input whose notes this track hears and records, by name;
+    /// `None` is every input. Format 7.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_input: Option<String>,
 }
 
 /// One lane of takes under a track. Clips in it do not overlap.
@@ -213,6 +221,7 @@ impl Default for Track {
             automation: Vec::new(),
             folder: false,
             collapsed: false,
+            midi_input: None,
         }
     }
 }
@@ -295,6 +304,19 @@ pub struct Clip {
     /// that they sound as they did. See [`Clip::heard_notes`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plays_held_notes: bool,
+    /// A MIDI item's fades make the notes in them softer. Items from before
+    /// Wren 0.12 kept fades they did not play, so they leave them unheard.
+    /// Format 7. See [`Clip::heard_notes`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fades_notes: bool,
+    /// Places in an audio item's file pinned to places in the item, in order.
+    /// Format 7. See [`crate::stretch_markers`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretch_markers: Vec<crate::StretchMarker>,
+    /// Keeps its beats when the tempo changes. Format 7. See
+    /// [`crate::follow_tempo`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_tempo: bool,
     pub source: ClipSource,
 }
 
@@ -317,16 +339,31 @@ impl Clip {
 
     /// Whether the clip plays a stretched or pitch-shifted copy of its file.
     pub fn is_stretched(&self) -> bool {
-        self.speed != 1.0 || self.pitch != 0.0
+        self.speed != 1.0 || self.pitch != 0.0 || !self.stretch_markers.is_empty()
     }
 
     /// The place in the file heard at timeline position `time`.
     pub fn source_time(&self, time: f64) -> f64 {
+        if !self.stretch_markers.is_empty() {
+            return self.marked_source_time(time);
+        }
         self.offset + (time - self.start) * self.speed
+    }
+
+    /// Where on the timeline the place `source` in the file, or in a MIDI
+    /// item's own time, is heard.
+    pub fn timeline_time(&self, source: f64) -> f64 {
+        if !self.stretch_markers.is_empty() {
+            return self.marked_timeline_time(source);
+        }
+        self.start + (source - self.offset) / self.speed
     }
 
     /// How much of the file the clip plays.
     pub fn source_length(&self) -> f64 {
+        if !self.stretch_markers.is_empty() {
+            return self.source_time(self.end()) - self.offset;
+        }
         self.length * self.speed
     }
 

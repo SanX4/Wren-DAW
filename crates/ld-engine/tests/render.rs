@@ -356,6 +356,23 @@ mod stretching {
     }
 
     #[test]
+    fn stretch_markers_place_each_part_of_the_file_where_they_say() {
+        let mut f = Fixture::new();
+        // A second at 440 Hz, then a second at 660 Hz.
+        let mut tones = sine(440.0, 1.0);
+        tones.extend(sine(660.0, 1.0));
+        let (_, clip) = f.track_with(tones, 0.0);
+        assert_eq!(f.project.add_stretch_marker(clip, 1.0), Some(1));
+        assert!(f.project.move_stretch_marker(clip, 1, 1.5), "the first second now lasts one and a half");
+        f.make_stretched();
+        let (left, _) = f.render_to(2.5);
+        assert!((pitch(&left[S / 4..5 * S / 4]) - 440.0).abs() < 5.0);
+        assert!((pitch(&left[8 * S / 5..19 * S / 10]) - 660.0).abs() < 8.0);
+        assert!(loud(&left[S / 10..2 * S - S / 20]), "sound all the way to the end");
+        assert!(quiet(&left[2 * S + 100..]), "the item ends where it did");
+    }
+
+    #[test]
     fn a_pitch_shift_keeps_the_length() {
         let mut f = Fixture::new();
         let (_, clip) = f.track_with(sine(440.0, 1.0), 0.0);

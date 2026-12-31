@@ -303,7 +303,7 @@ impl Processor {
             && self.waiting.is_none()
             && !self.calibrating
             && self.monitor.is_none()
-            && self.midi.is_none()
+            && self.midi.iter().all(Option::is_none)
             && self.active_loop().is_none()
             && self.ramp >= 1.0
             && self.commands.is_empty();
@@ -384,7 +384,8 @@ impl Processor {
             run_fader(&mut self.graph.master, out_left, out_right, coefficient);
             if self.graph.metronome {
                 let heard = position - self.graph.latency as i64;
-                add_click(&self.graph, self.sample_rate, heard, out_left, out_right, &self.envelope[..frames]);
+                let beats = &self.graph.beats;
+                add_click(|t| *beats.at(t), self.graph.beats_per_bar, self.sample_rate, heard, out_left, out_right, &self.envelope[..frames]);
             }
             self.practice.render(out_left, out_right);
             left[here.clone()].copy_from_slice(out_left);

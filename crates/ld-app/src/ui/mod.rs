@@ -30,12 +30,15 @@ pub(super) mod levels;
 mod piano;
 mod plugin_lanes;
 mod metronome;
+mod midi_inputs;
 mod practice;
 mod song;
 mod sampler;
 mod song_replace;
 mod song_trainer;
+mod tempo;
 mod sounds;
+mod stretch_markers;
 #[cfg(feature = "ui-test")]
 mod screenshot;
 #[cfg(feature = "ui-test")]
@@ -162,6 +165,8 @@ pub struct App {
     view: arrange::View,
     drag: Option<arrange::Drag>,
     menu_clip: Option<ClipId>,
+    /// The stretch marker right-clicked, `(item, index)`.
+    menu_marker: Option<(ClipId, usize)>,
     /// The take lane a context menu was opened on, and the take clip under
     /// the pointer there.
     menu_take: Option<(TrackId, usize, Option<(f64, f64)>)>,
@@ -189,6 +194,8 @@ pub struct App {
     follow: bool,
     metronome: bool,
     show_mixer: bool,
+    /// The tempo lane under the ruler.
+    show_tempo: bool,
     /// When `settings.layout` last changed and is still to be written.
     layout_changed: Option<Instant>,
     /// Off in tests, which must not write the settings of whoever runs them.
@@ -389,6 +396,7 @@ impl App {
             view: arrange::View::with_track_height(layout.track_height),
             drag: None,
             menu_clip: None,
+            menu_marker: None,
             menu_take: None,
             menu_auto: None,
             auto_write: false,
@@ -404,6 +412,7 @@ impl App {
             follow: layout.follow,
             metronome: false,
             show_mixer: layout.mixer,
+            show_tempo: false,
             layout_changed: None,
             writes_settings: false,
             readout: toolbar::Readout::default(),
@@ -1016,7 +1025,7 @@ impl App {
         };
         // Tracks with an instrument record notes; the others record audio.
         let (notes, audio): (Vec<_>, Vec<_>) = armed.into_iter().partition(|a| a.3);
-        if !notes.is_empty() && self.audio.midi_input().is_none() {
+        if !notes.is_empty() && !self.audio.has_midi_input() {
             self.report_error("To record notes, choose a MIDI input in Options > Audio settings.");
             if audio.is_empty() {
                 return;
@@ -1055,7 +1064,6 @@ impl App {
         let wanted: Vec<(TrackId, PathBuf)> = takes.iter().map(|t| (t.track, t.path.clone())).collect();
         let was_playing = self.playing;
         let cursor = self.session.cursor;
-        let lead = PUNCH_LEAD_BARS * self.session.project.bar_seconds();
         // Notes left from before are not part of this take.
         let mut stale = Vec::new();
         self.audio.take_recorded_midi(&mut stale);
@@ -1067,7 +1075,7 @@ impl App {
         let from = match punch {
             // A punch-in starts from its own run-up, playing or not.
             Some((mark, _)) => {
-                let from = (mark - lead).max(0.0);
+                let from = self.session.project.seconds_before(mark, PUNCH_LEAD_BARS).max(0.0);
                 controller.seek(from);
                 from
             }
@@ -1188,21 +1196,23 @@ impl App {
         }
     }
 
-    /// Puts the notes played while recording into a MIDI item on each armed
-    /// track with an instrument. Round a loop, every pass goes in one item.
+    /// Puts the notes played while recording on the armed tracks with an
+    /// instrument that heard them; round a loop, each time round is a take.
     fn finish_midi_take(&mut self, from: f64, stopped_at: f64, looped: Option<(f64, f64)>) {
         self.audio.take_recorded_midi(&mut self.midi_taken);
         let taken = std::mem::take(&mut self.midi_taken);
-        if self.audio.midi_input().is_none() {
+        if !self.audio.has_midi_input() {
             return;
         }
-        let Some(mut notes) = self.recorded_notes(&taken, from, stopped_at, looped) else { return };
+        let mut groups = self.recorded_groups(&taken, from, stopped_at, looped);
         // The keyboard's own delay on this setup, as measured for it.
         if let Some(io) = &self.audio.io {
             let seconds = f64::from(self.settings.midi_record_offset(&io.setup_name(""))) / 1000.0;
-            driver_care::shift_recorded_notes(&mut notes.notes, &mut notes.controls, seconds);
+            for pass in groups.iter_mut().flat_map(|g| &mut g.passes) {
+                driver_care::shift_recorded_notes(&mut pass.notes, &mut pass.controls, seconds);
+            }
         }
-        let count = self.session.add_recorded_notes(&notes.tracks, notes.start, notes.length, &notes.notes, &notes.controls);
+        let count = self.session.add_recorded_notes(&groups);
         if !self.status.as_ref().is_some_and(|s| s.2) {
             match count {
                 0 => self.info("No notes were played."),
@@ -1211,36 +1221,19 @@ impl App {
         }
     }
 
-    /// What was played on the keyboard, as it goes on the armed tracks with an
-    /// instrument, if there are any. Times are on the timeline.
-    fn recorded_notes(
+    /// What was played on the keyboards, as it goes on the armed tracks with
+    /// an instrument. Times are on the timeline.
+    fn recorded_groups(
         &self,
         taken: &[ld_engine::RecordedMidi],
         from: f64,
         stopped_at: f64,
         looped: Option<(f64, f64)>,
-    ) -> Option<autosave::RecordingNotes> {
-        let tracks: Vec<TrackId> =
-            self.session.project.tracks.iter().filter(|t| t.armed && t.has_instrument()).map(|t| t.id).collect();
-        if tracks.is_empty() {
-            return None;
-        }
-        let rate = f64::from(self.audio.rate());
-        let events: Vec<(f64, u8, u8)> = taken
-            .iter()
-            .filter(|r| matches!(r.message[0], 0x80 | 0x90))
-            .map(|r| (r.position as f64 / rate, r.message[1], if r.message[0] == 0x90 { r.message[2] } else { 0 }))
-            .collect();
-        let mut controls: Vec<ld_core::Control> =
-            taken.iter().filter_map(|r| ld_core::Control::from_message(r.message, r.position as f64 / rate)).collect();
-        let wrapped = stopped_at < from || taken.windows(2).any(|w| w[1].position < w[0].position);
-        let (start, end) = match looped {
-            Some((loop_start, loop_end)) if from < loop_end && wrapped => (from.min(loop_start), loop_end),
-            _ => (from, stopped_at.max(from)),
-        };
-        let notes = ld_core::midi::pair_notes(&events, end);
-        ld_core::midi::sort_controls(&mut controls);
-        Some(autosave::RecordingNotes { tracks, start, length: end - start, notes, controls })
+    ) -> Vec<crate::recorded::RecordedGroup> {
+        let laps = self.audio.controller.as_ref().map_or(0, |c| c.shared().capture_laps());
+        let span = crate::recorded::Span { from, stopped_at, looped, laps };
+        let name = |slot| self.audio.midi_input_in(slot).map(str::to_string);
+        crate::recorded::recorded_groups(&self.session.project, taken, f64::from(self.audio.rate()), name, span)
     }
 
     /// The notes of the recording that is running, for the recovery copy.
@@ -1252,10 +1245,8 @@ impl App {
         let rate = f64::from(self.audio.rate());
         let now = self.audio.controller.as_ref().map_or(from, |c| c.position());
         let latest = self.midi_taken.iter().map(|r| r.position as f64 / rate).fold(now, f64::max);
-        let mut notes = self.recorded_notes(&self.midi_taken, from, latest, self.recording_loop)?;
-        notes.notes = crate::session::notes_of_item(&notes.notes, notes.start, notes.length);
-        notes.controls = crate::session::controls_of_item(&notes.controls, notes.start, notes.length);
-        (!notes.notes.is_empty()).then_some(notes)
+        let groups = self.recorded_groups(&self.midi_taken, from, latest, self.recording_loop);
+        (!groups.is_empty()).then_some(autosave::RecordingNotes(groups))
     }
 
     /// Where the running recording belongs, as far as can be told so far.
@@ -1730,7 +1721,7 @@ impl App {
         let project = &mut self.session.project;
         project.loop_enabled = !project.loop_enabled;
         if project.loop_enabled && project.loop_region.is_none() {
-            let end = project.content_end().max(project.bar_seconds() * 4.0);
+            let end = project.content_end().max(project.bar_beat_to_seconds(5.0, 1.0));
             project.loop_region = Some(ld_core::Region::new(0.0, end));
         }
     }
@@ -1856,7 +1847,7 @@ impl App {
                 self.report_error(error);
             }
         }
-        if let Some(error) = self.audio.sync_midi(self.settings.midi_input.as_deref()) {
+        if let Some(error) = self.audio.sync_midi(&self.settings.midi_inputs()) {
             self.report_error(error);
         }
         if self.recording_from.is_some() {

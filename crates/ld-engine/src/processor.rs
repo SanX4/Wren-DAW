@@ -1,5 +1,6 @@
 //! The audio-thread half of the engine. Nothing here allocates or frees.
 
+use crate::beats::Steady;
 use crate::calibrate;
 use crate::follow::Follower;
 use crate::graph::{ClipNode, Delay, Graph, KeyTap, MidiEvent, SendNode, Stereo, Strip, TrackNode};
@@ -32,6 +33,8 @@ const START_SECONDS: f64 = 0.2;
 const LONGEST_WAIT_SECONDS: usize = 2;
 /// Messages from a MIDI keyboard taken in one block. More wait for the next.
 const LIVE_NOTES: usize = 256;
+/// MIDI inputs that can play at once.
+pub const MAX_MIDI_INPUTS: usize = 16;
 /// The keyboard's pedal and pitch wheel when nobody is touching them.
 const PEDAL_UP: [u8; 3] = [0xB0, ld_core::midi::SUSTAIN_PEDAL, 0];
 const WHEEL_CENTRE: [u8; 3] = [0xE0, 0, 0x40];
@@ -51,7 +54,8 @@ pub(crate) enum Command {
     Stop,
     Seek(i64),
     Monitor(Option<MonitorFeed>),
-    Midi(Option<MidiFeed>),
+    /// The MIDI input in slot `.0`, or none there.
+    Midi(usize, Option<MidiFeed>),
     Practice(PracticeSettings),
     /// Plays the calibration clicks in place of everything else, or stops
     /// doing so.
@@ -79,6 +83,8 @@ struct CountIn {
     /// Frames of it heard so far.
     done: usize,
     total: usize,
+    /// At the tempo where playing starts.
+    samples_per_beat: f64,
 }
 
 /// Things the audio thread is done with, returned so the UI thread frees them.
@@ -96,17 +102,33 @@ pub struct RecordedMidi {
     /// `[0x90, pitch, velocity]` for a note on, `[0x80, pitch, 0]` for a note
     /// off, else a controller or pitch bend message.
     pub message: [u8; 3],
+    /// The slot of the input it was played on.
+    pub input: u8,
+    /// How many times playing had gone back round the loop since recording
+    /// began. The pedal and wheel, where they are held, are recorded again at
+    /// the start of each time round.
+    pub lap: u32,
 }
 
 /// Notes from a MIDI keyboard on their way in, and the recording on its way out.
 pub struct MidiFeed {
     input: Consumer<[u8; 3]>,
     record: Producer<RecordedMidi>,
+    /// The input's name, which tracks choose it by.
+    pub(crate) name: String,
+    /// Its pedal and pitch wheel, as last moved.
+    pedal: [u8; 3],
+    wheel: [u8; 3],
 }
 
 impl MidiFeed {
     pub fn new(input: Consumer<[u8; 3]>, record: Producer<RecordedMidi>) -> Self {
-        Self { input, record }
+        Self { input, record, name: String::new(), pedal: PEDAL_UP, wheel: WHEEL_CENTRE }
+    }
+
+    /// The pedal and wheel, where they are not at rest.
+    fn held(&self) -> [Option<[u8; 3]>; 2] {
+        [(self.pedal, PEDAL_UP), (self.wheel, WHEEL_CENTRE)].map(|(now, rest)| (now != rest).then_some(now))
     }
 }
 
@@ -142,13 +164,14 @@ pub struct Processor {
     garbage: Producer<Garbage>,
     shared: Arc<Shared>,
     monitor: Option<MonitorFeed>,
-    midi: Option<MidiFeed>,
-    /// Notes from the keyboard in the current block.
-    live_notes: [[u8; 3]; LIVE_NOTES],
+    /// The MIDI inputs, each in its own slot.
+    midi: [Option<MidiFeed>; MAX_MIDI_INPUTS],
+    /// Notes from the keyboards in the current block, with the slot each came
+    /// from.
+    live_notes: [(u8, [u8; 3]); LIVE_NOTES],
     live_count: usize,
-    /// The keyboard's pedal and pitch wheel, as last moved.
-    live_pedal: [u8; 3],
-    live_wheel: [u8; 3],
+    /// Times round the loop since recording began: see [`RecordedMidi::lap`].
+    lap: u32,
     /// Every note was let go: the instruments are to be told again where the
     /// keyboard's pedal and wheel are.
     resend_live: bool,
@@ -205,11 +228,10 @@ impl Processor {
             garbage,
             shared,
             monitor: None,
-            midi: None,
-            live_notes: [[0; 3]; LIVE_NOTES],
+            midi: Default::default(),
+            live_notes: [(0, [0; 3]); LIVE_NOTES],
             live_count: 0,
-            live_pedal: PEDAL_UP,
-            live_wheel: WHEEL_CENTRE,
+            lap: 0,
             resend_live: false,
             input: vec![0.0; MAX_BLOCK * MAX_INPUT_CHANNELS],
             input_frames: 0,
@@ -294,6 +316,11 @@ impl Processor {
                         }
                         // Released after, so that whoever sees this wrap sees the switch.
                         self.shared.loop_wraps.store(wraps, Release);
+                        if self.shared.capturing.load(Relaxed) {
+                            self.lap += 1;
+                            self.shared.capture_laps.store(self.lap, Release);
+                            self.record_held();
+                        }
                     }
                 }
                 if self.stopping && self.ramp <= 0.0 {
@@ -310,8 +337,9 @@ impl Processor {
     fn begin_count_in(&mut self) {
         if self.graph.count_in_bars > 0 {
             let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar);
-            let total = (beats * self.graph.samples_per_beat).round().max(1.0) as usize;
-            self.count_in = Some(CountIn { done: 0, total });
+            let samples_per_beat = self.graph.beats.at(self.position as f64).samples_per_beat;
+            let total = (beats * samples_per_beat).round().max(1.0) as usize;
+            self.count_in = Some(CountIn { done: 0, total, samples_per_beat });
         }
     }
 
@@ -354,19 +382,22 @@ impl Processor {
         self.shared.first_input_ns.store(0, Relaxed);
         self.shared.capture_start_ns.store(self.shared.now_ns(), Relaxed);
         self.shared.capturing.store(true, Release);
-        // A pedal already down, or a wheel already bent, belongs to the take.
-        let held = self.held_by_keyboard();
-        if let Some(feed) = &mut self.midi {
-            let position = (self.position - self.graph.latency as i64).max(0);
-            for message in held.into_iter().flatten() {
-                let _ = feed.record.push(RecordedMidi { position, message });
-            }
-        }
+        self.lap = 0;
+        self.shared.capture_laps.store(0, Release);
+        self.record_held();
     }
 
-    /// The keyboard's pedal and wheel, where they are not at rest.
-    fn held_by_keyboard(&self) -> [Option<[u8; 3]>; 2] {
-        [(self.live_pedal, PEDAL_UP), (self.live_wheel, WHEEL_CENTRE)].map(|(now, rest)| (now != rest).then_some(now))
+    /// Records a pedal already down, or a wheel already bent, as part of the
+    /// take or of the time round the loop that begins now.
+    fn record_held(&mut self) {
+        let position = (self.position - self.graph.latency as i64).max(0);
+        let lap = self.lap;
+        for (slot, feed) in self.midi.iter_mut().enumerate() {
+            let Some(feed) = feed else { continue };
+            for message in feed.held().into_iter().flatten() {
+                let _ = feed.record.push(RecordedMidi { position, message, input: slot as u8, lap });
+            }
+        }
     }
 
     /// Recording goes on through the jump back, so a take is one continuous
@@ -406,7 +437,7 @@ impl Processor {
             match self.commands.peek() {
                 // A new graph may retire one waiting for the loop as well.
                 Ok(Command::Graph(_) | Command::GraphAtLoop(_)) if self.garbage.slots() < 2 => break,
-                Ok(Command::Monitor(_) | Command::Midi(_)) if self.garbage.is_full() => break,
+                Ok(Command::Monitor(_) | Command::Midi(..)) if self.garbage.is_full() => break,
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -429,10 +460,13 @@ impl Processor {
                         self.use_graph(graph);
                     }
                 }
-                Command::Midi(feed) => {
-                    (self.live_pedal, self.live_wheel) = (PEDAL_UP, WHEEL_CENTRE);
-                    let old = std::mem::replace(&mut self.midi, feed);
-                    self.retire(Garbage::Midi(old));
+                Command::Midi(slot, feed) => {
+                    if let Some(place) = self.midi.get_mut(slot) {
+                        let old = std::mem::replace(place, feed);
+                        self.retire(Garbage::Midi(old));
+                    } else {
+                        self.retire(Garbage::Midi(feed));
+                    }
                 }
                 Command::Monitor(feed) => {
                     let old = std::mem::replace(&mut self.monitor, feed);
@@ -551,21 +585,24 @@ impl Processor {
     /// records them while capturing.
     fn read_live_notes(&mut self) {
         self.live_count = 0;
-        let Some(feed) = &mut self.midi else { return };
         let capturing = self.shared.capturing.load(Relaxed);
         // As heard: plugins hold the song back by their delay.
         let heard = self.position - self.graph.latency as i64;
-        while self.live_count < LIVE_NOTES {
-            let Ok(message) = feed.input.pop() else { break };
-            self.live_notes[self.live_count] = message;
-            self.live_count += 1;
-            match message {
-                [0xB0, ld_core::midi::SUSTAIN_PEDAL, _] => self.live_pedal = message,
-                [0xE0, ..] => self.live_wheel = message,
-                _ => {}
-            }
-            if capturing {
-                let _ = feed.record.push(RecordedMidi { position: heard.max(0), message });
+        let lap = self.lap;
+        for (slot, feed) in self.midi.iter_mut().enumerate() {
+            let Some(feed) = feed else { continue };
+            while self.live_count < LIVE_NOTES {
+                let Ok(message) = feed.input.pop() else { break };
+                self.live_notes[self.live_count] = (slot as u8, message);
+                self.live_count += 1;
+                match message {
+                    [0xB0, ld_core::midi::SUSTAIN_PEDAL, _] => feed.pedal = message,
+                    [0xE0, ..] => feed.wheel = message,
+                    _ => {}
+                }
+                if capturing {
+                    let _ = feed.record.push(RecordedMidi { position: heard.max(0), message, input: slot as u8, lap });
+                }
             }
         }
     }
@@ -683,8 +720,8 @@ impl Processor {
         let coefficient = self.gain_coefficient;
         let transport = self.transport();
         let (mut missed, offline) = (false, self.offline);
-        let held = self.held_by_keyboard();
         let resend = std::mem::take(&mut self.resend_live);
+        let inputs = &self.midi;
         let graph = &mut *self.graph;
         // Standing still, plugins are given a setting only where it is.
         let moving = if rolling { frames } else { 0 };
@@ -717,13 +754,21 @@ impl Processor {
                 play_events(track, start, frames, self.clip_limit);
             }
             if track.midi_monitor {
+                let hears = |slot: usize| {
+                    track.midi_input.as_deref().is_none_or(|name| inputs[slot].as_ref().is_some_and(|f| f.name == name))
+                };
                 if resend {
-                    for &message in held.iter().flatten() {
-                        send_midi(&mut track.strip, 0, message);
+                    for (slot, feed) in inputs.iter().enumerate() {
+                        let Some(feed) = feed.as_ref().filter(|_| hears(slot)) else { continue };
+                        for message in feed.held().into_iter().flatten() {
+                            send_midi(&mut track.strip, 0, message);
+                        }
                     }
                 }
-                for &message in &self.live_notes[..self.live_count] {
-                    send_midi(&mut track.strip, 0, message);
+                for &(slot, message) in &self.live_notes[..self.live_count] {
+                    if hears(usize::from(slot)) {
+                        send_midi(&mut track.strip, 0, message);
+                    }
                 }
             }
             track.own_delay.process(left, right);
@@ -772,7 +817,8 @@ impl Processor {
         // is held back as much as plugins hold back the mix.
         if rolling && self.graph.metronome {
             let heard = self.position - self.graph.latency as i64;
-            add_click(&self.graph, self.sample_rate, heard, left, right, &self.envelope[..frames]);
+            let beats = &self.graph.beats;
+            add_click(|t| *beats.at(t), self.graph.beats_per_bar, self.sample_rate, heard, left, right, &self.envelope[..frames]);
         }
         // The practice click ignores the transport and plugin delay: it is
         // what the player follows, so it goes out as soon as possible.
@@ -780,7 +826,8 @@ impl Processor {
         if let Some(count) = &self.count_in {
             // As late as plugins make the song, so that it comes in on the beat.
             let heard = count.done as i64 - self.graph.latency as i64;
-            add_click(&self.graph, self.sample_rate, heard, left, right, &ALWAYS[..frames]);
+            let steady = Steady { sample: 0.0, beat: 0.0, samples_per_beat: count.samples_per_beat, quarter: 0.0, bpm: 0.0 };
+            add_click(|_| steady, self.graph.beats_per_bar, self.sample_rate, heard, left, right, &ALWAYS[..frames]);
         }
     }
 
@@ -792,12 +839,18 @@ impl Processor {
     /// What effects are told about the block that starts at `position`.
     fn transport_at(&self, position: i64) -> Transport {
         let (numerator, denominator) = self.graph.time_signature;
-        let quarters = position as f64 * self.graph.tempo_bpm / (60.0 * f64::from(self.sample_rate));
+        let rate = 60.0 * f64::from(self.sample_rate);
+        let (quarters, tempo_bpm) = if self.graph.beats.is_constant() {
+            (position as f64 * self.graph.tempo_bpm / rate, self.graph.tempo_bpm)
+        } else {
+            let steady = self.graph.beats.at(position as f64);
+            (steady.quarter + (position as f64 - steady.sample) * steady.bpm / rate, steady.bpm)
+        };
         let bar = f64::from(numerator) * 4.0 / f64::from(denominator);
         Transport {
             playing: self.rolling() && !self.stopping,
             recording: self.shared.capturing.load(Relaxed),
-            tempo_bpm: self.graph.tempo_bpm,
+            tempo_bpm,
             numerator,
             denominator,
             sample: position,
@@ -820,6 +873,10 @@ fn add_clip(
     from_disk: &mut Stereo,
     offline: bool,
 ) -> bool {
+    if !clip.quick.is_empty() {
+        add_quick(clip, position, limit, left, right, envelope);
+        return true;
+    }
     let frames = left.len() as i64;
     // The part of this block the clip covers and the source can supply.
     let first = position.max(clip.start).max(-clip.source_delta);
@@ -852,19 +909,47 @@ fn add_clip(
     };
     for (index, t) in (first..last).enumerate() {
         let out = (t - position) as usize;
-        let mut gain = clip.gain * envelope[out];
-        let from_start = t - clip.start;
-        if from_start < clip.fade_in {
-            gain *= from_start as f32 / clip.fade_in as f32;
-        }
-        let to_end = clip.end - 1 - t;
-        if to_end < clip.fade_out {
-            gain *= to_end as f32 / clip.fade_out as f32;
-        }
+        let gain = clip_gain(clip, t, envelope[out]);
         left[out] += source_left[index] * gain;
         right[out] += source_right[index] * gain;
     }
     found
+}
+
+/// A clip's level at timeline sample `t`, with its fades.
+fn clip_gain(clip: &ClipNode, t: i64, envelope: f32) -> f32 {
+    let mut gain = clip.gain * envelope;
+    let from_start = t - clip.start;
+    if from_start < clip.fade_in {
+        gain *= from_start as f32 / clip.fade_in as f32;
+    }
+    let to_end = clip.end - 1 - t;
+    if to_end < clip.fade_out {
+        gain *= to_end as f32 / clip.fade_out as f32;
+    }
+    gain
+}
+
+/// Adds a quick version of a clip whose stretched copy is not made yet: the
+/// file in memory, read faster or slower between its samples.
+fn add_quick(clip: &ClipNode, position: i64, limit: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
+    let Samples::Memory(audio) = &clip.media.audio else { return };
+    let (source_left, source_right) = (audio.left(), audio.right());
+    let last_frame = source_left.len().min(source_right.len()) as f64 - 1.0;
+    let first = position.max(clip.start);
+    let last = (position + left.len() as i64).min(clip.end).min(limit);
+    for t in first..last {
+        let piece = clip.quick[clip.quick.partition_point(|p| p.at <= t).max(1) - 1];
+        let at = piece.source + (t - piece.at) as f64 * piece.rate;
+        if !(0.0..last_frame).contains(&at) {
+            continue;
+        }
+        let (index, part) = (at as usize, (at.fract()) as f32);
+        let out = (t - position) as usize;
+        let gain = clip_gain(clip, t, envelope[out]);
+        left[out] += (source_left[index] + (source_left[index + 1] - source_left[index]) * part) * gain;
+        right[out] += (source_right[index] + (source_right[index + 1] - source_right[index]) * part) * gain;
+    }
 }
 
 /// Silences `from..to` in a block that starts at `position`, fading out over the
@@ -1160,7 +1245,15 @@ static ALWAYS: [f32; MAX_BLOCK] = [1.0; MAX_BLOCK];
 
 /// A short decaying tone on every beat, higher on the first beat of a bar. It is
 /// a pure function of position, so it stays exact across seeks and loops.
-fn add_click(graph: &Graph, sample_rate: u32, position: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
+fn add_click(
+    beats: impl Fn(f64) -> Steady,
+    beats_per_bar: u32,
+    sample_rate: u32,
+    position: i64,
+    left: &mut [f32],
+    right: &mut [f32],
+    envelope: &[f32],
+) {
     let rate = sample_rate as f32;
     let length = (rate * 0.03) as i64;
     for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
@@ -1169,10 +1262,12 @@ fn add_click(graph: &Graph, sample_rate: u32, position: i64, left: &mut [f32], r
             continue;
         }
         // The beat whose rounded first sample is at or before `t`.
-        let beat = ((t as f64 + 0.5) / graph.samples_per_beat).floor();
-        let since = t - (beat * graph.samples_per_beat).round() as i64;
+        // With one tempo these are the sums of `(t + 0.5) / samples_per_beat`.
+        let steady = beats(t as f64 + 0.5);
+        let beat = steady.beat_of(t as f64 + 0.5).floor();
+        let since = t - steady.sample_of(beat).round() as i64;
         if (0..length).contains(&since) {
-            let accent = (beat as i64).rem_euclid(i64::from(graph.beats_per_bar)) == 0;
+            let accent = (beat as i64).rem_euclid(i64::from(beats_per_bar)) == 0;
             let frequency = if accent { 1760.0 } else { 1175.0 };
             let x = since as f32 / rate;
             let click = (x * frequency * std::f32::consts::TAU).cos() * (-x / 0.006).exp() * 0.35 * envelope[i];

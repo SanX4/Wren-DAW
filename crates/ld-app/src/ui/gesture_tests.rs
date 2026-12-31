@@ -1589,7 +1589,7 @@ fn notes_being_recorded_are_in_the_recovery_copy() {
     h.app.session.set_instrument(second, "synth", None);
     h.app.session.project.track_mut(second).unwrap().armed = true;
     h.app.recording_from = Some(0.0);
-    let played = |seconds: f64, message| ld_engine::RecordedMidi { position: (seconds * f64::from(RATE)) as i64, message };
+    let played = |seconds: f64, message| ld_engine::RecordedMidi { position: (seconds * f64::from(RATE)) as i64, message, input: 0, lap: 0 };
     h.app.midi_taken = vec![played(0.5, [0xB0, 64, 127]), played(1.0, [0x90, 40, 100]), played(1.5, [0x80, 40, 0])];
     h.app.autosave.as_mut().unwrap().make_soon_due();
     h.frame(Vec::new());
@@ -3387,3 +3387,8 @@ mod instruments;
 mod sampler;
 mod driver;
 mod assistants;
+mod tempo;
+mod midi_inputs;
+mod midi_items;
+mod stretch_markers;
+mod follow_tempo;

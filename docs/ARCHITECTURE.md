@@ -297,8 +297,23 @@ The engine never stretches while playing. `ld_media::stretch` makes a whole
 stretched copy of the file ahead of time with the Signalsmith Stretch library,
 in memory or, when long, as a working copy on disk. The `MediaLibrary` keeps
 copies by `StretchKey` (file, speed, pitch), and the graph plays a stretched
-clip from its copy, with `source_delta` divided by the speed. A clip whose copy
-is not made yet is silent, and export refuses with `RenderError::Stretching`.
+clip from its copy, with `source_delta` divided by the speed. While its copy
+is not made yet, a clip playing live reads its file in memory as a quick
+version: `ClipNode::quick` holds pieces (from a timeline sample, a place in the
+file and a rate), and `add_quick` reads between samples, so the clip is in time
+at another pitch. A file played from disk has no quick version and is silent.
+The graph is made again when the copy arrives. Export never plays a quick
+version: it refuses with `RenderError::Stretching`.
+
+An audio clip can have `stretch_markers` (`ld-core/src/stretch_markers.rs`):
+each pins a place in the file (`source`) to a place in unit time (`at`, the
+time at speed 1). `Clip::source_time`, `timeline_time` and `source_length` go
+through them when there are any, and take the old sums when there are none.
+`StretchKey` includes them, `LoadedMedia::stretched` makes the copy in pieces
+at each part's speed (`ld_media::stretch_pieces`), and the graph reads it with
+`source_delta` from `Clip::copy_time`. The quick version takes one piece per
+marker (`Clip::speed_pieces`). In the editor, `ui/stretch_markers.rs` draws the
+handles, moves them and adds the menu lines.
 In the editor, `stretcher.rs` makes copies on two worker threads for every key
 the project uses, and stops work on keys it no longer uses. The library lets go
 of copies no clip plays. Projects with stretched clips are format 4.
@@ -425,16 +440,45 @@ block ended, it first sends each controller's value at that point (`chase`). It
 releases sounding notes on seek, loop wrap, stop, a graph swap while playing,
 and at the end of the song; the synth and the plugin wrapper then let the pedal
 and wheels go too. A keyboard (`ld-engine/src/midi_in.rs`, through midir) feeds
-`MidiFeed`: its messages go to armed tracks with an instrument at the start of
-the next block, and while capturing each is written back with the song position
-it was heard at, after the pedal and wheel already held when capturing began.
-The editor pairs the notes when recording stops (`pair_notes`). Projects with
+a `MidiFeed`, one in each of `MAX_MIDI_INPUTS` slots (`ui/audio/midi_inputs.rs`
+opens those ticked in Audio settings). Its messages go at the start of the next
+block to the armed tracks with an instrument whose `Track::midi_input` is none
+or its name, and while capturing each is written back with the song position it
+was heard at, its slot and its lap: the times round the loop since capturing
+began (`Shared::capture_laps`). The pedal and wheel already held are written
+when capturing begins and again at each jump back. When recording stops,
+`ld-app/src/recorded.rs` gives each group of tracks the messages of its input,
+and `ld_core::midi_takes` pairs the notes (`pair_notes`) one time round at a
+time; several passes go in take lanes like audio (`Project::record_midi_takes`),
+all in one undo step. Projects with
 MIDI items are format 4, and format 6 with controls. Format 7 is needed by an
 item that plays a note held over its start, and by aftertouch or program
 changes (`Project::needs_format_7`).
 
 The piano roll is `ld-app/src/ui/piano.rs`. While it has been clicked in, it
 takes Delete, select all, copy, cut, paste and Escape before the timeline does.
+
+### Tempo changes
+
+`Project::tempo_changes` holds changes of tempo at places in quarter notes
+(`ld-core/src/tempo.rs`); `TempoMap` lays them out as segments with their start
+in seconds. Everything that turns time into beats asks `ld-core/src/time.rs`:
+`beat_at`, `seconds_at_beat`, `bar_beat_to_seconds`, `snap`, `grid_lines`,
+`format_bar_beat`, `tempo_at`. Each of them takes the sums of one tempo when the
+list is empty, so such a project is unchanged to the bit, and `needs_format_7`
+asks for format 7 only when it is not. The engine's `Beats` (`ld-engine/src/beats.rs`)
+is the same map in samples, made when the graph is compiled: the click, the
+count-in and what plugins are told look up the stretch they are in with a
+binary search, which neither allocates nor locks. The tempo lane is
+`ui/tempo.rs`, under the ruler.
+
+An item with `follows_tempo` (`ld-core/src/follow_tempo.rs`) is put back on its
+beats by every edit of the tempo (`set_tempo`, `set_tempo_at` and the tempo
+change functions), which keep the map from before and call
+`Project::follow_tempo` with it. An audio item gets a new start, length and
+speed, so the same audio fills its beats; a MIDI item gets a new start and
+length, and each note and control is moved to its beat. The edit and the move
+are one undo step. No item has the flag unless the user ticks it.
 
 ## Automation
 

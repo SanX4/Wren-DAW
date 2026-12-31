@@ -233,6 +233,8 @@ pub(crate) fn sanitize(project: &mut Project) {
     // In memory a project is always in the current format.
     project.format_version = FORMAT_VERSION;
     project.tempo_bpm = finite_or(project.tempo_bpm, 120.0).clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
+    project.sanitize_tempo_changes();
+    project.sanitize_stretch_markers();
     let ts = &mut project.time_signature;
     ts.numerator = ts.numerator.clamp(1, 32);
     if !matches!(ts.denominator, 1 | 2 | 4 | 8 | 16 | 32) {
@@ -683,6 +685,27 @@ pub(crate) mod tests {
         project.media.clear();
         sanitize(&mut project);
         assert_eq!(project.fx_slot(sampler).unwrap().sample, None);
+    }
+
+    #[test]
+    fn tempo_changes_need_format_7_and_a_project_without_them_is_written_as_before() {
+        let dir = TempDir::new();
+        let file = dir.0.join("tempo.wren");
+        let mut project = Project::default();
+        project.add_track("one");
+        save(&project, &file).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(!before.contains("tempo_changes"));
+        assert!(format_of(&file) < 7);
+
+        project.put_tempo_change(8.0, 90.0);
+        save(&project, &file).unwrap();
+        assert_eq!(format_of(&file), 7, "an older build would play it at one tempo");
+        assert_eq!(load(&file).unwrap().tempo_changes, project.tempo_changes);
+
+        project.remove_tempo_change(0);
+        save(&project, &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     }
 
     #[test]

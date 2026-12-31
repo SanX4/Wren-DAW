@@ -620,6 +620,11 @@ fn input_chips(app: &mut App, ui: &mut Ui, id: TrackId) {
             track.monitor = !track.monitor;
         }
     });
+    // An instrument records notes, from a MIDI input.
+    if track.has_instrument() {
+        super::midi_inputs::track_chip(app, ui, id);
+        return;
+    }
     ui.add_enabled_ui(!recording, |ui| {
         show_levels = input_picker(ui, &mut track.input, channels.unwrap_or(2));
     });

@@ -75,7 +75,8 @@ works in the open window from phase 3.
 | `project.collect` | Copies outside files into the project | – | Files copied | `missing_audio` | Small | 2 |
 | `project.relink` | Points a missing file at the right one | file, new file | Items mended | `does_not_match` (length, rate or channels) | Small | 2 |
 | `project.find_missing` | Looks for missing files by name | folder | Likely files for each. Changes nothing | – | Small | 2 |
-| `project.set_tempo` | Sets the tempo | 20 to 400 BPM | – | – | Ready | 1 |
+| `project.set_tempo` | Sets the tempo, from the start or from a place on | 20 to 400 BPM, place | – | – | Ready | 1 |
+| `project.remove_tempo_change` | Takes away a tempo change | place | – | `not_found` | Ready | 1 |
 | `project.set_time_signature` | Sets beats per bar | beats, unit | – | – | Ready | 1 |
 | `history.undo`, `history.redo` | Steps back or forward | steps | What was undone | `nothing_to_undo` | Ready | 1 |
 

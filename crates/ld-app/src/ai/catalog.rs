@@ -121,7 +121,7 @@ pub const PARTS: &[&str] = &["summary", "tracks", "items", "effects", "song", "m
 
 /// What any operation can answer with instead.
 pub const COMMON_ERRORS: &[(&str, &str)] = &[
-    ("not_found", "No such project, loop, job or file"),
+    ("not_found", "No such project, loop, job, file or tempo change"),
     ("bad_value", "Out of range or of the wrong kind. The message says what is allowed"),
     ("project_changed", "The project is not as it was read. Read it again"),
     ("project_open", "Wren has it open. The user must close it there first"),
@@ -273,11 +273,23 @@ pub static OPS: &[Op] = &[
     Op {
         name: "project.set_tempo",
         tool: Tool::Edit,
-        does: "Sets the tempo. Recordings and items stay where they are",
-        inputs: &[needed("bpm", Kind::Number { least: 20.0, most: 400.0, unit: "BPM" }, "Quarter notes in a minute")],
+        does: "Sets the tempo, from the start or from a place on. Recordings and items stay where they are",
+        inputs: &[
+            needed("bpm", Kind::Number { least: 20.0, most: 400.0, unit: "BPM" }, "Quarter notes in a minute"),
+            may("from", Kind::Time, "A tempo change from here on; the tempo at the start without it"),
+        ],
         gives: "-",
         errors: &[],
-        example: r#"{"do": "project.set_tempo", "bpm": 96}"#,
+        example: r#"{"do": "project.set_tempo", "bpm": 96, "from": {"bar": 17}}"#,
+    },
+    Op {
+        name: "project.remove_tempo_change",
+        tool: Tool::Edit,
+        does: "Takes away a tempo change, so the tempo before it goes on",
+        inputs: &[needed("at", Kind::Time, "Where it is")],
+        gives: "-",
+        errors: &["not_found"],
+        example: r#"{"do": "project.remove_tempo_change", "at": {"bar": 17}}"#,
     },
     Op {
         name: "project.set_time_signature",

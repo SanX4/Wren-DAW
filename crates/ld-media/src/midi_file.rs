@@ -60,6 +60,9 @@ pub struct MidiFile {
     pub parts: Vec<FilePart>,
     /// The tempo at the start of the file, in beats per minute.
     pub tempo_bpm: f64,
+    /// Where the tempo changes after the start: quarter notes from the start,
+    /// and beats per minute from there.
+    pub tempo_changes: Vec<(f64, f64)>,
     /// Where the last note ends, in seconds.
     pub length: f64,
 }
@@ -256,6 +259,14 @@ impl TempoMap {
         seconds + (tick - from) as f64 * f64::from(micros) / 1e6 / self.ticks_per_quarter
     }
 
+    /// The changes after the start, as `(quarter notes, bpm)`.
+    fn changes(&self) -> Vec<(f64, f64)> {
+        if self.seconds_per_tick.is_some() {
+            return Vec::new();
+        }
+        self.points.iter().filter(|p| p.0 > 0).map(|p| (p.0 as f64 / self.ticks_per_quarter, 60e6 / f64::from(p.2.max(1)))).collect()
+    }
+
     fn start_bpm(&self) -> f64 {
         let micros = self.points.iter().take_while(|p| p.0 == 0).last().map_or(DEFAULT_TEMPO, |p| p.2);
         60e6 / f64::from(micros)
@@ -322,7 +333,7 @@ pub fn parse_midi(data: &[u8]) -> Result<MidiFile, MediaError> {
             parts.push(FilePart { name, channel, notes, controls });
         }
     }
-    Ok(MidiFile { parts, tempo_bpm: tempo.start_bpm(), length })
+    Ok(MidiFile { parts, tempo_bpm: tempo.start_bpm(), tempo_changes: tempo.changes(), length })
 }
 
 #[cfg(test)]
@@ -382,6 +393,7 @@ mod tests {
         ]);
         let midi = parse_midi(&file(1, 480, &[tempo_track, notes])).unwrap();
         assert_eq!(midi.tempo_bpm, 120.0);
+        assert_eq!(midi.tempo_changes, [(2.0, 60.0)], "in quarter notes from the start");
         assert_eq!(midi.parts.len(), 1, "the tempo track has no notes");
         let part = &midi.parts[0];
         assert_eq!((part.name.as_str(), part.channel), ("Bass", 0));

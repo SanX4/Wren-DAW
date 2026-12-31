@@ -132,14 +132,14 @@ pub fn handle(window: &Window, parsed: &Parsed) -> Do {
             let at = match args.when("at") {
                 Some(catalog::When::Seconds(s)) => Some(s),
                 Some(catalog::When::Bar { bar, beat }) => {
-                    Some((bar - 1.0) * window.project.bar_seconds() + (beat - 1.0) * window.project.beat_seconds())
+                    Some(window.project.bar_beat_to_seconds(bar, beat))
                 }
                 None => None,
             };
             let from = match args.when("from") {
                 Some(catalog::When::Seconds(s)) => Some(s),
                 Some(catalog::When::Bar { bar, beat }) => {
-                    Some((bar - 1.0) * window.project.bar_seconds() + (beat - 1.0) * window.project.beat_seconds())
+                    Some(window.project.bar_beat_to_seconds(bar, beat))
                 }
                 None => None,
             };

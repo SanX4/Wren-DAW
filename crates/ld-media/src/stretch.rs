@@ -35,11 +35,56 @@ pub fn stretch_part(
     keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<(Samples, Peaks)>, MediaError> {
     let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
+    let pieces = Pieces { starts: &[0], speeds: &[speed] };
+    stretch_pieces(audio, part, pieces, semitones, memory_frames, keep_going)
+}
+
+/// Where the speed of a copy changes: from input frame `starts[i]` of the
+/// part on (the first is 0), it plays `speeds[i]` times as fast.
+#[derive(Clone, Copy, Debug)]
+pub struct Pieces<'a> {
+    pub starts: &'a [usize],
+    pub speeds: &'a [f64],
+}
+
+impl Pieces<'_> {
+    /// The output frame that input frame `frame` of the part becomes.
+    fn out_at(&self, frame: usize) -> f64 {
+        let mut out = 0.0;
+        for (i, (&start, &speed)) in self.starts.iter().zip(self.speeds).enumerate() {
+            let end = self.starts.get(i + 1).copied().unwrap_or(usize::MAX).min(frame);
+            if end > start {
+                out += (end - start) as f64 / speed;
+            }
+        }
+        out
+    }
+
+    /// The first input frame after `frame` where the speed changes.
+    fn next_change(&self, frame: usize) -> usize {
+        self.starts.iter().copied().find(|&s| s > frame).unwrap_or(usize::MAX)
+    }
+}
+
+/// [`stretch_part`] with a speed that changes along the way, as stretch
+/// markers make it.
+pub fn stretch_pieces(
+    audio: &Samples,
+    part: std::ops::Range<usize>,
+    pieces: Pieces,
+    semitones: f64,
+    memory_frames: usize,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<Option<(Samples, Peaks)>, MediaError> {
+    let speed = pieces.speeds.first().copied().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
     let channels = audio.channel_count().max(1);
     let rate = audio.sample_rate();
     let base = part.start.min(audio.frames());
     let frames = part.end.min(audio.frames()).saturating_sub(base);
-    let out_frames = (frames as f64 / speed).round() as usize;
+    // One piece keeps the sums a copy has always been made with.
+    let one = pieces.starts.len() == 1;
+    let out_at = |frame: usize| if one { frame as f64 / speed } else { pieces.out_at(frame) };
+    let out_frames = out_at(frames).round() as usize;
 
     let mut stretcher = Stretch::preset_default(channels as u32, rate);
     stretcher.set_transpose_factor_semitones(semitones as f32, None);
@@ -57,9 +102,9 @@ pub fn stretch_part(
         if !keep_going() {
             return Ok(None);
         }
-        let count = PIECE.min(frames - fed);
+        let count = PIECE.min(frames - fed).min(pieces.next_change(fed) - fed);
         let input = read(audio, base + input_latency + fed, count, channels)?;
-        let made = (((fed + count) as f64 / speed).round() - (fed as f64 / speed).round()) as usize;
+        let made = (out_at(fed + count).round() - out_at(fed).round()) as usize;
         out.clear();
         out.resize(made * channels, 0.0);
         stretcher.process(&input, &mut out);

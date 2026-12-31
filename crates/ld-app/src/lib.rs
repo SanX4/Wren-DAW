@@ -6,6 +6,7 @@ pub mod demo;
 pub mod install;
 pub mod loader;
 pub mod on_disk;
+pub mod recorded;
 pub mod recovery;
 pub mod sampler_files;
 pub mod session;

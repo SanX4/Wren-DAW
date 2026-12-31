@@ -2,14 +2,13 @@
 
 use ld_core::{Project, TrackId};
 use ld_engine::device::{AudioIo, OutputChoice};
-use ld_engine::MidiFeed;
-use ld_engine::midi_in::{MidiInputPort, open_midi_input};
-use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary, RecordedMidi, StretchKey};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use ld_engine::{Controller, LiveOptions, LoadedMedia, MediaLibrary, StretchKey};
 use std::collections::HashSet;
 use ld_vst::PluginHost;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+mod midi_inputs;
 
 /// Rate used when no output device can be opened, so editing and export work.
 const FALLBACK_RATE: u32 = 48_000;
@@ -107,12 +106,8 @@ pub struct Audio {
     /// Armed tracks for which opening the input failed, so it is not retried
     /// every frame.
     input_failed_for: Option<Vec<TrackId>>,
-    /// The open MIDI keyboard, whose notes go to the engine.
-    midi: Option<MidiInputPort>,
-    /// A MIDI input that could not be opened, so it is not retried every frame.
-    midi_failed_for: Option<String>,
-    /// A MIDI input being opened, and what it will give.
-    midi_opening: Option<(String, Receiver<Result<(MidiInputPort, MidiFeed), String>>)>,
+    /// The open MIDI keyboards, whose notes go to the engine.
+    midi: midi_inputs::MidiInputs,
     /// A new device starts with a new one.
     watchdog: Watchdog,
 }
@@ -133,9 +128,7 @@ impl Audio {
             sent: None,
             error,
             input_failed_for: None,
-            midi: None,
-            midi_failed_for: None,
-            midi_opening: None,
+            midi: Default::default(),
             watchdog: Watchdog::default(),
         }
     }
@@ -151,9 +144,7 @@ impl Audio {
             sent: None,
             error: None,
             input_failed_for: None,
-            midi: None,
-            midi_failed_for: None,
-            midi_opening: None,
+            midi: Default::default(),
             watchdog: Watchdog::default(),
         }
     }
@@ -259,70 +250,6 @@ impl Audio {
                 self.input_failed_for = Some(armed);
                 Some(format!("Could not open the audio input: {e}"))
             }
-        }
-    }
-}
-
-impl Audio {
-    /// Opens the MIDI input called `wanted`, closing any other, and hands its
-    /// notes to the engine. It is opened on a thread of its own, as Windows can
-    /// take seconds over it. Returns an error the first time opening fails.
-    pub fn sync_midi(&mut self, wanted: Option<&str>) -> Option<String> {
-        let controller = self.controller.as_mut()?;
-        if self.midi.as_ref().map(|m| m.name.as_str()) == wanted {
-            return None;
-        }
-        if self.midi.take().is_some() {
-            controller.set_midi(None);
-        }
-        let Some(name) = wanted else {
-            self.midi_failed_for = None;
-            self.midi_opening = None;
-            return None;
-        };
-        if self.midi_failed_for.as_deref() == Some(name) {
-            return None;
-        }
-        let Some((_, opened)) = self.midi_opening.as_ref().filter(|(asked, _)| asked == name) else {
-            let (send, opened) = channel();
-            let asked = name.to_string();
-            std::thread::spawn(move || {
-                let _ = send.send(open_midi_input(&asked));
-            });
-            self.midi_opening = Some((name.to_string(), opened));
-            return None;
-        };
-        let opened = match opened.try_recv() {
-            Ok(opened) => opened,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err("the driver stopped".to_string()),
-        };
-        self.midi_opening = None;
-        match opened {
-            Ok((port, feed)) => {
-                // Opened again if the engine is too busy to take it.
-                if controller.set_midi(Some(feed)) {
-                    self.midi = Some(port);
-                    self.midi_failed_for = None;
-                }
-                None
-            }
-            Err(e) => {
-                self.midi_failed_for = Some(name.to_string());
-                Some(format!("Could not open the MIDI input {name}: {e}"))
-            }
-        }
-    }
-
-    /// The MIDI input in use.
-    pub fn midi_input(&self) -> Option<&str> {
-        self.midi.as_ref().map(|m| m.name.as_str())
-    }
-
-    /// Moves the notes recorded from the MIDI input into `into`.
-    pub fn take_recorded_midi(&mut self, into: &mut Vec<RecordedMidi>) {
-        if let Some(midi) = &mut self.midi {
-            midi.take_recorded(into);
         }
     }
 }

@@ -16,6 +16,7 @@ impl Project {
     pub fn same_content(&self, other: &Project) -> bool {
         self.format_version == other.format_version
             && self.tempo_bpm == other.tempo_bpm
+            && self.tempo_changes == other.tempo_changes
             && self.time_signature == other.time_signature
             && self.media == other.media
             && self.tracks == other.tracks
@@ -175,6 +176,9 @@ impl Project {
             notes: Vec::new(),
             controls: Vec::new(),
             plays_held_notes: false,
+            fades_notes: false,
+            stretch_markers: Vec::new(),
+            follows_tempo: false,
             source: ClipSource::Audio { media },
         };
         self.track_mut(track)?.clips.push(clip);
@@ -262,7 +266,7 @@ impl Project {
     pub fn trim_clip_start(&mut self, id: ClipId, new_start: f64) -> bool {
         let Some(clip) = self.clip_mut(id) else { return false };
         let end = clip.end();
-        let earliest = (clip.start - clip.offset / clip.speed).max(0.0);
+        let earliest = clip.timeline_time(0.0).max(0.0);
         let latest = (end - MIN_CLIP_LENGTH).max(earliest);
         let new_start = new_start.clamp(earliest, latest);
         clip.offset = clip.source_time(new_start).max(0.0);
@@ -278,7 +282,10 @@ impl Project {
         let Some(source) = self.clip(id).map(|c| c.source) else { return false };
         let duration = self.source_duration(source);
         let Some(clip) = self.clip_mut(id) else { return false };
-        let longest = duration.map_or(f64::MAX, |d| ((d - clip.offset) / clip.speed).max(MIN_CLIP_LENGTH));
+        let longest = duration.map_or(f64::MAX, |d| {
+            let left = if clip.stretch_markers.is_empty() { (d - clip.offset) / clip.speed } else { clip.timeline_time(d) - clip.start };
+            left.max(MIN_CLIP_LENGTH)
+        });
         clip.length = (new_end - clip.start).clamp(MIN_CLIP_LENGTH, longest);
         clip.fit_part();
         clamp_fades(clip);
@@ -320,9 +327,10 @@ impl Project {
 
     /// Plays a clip faster or slower, keeping its start and the part of the
     /// file it plays, so it gets shorter or longer. Its fades keep their share
-    /// of it. Speeds are kept to four decimals.
+    /// of it. Speeds are kept to four decimals. A MIDI item's notes play as
+    /// much faster or slower.
     pub fn set_clip_speed(&mut self, id: ClipId, speed: f64) -> bool {
-        let Some(clip) = self.clip_mut(id).filter(|c| !c.is_midi()) else { return false };
+        let Some(clip) = self.clip_mut(id) else { return false };
         if !speed.is_finite() {
             return false;
         }
@@ -341,7 +349,7 @@ impl Project {
     pub fn stretch_clip_end(&mut self, id: ClipId, new_end: f64) -> bool {
         let Some(clip) = self.clip(id) else { return false };
         let length = (new_end - clip.start).max(MIN_CLIP_LENGTH);
-        let speed = clip.source_length() / length;
+        let speed = clip.speed * clip.length / length;
         self.set_clip_speed(id, speed)
     }
 
@@ -362,6 +370,10 @@ impl Project {
 
     pub fn set_clip_fades(&mut self, id: ClipId, fade_in: Option<f64>, fade_out: Option<f64>) {
         let Some(clip) = self.clip_mut(id) else { return };
+        // A MIDI item given fades now plays them, and none it kept unheard.
+        if clip.is_midi() && !clip.fades_notes {
+            (clip.fade_in, clip.fade_out, clip.fades_notes) = (0.0, 0.0, true);
+        }
         // The fade being edited yields to the one that is left alone.
         if let Some(v) = fade_in {
             clip.fade_in = v.clamp(0.0, (clip.length - clip.fade_out).max(0.0));
@@ -648,7 +660,9 @@ impl Project {
 
     pub fn set_tempo(&mut self, bpm: f64) {
         if bpm.is_finite() {
+            let old = self.tempo_map();
             self.tempo_bpm = bpm.clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
+            self.follow_tempo(&old);
         }
     }
 }

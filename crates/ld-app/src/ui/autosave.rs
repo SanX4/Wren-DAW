@@ -7,7 +7,7 @@ use crate::recovery::{Keeper, Orphan, Work, find_orphans};
 use crate::session::Session;
 use eframe::egui::{self, Id, RichText};
 use ld_core::persist::PendingTake;
-use ld_core::{Project, TrackId};
+use ld_core::Project;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -279,22 +279,11 @@ impl App {
 }
 
 /// The notes of a recording that is still being made.
-pub(super) struct RecordingNotes {
-    pub(super) tracks: Vec<TrackId>,
-    pub(super) start: f64,
-    pub(super) length: f64,
-    pub(super) notes: Vec<ld_core::Note>,
-    /// The pedal, pitch bend and controllers played with them.
-    pub(super) controls: Vec<ld_core::Control>,
-}
+pub(super) struct RecordingNotes(pub(super) Vec<crate::recorded::RecordedGroup>);
 
 impl RecordingNotes {
     fn add_to(self, project: &mut Project) {
-        for &track in &self.tracks {
-            if let Some(clip) = project.add_midi_clip_with(track, self.start, self.length, "Recorded".into(), self.notes.clone()) {
-                project.set_controls(clip, self.controls.clone());
-            }
-        }
+        crate::recorded::place_recorded(project, &self.0);
     }
 }
 

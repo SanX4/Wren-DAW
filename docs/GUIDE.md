@@ -233,6 +233,24 @@ whether to move those recordings by the difference. **Edit > Undo** puts them ba
 
 <a id="get-ready-before-a-recording-starts"></a>
 
+## Change the tempo during a song
+
+1. **View > Tempo lane** shows the tempo under the ruler. The line is the tempo,
+   step by step, with its value at each point.
+2. Double-click the lane to change the tempo from that beat on. Drag a point up
+   or down to change its tempo, in whole beats per minute (hold **Shift** for
+   tenths), or left and right to move it. Right-click it for **Remove tempo
+   change**. The first point is the tempo at the start.
+3. The **BPM** box in the transport shows and sets the tempo where the playhead is.
+4. The grid, snapping, the click, the count-in, the bar and beat clock and new
+   MIDI items follow the changes. A change stays on its beat when an earlier tempo
+   changes. Items keep their place in seconds, unless you tick **Follow tempo
+   changes** in an item's **Item properties** (F2). Such an item keeps its bars
+   and beats: an audio item plays faster or slower to fit, and a MIDI item's
+   notes move with the beats. It is off for every item until you tick it.
+5. The time signature is the same all through the song.
+6. Importing a `.mid` file into an empty project takes its tempo changes.
+
 ## Count in before playing or recording
 
 1. Click **Count-in** (the four dots) among the transport buttons and choose
@@ -348,9 +366,19 @@ works on audio tracks: turn it off to record notes on an instrument track.
 2. Or right-click the item and open **Speed and pitch** to type a speed (`2x`
    is twice as fast and half as long) or a pitch in semitones. **Item
    properties** (F2) has the same fields.
-3. While Wren makes the new version, the item says *stretching...* and is
-   silent for a moment. **Normal speed and pitch** in the same menu puts it
-   back.
+3. While Wren makes the new version, the item says *stretching...* and plays
+   a quick version in time but at another pitch, until the new one is ready.
+   A file long enough to be played from disk is silent for that moment
+   instead. **Normal speed and pitch** in the same menu puts it back.
+4. To stretch only one part of an audio item, put the cursor where it should
+   be pinned, right-click the item and choose **Add stretch marker at
+   cursor**. A small handle appears at the item's foot. Drag it left or right:
+   the audio before it and after it plays faster or slower to fit, and the
+   item's ends stay where they are. Right-click a handle to remove that
+   marker, or **Remove stretch markers** in the item's menu for all of them.
+5. A MIDI item can be stretched the same way: its notes play faster or slower.
+   Drag the handles in its top corners to fade it: the notes that start in a
+   fade are played softer.
 
 ## Play notes with an instrument
 
@@ -388,9 +416,14 @@ works on audio tracks: turn it off to record notes on an instrument track.
    stays in the project folder until **File > Clean up project folder** offers it.
 6. To use a plugin, open the track's menu and choose **Instrument**. The same
    menu goes back to the synth.
-7. To play a MIDI keyboard, choose it as **MIDI input** in **Options > Audio
+7. To play a MIDI keyboard, tick it under **MIDI inputs** in **Options > Audio
    settings** and arm the track (its round button with the dot). Recording puts
    what you play in a new MIDI item, with the sustain pedal, pitch bend and controllers.
+   Tick several to play them at once. An armed track hears every input ticked
+   there until you choose one for it with its **MIDI** button; it then hears
+   and records only that keyboard. Round a loop, each time round becomes a
+   take, as with audio, and the last whole one plays: see **Record several takes
+   and keep the best parts**.
 8. **File > Import audio files** also takes `.mid` files: each part of the file
    becomes a track with the synth.
 9. A pedal or wheel recorded by mistake: **Remove pedal and bend** in the piano
