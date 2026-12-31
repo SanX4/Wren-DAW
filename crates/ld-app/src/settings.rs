@@ -123,6 +123,9 @@ pub struct Settings {
     /// project.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub my_sounds: Vec<ld_core::SavedSound>,
+    /// On the Practice screen, hear only the song and the guitar track.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub song_and_guitar_only: bool,
 }
 
 /// A project with a practice song in it.
@@ -134,7 +137,7 @@ pub struct PracticeSongEntry {
 }
 
 /// Most songs the Songs menu remembers.
-const MOST_SONGS: usize = 30;
+const MOST_SONGS: usize = 200;
 
 /// Whether two paths name the same file, as Windows compares them.
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -352,9 +355,13 @@ mod tests {
         for n in 0..40 {
             settings.remember_song(&PathBuf::from(format!(r"C:\x\{n}.wren")), "x");
         }
+        assert_eq!(settings.practice_songs.len(), 42, "well over 30 are kept");
+        for n in 40..300 {
+            settings.remember_song(&PathBuf::from(format!(r"C:\x\{n}.wren")), "x");
+        }
         assert_eq!(settings.practice_songs.len(), MOST_SONGS);
-        assert!(settings.song_moved(Path::new(r"C:\x\39.wren"), Path::new(r"C:\y\39.wren")));
-        assert_eq!(settings.practice_songs[0].project, Path::new(r"C:\y\39.wren"));
+        assert!(settings.song_moved(Path::new(r"C:\x\299.wren"), Path::new(r"C:\y\299.wren")));
+        assert_eq!(settings.practice_songs[0].project, Path::new(r"C:\y\299.wren"));
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.practice_songs.is_empty(), "settings from before still load");
     }

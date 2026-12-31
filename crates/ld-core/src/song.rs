@@ -13,8 +13,11 @@ use crate::model::*;
 /// The slowest and the fastest the song plays, as a share of its own speed.
 pub const MIN_SONG_SPEED: f64 = 0.25;
 pub const MAX_SONG_SPEED: f64 = 2.0;
-/// The shortest loop, in seconds of the file.
-pub const MIN_SONG_LOOP: f64 = 0.5;
+/// The shortest loop, in seconds of the file. Shorter, it stops being a
+/// passage and becomes a buzz; and the jump back has fades of its own.
+pub const MIN_SONG_LOOP: f64 = 0.1;
+/// The shortest loop in builds that read up to format 6.
+const OLD_MIN_SONG_LOOP: f64 = 0.5;
 /// Most loops one song keeps.
 pub const MAX_SONG_LOOPS: usize = 99;
 /// Most loops Wren 0.8 keeps: a song with more needs format 6.
@@ -115,6 +118,75 @@ impl Project {
         let mut other = self.clone();
         other.set_song_speed(speed);
         other
+    }
+
+    /// Whether a build that reads up to format 6 would change the song: it
+    /// makes every loop at least half a second long.
+    pub(crate) fn song_needs_format_7(&self) -> bool {
+        let shorter = |l: &SongLoop| l.end - l.start < OLD_MIN_SONG_LOOP - 1.0e-9;
+        self.song.as_ref().is_some_and(|s| s.loops.iter().any(shorter))
+    }
+
+    /// Puts another file in the song's place and keeps its loops, speed and
+    /// Speed Trainer: a loop that starts past the new file's end goes, one
+    /// that runs over it is cut there, and the whole of the old song is the
+    /// whole of the new. With no loop left, the new song is looped whole.
+    /// `false` if the file is not in the project or is too short.
+    pub fn replace_song_keeping_loops(&mut self, media: MediaId) -> bool {
+        let Some(old) = self.song.clone() else { return self.open_song(media) };
+        let Some(duration) = self.media(media).map(|m| m.duration).filter(|d| *d >= MIN_SONG_LOOP) else { return false };
+        let old_duration = self.media(old.media).map_or(f64::INFINITY, |m| m.duration);
+        if !self.open_song(media) {
+            return false;
+        }
+        let chosen = old.current.min(old.loops.len().saturating_sub(1));
+        let mut loops = Vec::new();
+        let mut current = 0;
+        for (i, l) in old.loops.iter().enumerate() {
+            let whole = l.start <= 0.0 && l.end >= old_duration - 1.0e-6;
+            let end = if whole { duration } else { l.end.min(duration) };
+            if l.start > duration - MIN_SONG_LOOP {
+                continue;
+            }
+            if i == chosen {
+                current = loops.len();
+            }
+            let (start, end) = fit_loop(l.start, end, duration);
+            loops.push(SongLoop { name: l.name.clone(), start, end });
+        }
+        let Some(song) = self.song.as_mut() else { return false };
+        if !loops.is_empty() {
+            song.loops = loops;
+            song.current = current;
+        }
+        song.speed = old.speed;
+        song.trainer = old.trainer;
+        self.apply_song()
+    }
+
+    /// How long the loop plays at each of `speeds`, as the timeline's loop is
+    /// at that speed.
+    pub fn song_laps(&self, speeds: &[f64]) -> Vec<f64> {
+        let mut known: Vec<(f64, f64)> = Vec::new();
+        speeds
+            .iter()
+            .map(|&speed| {
+                if let Some(&(_, lap)) = known.iter().find(|(s, _)| *s == speed) {
+                    return lap;
+                }
+                let lap = self.with_song_speed(speed).loop_region.map_or(0.0, |r| r.length());
+                known.push((speed, lap));
+                lap
+            })
+            .collect()
+    }
+
+    /// Lets only `tracks` be heard, as soloing them alone would: what plays
+    /// into them and what they play into is heard with them.
+    pub fn hear_only(&mut self, tracks: &[TrackId]) {
+        for track in &mut self.tracks {
+            track.solo = tracks.contains(&track.id);
+        }
     }
 
     pub fn set_song_trainer(&mut self, trainer: SongTrainer) {
@@ -347,7 +419,7 @@ mod tests {
     fn a_file_that_is_not_in_the_project_or_is_too_short_is_refused() {
         let (mut p, _) = project();
         assert!(!p.open_song(MediaId(999)));
-        let short = p.add_media(PathBuf::from("blip.wav"), 0.2, 1, 44_100);
+        let short = p.add_media(PathBuf::from("blip.wav"), 0.05, 1, 44_100);
         assert!(!p.open_song(short));
         assert!(p.song.is_none() && p.tracks.is_empty());
     }
@@ -382,10 +454,75 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_can_be_a_tenth_of_a_second_and_then_needs_format_7() {
+        let (mut p, _media) = project();
+        assert!(p.open_song(_media));
+        p.set_song_range(10.0, 10.5);
+        assert!(!p.needs_format_7(), "half a second is as short as before");
+        p.set_song_range(10.0, 10.2);
+        let l = p.song.as_ref().unwrap().current_loop().clone();
+        assert!((l.end - l.start - 0.2).abs() < 1e-9);
+        assert!(p.needs_format_7(), "an older build would make it half a second long");
+        p.set_song_speed(0.5);
+        let clip = p.song_clip().unwrap();
+        assert!((clip.length - 0.4).abs() < 1e-9);
+        assert_eq!(clip.part, Some((9.5, 10.7)), "slowed with sound on each side");
+    }
+
+    #[test]
+    fn a_new_file_for_the_song_can_keep_its_loops() {
+        let (mut p, media) = project();
+        p.open_song(media);
+        p.set_song_range(60.0, 80.0);
+        p.add_song_loop();
+        p.set_song_range(150.0, 190.0);
+        p.add_song_loop();
+        p.set_song_range(170.0, 180.0);
+        p.select_song_loop(1);
+        p.set_song_speed(0.7);
+        let shorter = p.add_media(PathBuf::from("live.wav"), 160.0, 2, 44_100);
+        assert!(p.replace_song_keeping_loops(shorter));
+        let song = p.song.clone().unwrap();
+        assert_eq!(song.media, shorter);
+        let ranges: Vec<(f64, f64)> = song.loops.iter().map(|l| (l.start, l.end)).collect();
+        assert_eq!(ranges, [(60.0, 80.0), (150.0, 160.0)], "a loop past the end goes, one over it is cut");
+        assert_eq!(song.current, 1, "the chosen loop stays chosen");
+        assert_eq!(song.speed, 0.7);
+        assert_eq!(p.song_clip().unwrap().offset, 150.0);
+        // None left: the whole song.
+        let short = p.add_media(PathBuf::from("intro.wav"), 30.0, 2, 44_100);
+        assert!(p.replace_song_keeping_loops(short));
+        let song = p.song.clone().unwrap();
+        assert_eq!(song.loops.len(), 1);
+        assert_eq!((song.loops[0].start, song.loops[0].end), (0.0, 30.0));
+        // The whole of the old song is the whole of the new.
+        let (mut p, media) = project();
+        p.open_song(media);
+        let other = p.add_media(PathBuf::from("other.wav"), 120.0, 2, 44_100);
+        assert!(p.replace_song_keeping_loops(other));
+        assert_eq!(p.song.as_ref().unwrap().loops[0].end, 120.0);
+    }
+
+    #[test]
+    fn only_the_song_and_the_guitar_are_heard_with_what_they_play_through() {
+        let (mut p, media) = project();
+        p.open_song(media);
+        let song = p.song.as_ref().unwrap().track;
+        let (guitar, bass, amp, drums) = (p.add_track("Guitar"), p.add_track("Bass"), p.add_track("Amp bus"), p.add_track("Drums"));
+        p.set_track_output(guitar, Some(amp));
+        p.set_track_output(bass, Some(amp));
+        p.track_mut(drums).unwrap().solo = true;
+        p.hear_only(&[song, guitar]);
+        let heard = p.audible_tracks();
+        assert!(heard.contains(&song) && heard.contains(&guitar) && heard.contains(&amp));
+        assert!(!heard.contains(&bass) && !heard.contains(&drums));
+    }
+
+    #[test]
     fn ranges_and_speeds_are_kept_sensible() {
         assert_eq!(fit_loop(30.0, 10.0, 100.0), (10.0, 30.0), "either order");
-        assert_eq!(fit_loop(10.0, 10.1, 100.0), (10.0, 10.5), "never shorter than the least");
-        assert_eq!(fit_loop(99.9, 99.95, 100.0), (99.5, 100.0), "nor past the end");
+        assert_eq!(fit_loop(10.0, 10.05, 100.0), (10.0, 10.1), "never shorter than the least");
+        assert_eq!(fit_loop(99.95, 99.97, 100.0), (99.9, 100.0), "nor past the end");
         assert_eq!(fit_loop(-5.0, 500.0, 100.0), (0.0, 100.0));
         assert_eq!(fit_loop(f64::NAN, 3.0, 100.0), (0.0, 3.0));
         assert_eq!(fit_song_speed(0.7049), 0.7);

@@ -7,7 +7,7 @@
 //! file is the screen for it.
 
 use super::controls::{self, Btn, Icon};
-use super::practice::{field_row, fitting, section_title};
+use super::practice::{Screen, field_row, fitting, section_title};
 use super::{Action, App, dialogs, theme};
 use crate::loader::{Purpose, Request};
 use eframe::egui::{
@@ -41,6 +41,14 @@ pub(super) struct SongUi {
     pub(super) renaming: Option<(usize, String)>,
     /// The Speed Trainer's run while Play loop lasts.
     pub trainer: Option<super::song_trainer::Run>,
+    /// Whether the file being opened in the song's place keeps its loops.
+    pub(super) keep_loops: bool,
+    /// What is typed to find a song in a long Songs menu.
+    pub(super) find: String,
+    /// What was last sent to the engine in place of the project: the speed
+    /// and the tracks it was made for, the project it was made from, and the
+    /// copy sent.
+    pub(super) sent: Option<SentCopy>,
     /// Where the waveform was drawn last, so tests can drag on it.
     #[cfg(test)]
     pub wave_rect: Option<Rect>,
@@ -134,7 +142,8 @@ impl App {
     pub(super) fn song_loaded(&mut self, path: PathBuf, duration: f64, channels: u16, sample_rate: u32) {
         self.stop();
         let save = std::mem::take(&mut self.save_when_song_read);
-        if self.session.open_song(path, duration, channels, sample_rate) {
+        let keep = std::mem::take(&mut self.practice.song.keep_loops);
+        if self.session.open_song(path, duration, channels, sample_rate, keep) {
             self.practice.song.reset_view();
             // A new song's own project is saved with the song in it.
             if save {
@@ -187,7 +196,36 @@ impl App {
             self.audio.retry_input();
         }
         self.session.cursor = 0.0;
+        self.start_trainer_for_recording();
         self.start_recording();
+        // Nothing started: nor does the trainer.
+        if self.recording_from.is_none() {
+            self.practice.song.trainer = None;
+            self.sync_engine();
+        }
+    }
+}
+
+/// What is sent to the engine in place of the project, as `SongUi::sent`.
+pub(super) type SentCopy = ((Option<f64>, Vec<ld_core::TrackId>), Project, Project);
+
+impl App {
+    /// The tracks heard on the Practice screen when the choice to hear only
+    /// the song and the guitar is on: the song's, the Guitar section's and
+    /// any being recorded on. Empty when everything is heard.
+    pub(super) fn heard_only(&self) -> Vec<ld_core::TrackId> {
+        let project = &self.session.project;
+        let Some(song) = project.song.as_ref().filter(|_| self.settings.song_and_guitar_only && self.screen == Screen::Practice)
+        else {
+            return Vec::new();
+        };
+        let mut tracks: Vec<ld_core::TrackId> = std::iter::once(song.track)
+            .chain(guitar_track(self))
+            .chain(project.tracks.iter().filter(|t| t.armed).map(|t| t.id))
+            .collect();
+        tracks.sort();
+        tracks.dedup();
+        tracks
     }
 }
 
@@ -265,7 +303,7 @@ fn empty(app: &mut App, ui: &mut Ui) {
 
 fn pick_song(app: &mut App) {
     if let Some(file) = pick_audio() {
-        app.open_song_file(file);
+        app.replace_song(file);
     }
 }
 
@@ -277,21 +315,32 @@ fn pick_audio() -> Option<PathBuf> {
 /// one, and putting another file in place of this song.
 fn songs_menu(app: &mut App, button: &egui::Response, has_song: bool) {
     let ctx = button.ctx.clone();
-    controls::menu_under(button, |ui| {
+    controls::menu_under_with_field(button, |ui| {
         ui.set_min_width(260.0);
         let open = app.session.path.clone();
-        let entries = app.settings.practice_songs.clone();
-        let mut shown = 0;
-        for entry in entries.iter().filter(|e| e.project.is_file()) {
-            shown += 1;
-            let here = open.as_deref().is_some_and(|p| same_file(p, &entry.project));
-            let line = controls::menu_line(ui, Some(here), &entry.song, "", true).on_hover_text(entry.project.display().to_string());
-            if line.clicked() && !here {
-                ui.close();
-                app.ask_then(dialogs::Pending::Open(Some(entry.project.clone())), &ctx);
-            }
+        let entries: Vec<_> = app.settings.practice_songs.iter().filter(|e| e.project.is_file()).cloned().collect();
+        // A long list gets a field to find a song by name.
+        if entries.len() > SONGS_BEFORE_FIND {
+            let field = egui::TextEdit::singleline(&mut app.practice.song.find).hint_text("Find a song").desired_width(f32::INFINITY);
+            ui.add(field).widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::TextInput, true, "Find a song"));
         }
-        if shown > 0 {
+        let find = app.practice.song.find.trim().to_lowercase();
+        let found: Vec<_> = entries.iter().filter(|e| find.is_empty() || e.song.to_lowercase().contains(&find)).collect();
+        if entries.len() > SONGS_BEFORE_FIND && found.is_empty() {
+            ui.label(RichText::new("No song has that in its name").color(theme::c().dim));
+        }
+        egui::ScrollArea::vertical().max_height(SONGS_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            for entry in found {
+                let here = open.as_deref().is_some_and(|p| same_file(p, &entry.project));
+                let line = controls::menu_line(ui, Some(here), &entry.song, "", true).on_hover_text(entry.project.display().to_string());
+                if line.clicked() && !here {
+                    ui.close();
+                    app.practice.song.find.clear();
+                    app.ask_then(dialogs::Pending::Open(Some(entry.project.clone())), &ctx);
+                }
+            }
+        });
+        if !entries.is_empty() {
             ui.separator();
         }
         let new = controls::menu_line(ui, None, "New song...", "", true)
@@ -312,6 +361,11 @@ fn songs_menu(app: &mut App, button: &egui::Response, has_song: bool) {
         }
     });
 }
+
+/// Songs the menu lists before it offers to find one.
+const SONGS_BEFORE_FIND: usize = 12;
+/// Height of the list of songs, which scrolls beyond it.
+const SONGS_HEIGHT: f32 = 380.0;
 
 /// Whether two paths name the same file, as Windows compares them.
 fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -713,11 +767,11 @@ fn speed(app: &mut App, ui: &mut Ui, locked: bool) {
 /// Play the loop, record over it, and what is going on.
 fn transport(app: &mut App, ui: &mut Ui) {
     let recording = app.recording_from.is_some();
-    // Play loop plays at the Speed Trainer's speed when it is on; Record over
-    // it at the Speed row's.
-    let trained = app.song_play_speed().filter(|(_, by_trainer)| *by_trainer && !recording).map(|(s, _)| s);
-    let state = readiness(app);
-    let play_state = if trained.is_some() { readiness_at(app, trained) } else { state.clone() };
+    // Play loop and Record over it play at the Speed Trainer's speed when it
+    // is on, and else at the Speed row's.
+    let trained = app.song_play_speed().filter(|(_, by_trainer)| *by_trainer).map(|(s, _)| s);
+    let play_state = if trained.is_some() { readiness_at(app, trained) } else { readiness(app) };
+    let state = play_state.clone();
     let ready = state == Ready::Ready;
     let play_ready = play_state == Ready::Ready;
     let to_arm = (!song_armed(app)).then(|| {
@@ -759,8 +813,8 @@ fn transport(app: &mut App, ui: &mut Ui) {
 /// What the loop is doing, in a few words.
 fn status_line(app: &App, recording: bool) -> String {
     let Some(song) = &app.session.project.song else { return String::new() };
-    if let (false, Some(words)) = (recording, app.song_trainer_status()) {
-        return words;
+    if let Some(words) = app.song_trainer_status() {
+        return if recording { format!("Recording. {words}") } else { words };
     }
     let l = song.current_loop();
     // Play loop starts at the Speed Trainer's first speed when it is on.

@@ -173,6 +173,10 @@ pub struct PendingTake {
     /// The loop it went round, and the part it was to replace, if any.
     pub looped: Option<(f64, f64)>,
     pub punch: Option<(f64, f64)>,
+    /// The song's speed each time round the loop, from the first, when the
+    /// Speed Trainer changed it while recording; empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<f64>,
 }
 
 /// Writes a recovery copy, atomically like [`save`].

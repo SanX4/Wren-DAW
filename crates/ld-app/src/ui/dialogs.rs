@@ -198,6 +198,8 @@ pub(super) enum Dialog {
     OfferCalibration(String),
     /// A figure changed: whether to move what was recorded with the old one.
     MoveTakes(super::driver_care::MoveTakes),
+    /// Another file for the practice song: whether it keeps the loops.
+    KeepLoops(std::path::PathBuf),
     /// An assistant asks to work in the open window.
     AssistantAsks(super::assistant_link::AskForm),
 }
@@ -592,6 +594,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         Dialog::SaveFirst(question) => super::packs::save_first(app, ctx, question),
         Dialog::OfferCalibration(setup) => super::driver_care::offer(app, ctx, setup),
         Dialog::MoveTakes(question) => super::driver_care::move_takes(app, ctx, question),
+        Dialog::KeepLoops(file) => super::song_replace::ask(app, ctx, file),
     };
 }
 

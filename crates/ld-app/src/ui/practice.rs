@@ -846,6 +846,23 @@ fn guitar_card(app: &mut App, ui: &mut Ui) {
         ui.add_space(6.0);
         tracks::button_line(app, ui, chosen);
     });
+    if app.session.project.song.is_some() {
+        ui.horizontal(|ui| {
+            let only = app.settings.song_and_guitar_only;
+            let switch = controls::switch(ui, only, "Hear only the song and your guitar")
+                .on_hover_text("Mutes the other tracks while you practise here. The project keeps them as they are.");
+            ui.label(RichText::new("Only the song and your guitar").color(if only { theme::c().text } else { theme::c().dim }));
+            if switch.clicked() {
+                app.settings.song_and_guitar_only = !only;
+                // Tests leave the real settings file alone.
+                if cfg!(not(test)) {
+                    if let Err(e) = app.settings.save() {
+                        app.report_error(format!("Could not save settings: {e}"));
+                    }
+                }
+            }
+        });
+    }
     let (hint, color) = match hearing::why_silent(&app.session.project, chosen, hearing::device(app)) {
         None => (
             "Monitoring is on: your input plays through this track's effects, with the click. Use headphones.".to_string(),

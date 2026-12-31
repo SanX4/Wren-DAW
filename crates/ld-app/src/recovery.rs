@@ -363,6 +363,7 @@ pub(crate) mod tests {
             start: 1.0,
             looped: None,
             punch: None,
+            speeds: Vec::new(),
         };
         slot.write(&work, Some(&before.0.join("Projects").join("a.wren")), &[take]).unwrap();
         drop(slot);

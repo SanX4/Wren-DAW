@@ -286,10 +286,14 @@ impl Processor {
                         self.release_notes();
                         // A graph waiting for this moment plays from its own
                         // loop's start.
+                        // Only this thread counts the wraps.
+                        let wraps = self.shared.loop_wraps.load(Relaxed) + 1;
                         if self.take_next_graph() {
                             self.position = self.graph.loop_samples.map_or(start, |(from, _)| from);
+                            self.shared.loop_switched_at.store(wraps, Relaxed);
                         }
-                        self.shared.loop_wraps.fetch_add(1, Release);
+                        // Released after, so that whoever sees this wrap sees the switch.
+                        self.shared.loop_wraps.store(wraps, Release);
                     }
                 }
                 if self.stopping && self.ramp <= 0.0 {

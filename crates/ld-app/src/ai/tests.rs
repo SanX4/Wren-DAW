@@ -285,7 +285,7 @@ fn only_projects_and_audio_on_this_computer_are_touched() {
 fn a_song_with_more_channels_or_that_is_not_one_is_explained() {
     let mut room = Room::new();
     let at = room.project("One");
-    let short = room.audio("short.wav", 0.2, 1);
+    let short = room.audio("short.wav", 0.05, 1);
     assert_eq!(room.edit_refused(&at, json!([{ "do": "song.open", "file": short }])).code, "too_short");
     let broken = room.dir.0.join("broken.wav");
     fs::write(&broken, "not audio").unwrap();

@@ -111,6 +111,7 @@ fn a_graph_sent_for_the_loop_takes_over_on_its_first_sample() {
         assert_eq!(s, expected, "output sample {i}");
     }
     assert_eq!(controller.shared().loop_wraps(), wraps + 1 + (3_300 - 777) as u64 / 500);
+    assert_eq!(controller.shared().loop_switched_at(), wraps + 1, "it says the time round it took over at");
 
     // Stopped, it takes over at once.
     controller.stop();

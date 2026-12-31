@@ -90,8 +90,8 @@ the speed.
 
 | Operation | Does | Inputs | Gives back | Errors | State | Phase |
 |---|---|---|---|---|---|---|
-| `song.open` | Copies an audio file in and makes it the practice song | file, channels | Song, its track, its length | `unreadable`, `too_short` (under half a second) | Small | 1 |
-| `song.set_loop` | Sets the chosen loop's start and end | from, to | The range as set, at least half a second | `no_song` | Ready | 1 |
+| `song.open` | Copies an audio file in and makes it the practice song | file, channels | Song, its track, its length | `unreadable`, `too_short` (under a tenth of a second) | Small | 1 |
+| `song.set_loop` | Sets the chosen loop's start and end | from, to | The range as set, at least a tenth of a second | `no_song` | Ready | 1 |
 | `song.add_loop` | Adds a named loop and chooses it | name, from, to | Its number | `no_song`, `too_many_loops` (99) | Ready | 1 |
 | `song.choose_loop` | Chooses a loop | number | – | `no_song` | Ready | 1 |
 | `song.rename_loop` | Renames a loop | number, name (60 letters) | – | `no_song` | Ready | 1 |

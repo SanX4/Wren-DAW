@@ -35,4 +35,4 @@ pub use keys::{KeyFrom, KeyOptions};
 pub use midi::{Control, Note, note_name};
 pub use model::*;
 pub use several::Balances;
-pub use takes::{COMP_CROSSFADE, Pass, loop_passes, punch_pass};
+pub use takes::{COMP_CROSSFADE, Pass, lap_of, lap_passes, loop_passes, punch_pass};

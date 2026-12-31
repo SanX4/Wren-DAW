@@ -25,7 +25,7 @@ fn recorded_twice_together(h: &mut Harness, first: TrackId, second: TrackId) {
     for round in 1..=2 {
         for (name, track) in [("a", first), ("b", second)] {
             let file = PathBuf::from(format!("C:\\wren-test\\{name}{round}.wav"));
-            h.app.session.place_take(file, 2.0, 1, RATE, track, 3.0, None).unwrap();
+            h.app.session.place_take(file, 2.0, 1, RATE, track, 3.0, None, &[]).unwrap();
         }
     }
     h.app.view.takes_open.extend([first, second]);
@@ -86,7 +86,7 @@ fn a_take_is_moved_trimmed_split_and_deleted_in_its_lane() {
     let (mut h, first, _, _) = Harness::new();
     h.ctx.enable_accesskit();
     let file = PathBuf::from("C:\\wren-test\\tone.wav");
-    h.app.session.place_take(file, 2.0, 1, RATE, first, 3.0, None).unwrap();
+    h.app.session.place_take(file, 2.0, 1, RATE, first, 3.0, None, &[]).unwrap();
     h.app.view.takes_open.insert(first);
     h.settle();
     let comp = h.app.session.project.tracks[0].clips.clone();

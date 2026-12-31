@@ -327,7 +327,7 @@ pub static OPS: &[Op] = &[
         does: "Sets where the chosen loop starts and ends",
         inputs: &[
             needed("from", SONG_TIME, "In the song file's own time, whatever the speed"),
-            needed("to", SONG_TIME, "At least half a second later"),
+            needed("to", SONG_TIME, "At least a tenth of a second later"),
         ],
         gives: "The loop as set",
         errors: &["no_song"],
@@ -340,7 +340,7 @@ pub static OPS: &[Op] = &[
         inputs: &[
             may("name", Kind::Text(NAME), "\"Loop 2\" and so on without it"),
             needed("from", SONG_TIME, "In the song file's own time"),
-            needed("to", SONG_TIME, "At least half a second later"),
+            needed("to", SONG_TIME, "At least a tenth of a second later"),
         ],
         gives: "Its number and the loop as set",
         errors: &["no_song", "too_many_loops"],
