@@ -72,6 +72,10 @@ pub struct Project {
     /// Where the tempo changes from `tempo_bpm`. Needs format 7. See [`crate::tempo`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tempo_changes: Vec<crate::TempoChange>,
+    /// Where the time signature changes from `time_signature`. Needs format 7.
+    /// See [`crate::meter`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signature_changes: Vec<crate::SignatureChange>,
     /// Source of every id in the project. It only ever grows, so an id is never
     /// reused for a different object, not even after undo.
     pub(crate) next_id: u64,
@@ -94,6 +98,7 @@ impl Default for Project {
             take_groups: Vec::new(),
             sounds: Vec::new(),
             tempo_changes: Vec::new(),
+            signature_changes: Vec::new(),
             next_id: 1,
         }
     }

@@ -168,6 +168,64 @@ fn the_track_menu_works_on_every_selected_track() {
 }
 
 #[test]
+fn selected_tracks_are_named_together_and_as_many_are_inserted() {
+    let (mut h, [first, _, third]) = three_with_two_selected();
+    let names = |h: &Harness| h.app.session.project.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    h.right_click(head(&h, 0));
+    h.settle();
+    h.click(h.widgets("Rename 2 tracks")[0]);
+    assert_eq!(h.app.renaming.as_ref().map(|(id, _)| *id), Some(first));
+    h.app.renaming = Some((first, "Guitar".to_string()));
+    h.settle();
+    h.key(Key::Enter);
+    assert_eq!(names(&h), ["Guitar 1", "Guitar 2", "C"]);
+    assert_eq!(h.app.session.undo_label(), Some("Rename tracks"));
+    h.ctrl(Key::Z);
+    assert_eq!(names(&h), ["A", "B", "C"]);
+
+    h.right_click(head(&h, 0));
+    h.settle();
+    h.click(h.widgets("Insert 2 tracks below")[0]);
+    let order: Vec<TrackId> = h.app.session.project.tracks.iter().map(|t| t.id).collect();
+    assert_eq!(order.len(), 5);
+    assert_eq!(order[4], third, "below the last of them");
+    assert_eq!(h.app.session.selected_tracks(), [order[2], order[3]].into(), "and now chosen");
+    h.ctrl(Key::Z);
+    assert_eq!(names(&h), ["A", "B", "C"], "one step");
+}
+
+#[test]
+fn lanes_open_on_every_selected_track_and_a_line_is_copied_to_them() {
+    let (mut h, [first, second, third]) = three_with_two_selected();
+    h.app.session.project.add_auto_point(Some(first), &AutoTarget::Pan, 1.0, 0.9);
+    h.app.session.checkpoint();
+    h.right_click(head(&h, 0));
+    h.settle();
+    h.click(h.widgets("Automation")[0]);
+    h.settle();
+    h.click(h.widgets("Mute")[0]);
+    h.key(Key::Escape);
+    h.key(Key::Escape);
+    h.settle();
+    let lanes = |h: &Harness, row: usize| h.app.view.auto_lanes(row).to_vec();
+    assert_eq!(lanes(&h, 0), [AutoTarget::Pan, AutoTarget::Mute]);
+    assert_eq!(lanes(&h, 1), [AutoTarget::Mute]);
+    assert!(lanes(&h, 2).is_empty());
+
+    let pan = Pos2::new(h.app.view.x(7.0), h.app.view.auto_top(0, 0) + 10.0);
+    h.right_click(pan);
+    h.settle();
+    h.click(h.widgets("Copy the line to the other selected track")[0]);
+    h.settle();
+    let points = |h: &Harness, id: TrackId| h.app.session.project.envelope(Some(id), &AutoTarget::Pan).map(|e| e.points.clone());
+    assert!(points(&h, first).is_some());
+    assert_eq!(points(&h, second), points(&h, first));
+    assert_eq!(points(&h, third), None);
+    h.ctrl(Key::Z);
+    assert_eq!(points(&h, second), None);
+}
+
+#[test]
 fn selected_tracks_are_dragged_together() {
     let (mut h, first, second, _) = Harness::new();
     let third = h.app.session.project.add_track("C");
@@ -197,7 +255,10 @@ fn a_closed_folder_shows_the_items_of_its_tracks_in_its_lane() {
     h.app.session.project.place_track(inner, Some(second), None);
     let deep = add_item(&mut h, inner, 9.0);
     h.settle();
-    let shown = |h: &Harness, row: usize| super::super::arrange::lane_items(&h.app.session.project, row);
+    let shown = |h: &Harness, row: usize| -> Vec<(TrackId, ClipId)> {
+        let drawn = super::super::arrange::drawn_items(&h.app.view, &h.app.session.project, row);
+        drawn.into_iter().map(|(track, clip, _)| (track.id, clip.id)).collect()
+    };
     assert!(shown(&h, 0).is_empty(), "an open folder shows only its own");
     h.app.session.project.set_collapsed(second, true);
     h.settle();
@@ -215,8 +276,7 @@ fn tracks_in_a_closed_folder_do_not_cover_each_other() {
     let deep = add_item(&mut h, inner, 2.0);
     h.app.session.project.set_collapsed(second, true);
     h.settle();
-    let place = |h: &Harness, row: usize, item: ClipId| super::super::arrange::lane_item_rect(&h.app.view, &h.app.session.project, row, item).unwrap();
-    let (above, below) = (place(&h, 0, clip), place(&h, 0, deep));
+    let (above, below) = (strip_of(&h, clip), strip_of(&h, deep));
     assert!(above.x_range().intersects(below.x_range()), "they play at the same time");
     assert!(above.bottom() <= below.top(), "{above:?} and {below:?}");
     let (top, bottom) = (h.app.view.row_top(0), h.app.view.row_top(0) + h.app.view.track_height);
@@ -224,7 +284,102 @@ fn tracks_in_a_closed_folder_do_not_cover_each_other() {
 
     // One track with items has the lane to itself, as an ordinary track does.
     h.app.session.project.remove_clip(deep);
-    assert!(place(&h, 0, clip).height() > h.app.view.track_height - 5.0);
+    assert!(strip_of(&h, clip).height() > h.app.view.track_height - 5.0);
+}
+
+/// Folder B, closed, with track A (an item from 2 s to 6 s) and track Inner
+/// (the same) in it, and track Beside after it. Gives A, Inner, Beside and the
+/// two items.
+fn closed_folder() -> (Harness, [TrackId; 3], [ClipId; 2]) {
+    let (mut h, first, second, clip) = Harness::new();
+    h.app.session.project.set_folder(second, true);
+    h.app.session.project.place_track(first, Some(second), None);
+    let inner = h.app.session.project.add_track("Inner");
+    h.app.session.project.place_track(inner, Some(second), None);
+    let beside = h.app.session.project.add_track("Beside");
+    let deep = add_item(&mut h, inner, 2.0);
+    h.app.session.project.trim_clip_end(deep, 6.0);
+    h.app.session.project.set_collapsed(second, true);
+    h.app.session.selection.clear();
+    h.app.session.checkpoint();
+    h.settle();
+    (h, [first, inner, beside], [clip, deep])
+}
+
+/// Where an item in the first track's lane, a folder's, is drawn.
+fn strip_of(h: &Harness, item: ClipId) -> egui::Rect {
+    let drawn = super::super::arrange::drawn_items(&h.app.view, &h.app.session.project, 0);
+    drawn.into_iter().find(|(_, clip, _)| clip.id == item).unwrap().2
+}
+
+/// A place in an item's strip of the closed folder's lane.
+fn in_strip(h: &Harness, item: ClipId, time: f64) -> Pos2 {
+    let rect = strip_of(h, item);
+    Pos2::new(h.app.view.x(time), rect.top() + rect.height() * 0.6)
+}
+
+fn place_of(h: &Harness, item: ClipId) -> (TrackId, f64, f64) {
+    let (row, index) = h.app.session.project.locate_clip(item).unwrap();
+    let track = &h.app.session.project.tracks[row];
+    (track.id, track.clips[index].start, track.clips[index].end())
+}
+
+#[test]
+fn an_item_in_a_closed_folder_is_picked_moved_and_trimmed_on_its_own_track() {
+    let (mut h, [first, inner, _], [clip, deep]) = closed_folder();
+    h.click(in_strip(&h, deep, 3.0));
+    assert!(h.app.session.selection.contains(&deep) && !h.app.session.selection.contains(&clip));
+    h.click(in_strip(&h, clip, 3.0));
+    assert!(h.app.session.selection.contains(&clip) && !h.app.session.selection.contains(&deep));
+
+    let end = place_of(&h, deep).2;
+    h.drag(in_strip(&h, deep, 3.0), in_strip(&h, deep, 4.0));
+    let (track, start, _) = place_of(&h, deep);
+    assert_eq!(track, inner, "it stays on its track");
+    close(start, 3.0, 1.0e-6);
+    // Up into the strip of another track of the folder: only the time counts.
+    h.drag(in_strip(&h, deep, 4.0), in_strip(&h, clip, 5.0));
+    assert_eq!(place_of(&h, deep).0, inner);
+    assert_eq!(place_of(&h, clip).0, first);
+    h.ctrl(Key::Z);
+    h.ctrl(Key::Z);
+    close(place_of(&h, deep).1, 2.0, 1.0e-6);
+
+    let edge = in_strip(&h, deep, end) - Vec2::new(2.0, 0.0);
+    h.drag(edge, in_strip(&h, deep, end - 1.0));
+    close(place_of(&h, deep).2, end - 1.0, 1.0e-6);
+}
+
+#[test]
+fn an_item_is_dragged_out_of_a_closed_folder_and_a_box_reaches_into_it() {
+    let (mut h, [_, inner, beside], [clip, deep]) = closed_folder();
+    // The track after the folder is the fourth, and the second that shows.
+    let below = Pos2::new(h.app.view.x(3.0), h.app.view.row_top(3) + h.app.view.track_height * BODY);
+    h.drag(in_strip(&h, deep, 3.0), below);
+    assert_eq!(place_of(&h, deep).0, beside);
+    h.ctrl(Key::Z);
+    assert_eq!(place_of(&h, deep).0, inner);
+
+    let from = Pos2::new(h.app.view.x(1.0), h.app.view.row_top(0) + 1.0);
+    h.drag(from, in_strip(&h, clip, 2.5));
+    assert!(h.app.session.selection.contains(&clip) && !h.app.session.selection.contains(&deep), "only the strip it touches");
+    h.drag(from, in_strip(&h, deep, 2.5));
+    assert!(h.app.session.selection.contains(&clip) && h.app.session.selection.contains(&deep));
+}
+
+#[test]
+fn a_low_strip_has_no_hidden_handles() {
+    let (mut h, .., [clip, deep]) = closed_folder();
+    h.app.view.track_height = 40.0;
+    h.settle();
+    // Where the volume and the fades of an item in a lane of its own are.
+    let rect = strip_of(&h, deep);
+    let top = Pos2::new(h.app.view.x(4.0), rect.top() + 2.0);
+    h.drag(top, top + Vec2::new(0.0, 14.0));
+    assert_eq!(h.app.session.project.clip(deep).unwrap().gain_db, h.app.session.project.clip(clip).unwrap().gain_db);
+    let corner = Pos2::new(rect.left() + 6.0, rect.top() + 2.0);
+    h.drag(corner, corner + Vec2::new(40.0, 0.0));
+    assert_eq!(h.app.session.project.clip(deep).unwrap().fade_in, 0.0);
 }
 
 #[test]

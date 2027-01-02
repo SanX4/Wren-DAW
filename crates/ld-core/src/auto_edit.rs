@@ -115,8 +115,8 @@ impl Project {
 
     /// Carries the points of track `from` between `start` and `end` along
     /// with an item moved by `shift` onto track `to`. Points already where they
-    /// land are replaced. To another track, only volume and pan go along: its
-    /// sends and effects are its own.
+    /// land are replaced. To another track, only volume, pan, mute and solo go
+    /// along: its sends and effects are its own.
     pub fn carry_automation(&mut self, from: TrackId, to: TrackId, start: f64, end: f64, shift: f64) {
         self.carry_automation_of(&[Carried { from, to, start, end, shift }]);
     }
@@ -131,7 +131,7 @@ impl Project {
             }
             let Some(source) = self.track_mut(carried.from) else { continue };
             for envelope in &mut source.automation {
-                if carried.from != carried.to && !matches!(envelope.target, AutoTarget::Volume | AutoTarget::Pan) {
+                if carried.from != carried.to && !envelope.target.is_switch() && !matches!(envelope.target, AutoTarget::Volume | AutoTarget::Pan) {
                     continue;
                 }
                 let inside = |p: &AutoPoint| (carried.start..=carried.end).contains(&p.time);
@@ -176,7 +176,7 @@ impl Project {
     /// bent lines, switches and lists, or points that move with items.
     pub fn automation_needs_format_7(&self) -> bool {
         let envelopes = self.tracks.iter().flat_map(|t| &t.automation).chain(&self.master.automation);
-        self.automation_follows_items || envelopes.into_iter().any(|e| e.steps || e.points.iter().any(|p| p.bend != 0.0))
+        self.automation_follows_items || envelopes.into_iter().any(|e| e.steps || matches!(e.target, AutoTarget::SendPan { .. }) || e.points.iter().any(|p| p.bend != 0.0))
     }
 }
 

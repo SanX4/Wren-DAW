@@ -9,6 +9,21 @@ egui's own widgets or a colour written in place.
 - **Calm.** The song is the brightest thing on the screen.
 - **Rounded.** Panels, buttons and items have soft corners. Nothing has a hard outline.
 - **Few things at once.** One main button in a window. What is rarely needed is in a menu.
+- **One place for each thing.** The table below says where a new control goes.
+
+## Where things go
+
+| Place | What belongs there |
+|---|---|
+| Transport bar | What is used while playing or recording. Groups are split by thin lines, and a switch has its word under it where there is room |
+| Track header and mixer strip | What is changed all the time: volume, pan, mute, solo, arm, effects |
+| Sidebar, **Track** and **Item** tabs | Every other setting of the track or item that was clicked last |
+| Sidebar, **Song** tab | Settings of the whole song and its folder |
+| Menus | Actions, in groups of up to six. What is on or off is apart from what opens a window |
+| A window | What needs room or an answer, such as effects, notes and rendering |
+
+A setting that opens in the sidebar has no window of its own. The dock fits beside the
+sidebar in every window size: what does not fit is left out only if the **Song** tab has it.
 
 ## Colour
 

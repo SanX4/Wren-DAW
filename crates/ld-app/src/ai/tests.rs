@@ -374,12 +374,39 @@ fn bars_count_through_tempo_changes() {
     assert_eq!(done["results"][1]["at"], json!({ "seconds": 8.0, "bar_beat": "4.1.00" }));
     let summary = room.read(&at.0, "summary");
     assert_eq!(summary["tempo"], 120.0);
-    assert_eq!(summary["tempo_changes"], json!([{ "at": { "seconds": 4.0, "bar_beat": "3.1.00" }, "bpm": 60.0 }]));
+    assert_eq!(summary["tempo_changes"], json!([{ "at": { "seconds": 4.0, "bar_beat": "3.1.00" }, "bpm": 60.0, "gradual": false }]));
     let at = (at.0, text(&done["revision"]));
     let done = room.edit(&at, json!([{ "do": "project.set_tempo", "bpm": 100 }]));
     assert_eq!(done["results"][0]["bpm"], 100.0, "without a place, the tempo at the start");
     let project = persist::load(Path::new(&at.0)).unwrap();
     assert_eq!((project.tempo_bpm, project.tempo_changes.len()), (100.0, 1));
+}
+
+#[test]
+fn the_time_signature_changes_from_a_bar_and_the_tempo_gradually() {
+    let mut room = Room::new();
+    let at = room.project("One");
+    let done = room.edit(
+        &at,
+        json!([
+            { "do": "project.set_time_signature", "beats": 3, "unit": 4, "from": { "bar": 3 } },
+            { "do": "marker.add", "at": { "bar": 4 }, "name": "Waltz" },
+            { "do": "project.set_tempo", "bpm": 60, "from": { "bar": 3 }, "gradual": true },
+        ]),
+    );
+    // Two bars of four at 120 BPM and one of three.
+    assert_eq!(done["results"][0]["from_bar"], 3);
+    assert_eq!(done["results"][1]["at"], json!({ "seconds": 5.5, "bar_beat": "4.1.00" }));
+    let summary = room.read(&at.0, "summary");
+    assert_eq!(summary["time_signature"], "4/4");
+    assert_eq!(summary["time_signature_changes"], json!([{ "bar": 3, "time_signature": "3/4" }]));
+    assert_eq!(summary["tempo_changes"][0]["gradual"], true);
+    let at = (at.0, text(&done["revision"]));
+    let e = room.edit_refused(&at, json!([{ "do": "marker.add", "at": { "bar": 3, "beat": 4 } }]));
+    assert_eq!(e.code, "bad_value", "a bar of three has no fourth beat");
+    assert_eq!(room.edit_refused(&at, json!([{ "do": "project.remove_time_signature_change", "at": 0 }])).code, "not_found");
+    room.edit(&at, json!([{ "do": "project.remove_time_signature_change", "at": { "bar": 3 } }]));
+    assert_eq!(room.read(&at.0, "summary")["time_signature_changes"], json!([]));
 }
 
 #[test]

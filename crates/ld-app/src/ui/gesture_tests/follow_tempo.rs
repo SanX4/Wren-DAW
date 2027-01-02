@@ -1,4 +1,4 @@
-//! An item set to follow the tempo in Item properties keeps its beats when
+//! An item set to follow the tempo in the sidebar keeps its beats when
 //! the tempo changes, and undo takes the change and the item back together.
 
 use super::*;
@@ -9,7 +9,7 @@ fn an_item_ticked_to_follow_the_tempo_keeps_its_beats() {
     h.ctx.enable_accesskit();
     h.app.session.project.tempo_bpm = 120.0;
     h.app.session.checkpoint();
-    h.app.properties = Some(clip);
+    super::super::inspector::open_item(&mut h.app, clip);
     h.settle();
     assert!(!h.clip(clip).follows_tempo, "off for an item that exists already");
     h.click(h.widgets("Follow tempo changes")[0]);

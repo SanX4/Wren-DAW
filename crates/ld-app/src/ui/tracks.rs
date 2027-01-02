@@ -155,9 +155,12 @@ pub(super) fn targets(app: &App, id: TrackId) -> Vec<TrackId> {
 pub(super) fn bits(app: &mut App, ui: &mut Ui, id: TrackId, order: [Bit; 3]) {
     let recording = app.recording_from.is_some();
     let Some(track) = app.session.project.track(id) else { return };
+    // As a fader does: while automation is being written, a button shows what
+    // the lane plays too, since that is what a click then changes.
+    let now = auto_write::writing(app).then(|| app.position());
     let state = |which: Bit| match which {
-        Bit::Mute => track.mute,
-        Bit::Solo => track.solo,
+        Bit::Mute => now.map_or(track.mute, |now| track.muted_at(now)),
+        Bit::Solo => now.map_or(track.solo, |now| track.soloed_at(now)),
         Bit::Arm => track.armed,
     };
     let states = order.map(state);
@@ -169,9 +172,30 @@ pub(super) fn bits(app: &mut App, ui: &mut Ui, id: TrackId, order: [Bit; 3]) {
             }
         });
     }
-    let Some((which, on)) = clicked else { return };
+    if let Some((which, on)) = clicked {
+        set_bit(app, id, which, on);
+    }
+}
+
+/// Mutes, solos or arms every selected track, or `id` alone if it is not one.
+pub(super) fn set_bit(app: &mut App, id: TrackId, which: Bit, on: bool) {
     let ids = targets(app, id);
     let several = ids.len() > 1;
+    let lane = match which {
+        Bit::Mute => Some(AutoTarget::Mute),
+        Bit::Solo => Some(AutoTarget::Solo),
+        Bit::Arm => None,
+    };
+    if let Some(lane) = lane.filter(|_| auto_write::writing(app)) {
+        for id in ids {
+            auto_write::touch(app, Some(id), &lane, if on { 1.0 } else { 0.0 });
+            // A button that is on would keep the track as it is.
+            if let Some(track) = app.session.project.track_mut(id).filter(|_| !on) {
+                *(if which == Bit::Mute { &mut track.mute } else { &mut track.solo }) = false;
+            }
+        }
+        return;
+    }
     match which {
         Bit::Mute => app.session.begin(if several { "Mute tracks" } else { "Mute track" }),
         Bit::Solo => app.session.begin(if several { "Solo tracks" } else { "Solo track" }),
@@ -187,6 +211,18 @@ pub(super) fn bits(app: &mut App, ui: &mut Ui, id: TrackId, order: [Bit; 3]) {
             } = on;
         }
     }
+}
+
+/// Names every selected track, each with its number, or `id` alone if it is
+/// not one of them. A name left empty or as it was changes nothing.
+pub(super) fn rename(app: &mut App, id: TrackId, name: &str) {
+    let name = name.trim();
+    if name.is_empty() || app.session.project.track(id).is_none_or(|t| t.name == name) {
+        return;
+    }
+    let ids = targets(app, id);
+    app.session.begin(if ids.len() > 1 { "Rename tracks" } else { "Rename track" });
+    app.session.project.rename_tracks(&ids, name);
 }
 
 /// Pans `id` to `pan`, and every other selected track with it by as much,
@@ -481,13 +517,10 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
             let edit = edit.inner;
             let cancel = ui.input(|i| i.key_pressed(Key::Escape));
             if edit.lost_focus() || cancel {
-                let name = text.trim().to_string();
+                let name = text.clone();
                 app.renaming = None;
-                if !cancel && !name.is_empty() {
-                    app.session.begin("Rename track");
-                    if let Some(track) = app.session.project.track_mut(id) {
-                        track.name = name;
-                    }
+                if !cancel {
+                    rename(app, id, &name);
                 }
             } else if !edit.has_focus() {
                 edit.request_focus();
@@ -501,7 +534,7 @@ fn name_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
     // Only an armed track is being played into, and an instrument makes no
     // claim on the input. Why nothing is heard stays for as long as it is true.
     let silence = (track.armed && !track.has_instrument())
-        .then(|| hearing::why_silent(&app.session.project, id, hearing::device(app)))
+        .then(|| hearing::why_silent(&app.session.project, id, app.position(), hearing::device(app)))
         .flatten();
     if let Some(why) = &silence {
         let color = if why.is_fault() { theme::c().warn } else { theme::c().dim };
@@ -602,19 +635,11 @@ fn takes_chip(app: &mut App, ui: &mut Ui, id: TrackId) {
 
 /// Monitoring and the input, on an armed track.
 fn input_chips(app: &mut App, ui: &mut Ui, id: TrackId) {
-    let channels = app.audio.io.as_ref().and_then(|io| io.input_info()).map(|i| i.2);
-    let can_monitor = app.audio.io.as_ref().is_none_or(|io| io.input_info().is_none() || io.can_monitor());
-    let recording = app.recording_from.is_some();
-    let mut show_levels = false;
+    let (can_monitor, hint) = monitoring(app);
     let Some(track) = app.session.project.track_mut(id) else { return };
     if !track.armed {
         return;
     }
-    let hint = if can_monitor {
-        "Hear the input through this track. Use headphones to avoid feedback."
-    } else {
-        "Monitoring needs the input and output at the same sample rate. Set both to the same rate in Windows sound settings, then press Apply in Audio settings."
-    };
     ui.add_enabled_ui(can_monitor, |ui| {
         if controls::chip(ui, track.monitor, "Mon", hint) {
             track.monitor = !track.monitor;
@@ -625,6 +650,26 @@ fn input_chips(app: &mut App, ui: &mut Ui, id: TrackId) {
         super::midi_inputs::track_chip(app, ui, id);
         return;
     }
+    input_chip(app, ui, id);
+}
+
+/// Whether the input can be heard through a track, and what to say about it.
+pub(super) fn monitoring(app: &App) -> (bool, &'static str) {
+    let can = app.audio.io.as_ref().is_none_or(|io| io.input_info().is_none() || io.can_monitor());
+    let hint = if can {
+        "Hear the input through this track. Use headphones to avoid feedback."
+    } else {
+        "Monitoring needs the input and output at the same sample rate. Set both to the same rate in Windows sound settings, then press Apply in Audio settings."
+    };
+    (can, hint)
+}
+
+/// Shows and chooses the audio input a track records.
+pub(super) fn input_chip(app: &mut App, ui: &mut Ui, id: TrackId) {
+    let channels = app.audio.io.as_ref().and_then(|io| io.input_info()).map(|i| i.2);
+    let recording = app.recording_from.is_some();
+    let mut show_levels = false;
+    let Some(track) = app.session.project.track_mut(id) else { return };
     ui.add_enabled_ui(!recording, |ui| {
         show_levels = input_picker(ui, &mut track.input, channels.unwrap_or(2));
     });
@@ -732,7 +777,7 @@ fn level_line(app: &mut App, ui: &mut Ui, id: TrackId, color: egui::Color32) {
 }
 
 /// A track's menu. What it changes, it changes on every selected track if
-/// `id` is one of them; renaming, inserting and automation are of `id` alone.
+/// `id` is one of them.
 fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
     let item = |ui: &mut Ui, enabled: bool, text: &str| {
         let clicked = ui.add_enabled(enabled, egui::Button::new(text)).clicked();
@@ -743,12 +788,20 @@ fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
     };
     let ids = targets(app, id);
     let several = ids.len() > 1;
-    if item(ui, true, "Rename") {
+    let rename = if several { format!("Rename {} tracks", ids.len()) } else { "Rename".to_string() };
+    if item(ui, true, &rename) {
         app.renaming = app.session.project.track(id).map(|t| (id, t.name.clone()));
     }
-    if item(ui, true, "Insert track below") {
-        app.session.selected_track = Some(id);
-        app.session.add_track();
+    ui.menu_button("Colour", |ui| {
+        if color_dots(app, ui, id, &ids) {
+            ui.close();
+        }
+    });
+    ui.separator();
+    // As many as are selected, below the last of them.
+    let insert = if several { format!("Insert {} tracks below", ids.len()) } else { "Insert track below".to_string() };
+    if item(ui, true, &insert) {
+        app.session.add_tracks_below(*ids.last().unwrap_or(&id), ids.len());
     }
     // Up and down stay within each track's folder, and a folder moves with
     // what is in it.
@@ -769,28 +822,7 @@ fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
         app.session.project.move_tracks_among_siblings(&ids, true);
     }
     ui.menu_button("Folder", |ui| folder_menu(app, ui, id, &ids));
-    let chosen = app.session.project.track(id).map(|t| t.color);
-    ui.menu_button("Colour", |ui| {
-        ui.horizontal(|ui| {
-            for rgb in TRACK_COLORS {
-                let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
-                ui.painter().circle_filled(rect.center(), 8.0 + 2.0 * hover, theme::color(rgb));
-                if chosen == Some(rgb) {
-                    ui.painter().circle_stroke(rect.center(), 12.0, Stroke::new(2.0, theme::color(rgb)));
-                }
-                if response.clicked() {
-                    app.session.begin("Track colour");
-                    for &id in &ids {
-                        if let Some(track) = app.session.project.track_mut(id) {
-                            track.color = rgb;
-                        }
-                    }
-                    ui.close();
-                }
-            }
-        });
-    });
+    ui.separator();
     ui.menu_button("Instrument", |ui| instrument_menu(app, ui, id, &ids));
     ui.menu_button("Automation", |ui| automation::choose_menu(app, ui, Some(id)));
     let with_takes: Vec<TrackId> =
@@ -822,9 +854,39 @@ fn track_menu(app: &mut App, ui: &mut Ui, id: TrackId) {
     }
 }
 
+/// The colours to choose from, that of `id` ringed. Returns whether one was
+/// chosen, for all of `ids`.
+pub(super) fn color_dots(app: &mut App, ui: &mut Ui, id: TrackId, ids: &[TrackId]) -> bool {
+    let chosen = app.session.project.track(id).map(|t| t.color);
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (index, rgb) in TRACK_COLORS.into_iter().enumerate() {
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+            let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+            ui.painter().circle_filled(rect.center(), 8.0 + 2.0 * hover, theme::color(rgb));
+            if chosen == Some(rgb) {
+                ui.painter().circle_stroke(rect.center(), 12.0, Stroke::new(2.0, theme::color(rgb)));
+            }
+            theme::focus(ui, &response, rect, 13, &format!("Colour {}", index + 1));
+            if response.clicked() {
+                picked = Some(rgb);
+            }
+        }
+    });
+    let Some(rgb) = picked else { return false };
+    app.session.begin("Track colour");
+    for &id in ids {
+        if let Some(track) = app.session.project.track_mut(id) {
+            track.color = rgb;
+        }
+    }
+    true
+}
+
 /// The instrument that plays the MIDI items of `ids`: the built-in synth or an
 /// instrument plugin. What is ticked is that of `id`.
-fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId, ids: &[TrackId]) {
+pub(super) fn instrument_menu(app: &mut App, ui: &mut Ui, id: TrackId, ids: &[TrackId]) {
     ui.set_min_width(220.0);
     let current = app.session.project.track(id).and_then(|t| t.fx.first().filter(|f| f.instrument)).map(|f| f.kind.clone());
     let all_have = |project: &ld_core::Project, kind: &str| {

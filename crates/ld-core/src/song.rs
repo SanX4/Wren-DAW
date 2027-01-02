@@ -186,6 +186,7 @@ impl Project {
     pub fn hear_only(&mut self, tracks: &[TrackId]) {
         for track in &mut self.tracks {
             track.solo = tracks.contains(&track.id);
+            track.automation.retain(|e| e.target != crate::AutoTarget::Solo);
         }
     }
 

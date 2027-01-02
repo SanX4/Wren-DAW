@@ -215,6 +215,9 @@ fn make(project: &mut Project, name: &str, args: &Args, work: &mut Work) -> Done
                 Some(from) => {
                     let quarters = project.tempo_map().quarters_at(from);
                     let index = project.put_tempo_change(quarters, bpm);
+                    if let Some(index) = index {
+                        project.set_tempo_gradual(index, args.flag("gradual").unwrap_or(false));
+                    }
                     index.map_or(project.tempo_bpm, |i| project.tempo_changes[i].bpm)
                 }
                 None => {
@@ -235,8 +238,19 @@ fn make(project: &mut Project, name: &str, args: &Args, work: &mut Work) -> Done
             Ok((json!({}), None))
         }
         "project.set_time_signature" => {
-            project.time_signature = signature(args.whole("beats"), args.text("unit"));
-            Ok((json!({ "time_signature": format!("{}/{}", project.time_signature.numerator, project.time_signature.denominator) }), None))
+            let signature = signature(args.whole("beats"), args.text("unit"));
+            let bar = time(project, args, "from")?.map_or(0, |from| bar_line(project, from));
+            project.put_signature_change(bar, signature);
+            Ok((json!({ "time_signature": read::signature(signature), "from_bar": bar + 1 }), None))
+        }
+        "project.remove_time_signature_change" => {
+            let bar = bar_line(project, time(project, args, "at")?.unwrap_or_default());
+            let Some(index) = project.signature_changes.iter().position(|c| c.bar == bar) else {
+                let words = "There is no change of time signature there. project.read's summary lists them.";
+                return Err(Failure::new("not_found", words).with("input", "at"));
+            };
+            project.remove_signature_change(index);
+            Ok((json!({}), None))
         }
         "marker.add" => {
             let at = time(project, args, "at")?.unwrap_or_default();
@@ -253,6 +267,11 @@ fn make(project: &mut Project, name: &str, args: &Args, work: &mut Work) -> Done
     }
 }
 
+/// The number of the bar line nearest `seconds`, counted from 0.
+fn bar_line(project: &Project, seconds: f64) -> u32 {
+    project.bar_at(seconds).round().max(0.0) as u32
+}
+
 fn warn_of_items(project: &Project, what: &str, work: &mut Work) {
     if project.tracks.iter().any(|t| !t.clips.is_empty()) {
         work.warnings.push(format!("{what} does not move or stretch what is on the timeline already."));
@@ -265,7 +284,7 @@ pub(super) fn time(project: &Project, args: &Args, name: &str) -> Result<Option<
         None => Ok(None),
         Some(When::Seconds(at)) => Ok(Some(at)),
         Some(When::Bar { bar, beat }) => {
-            let beats = f64::from(project.time_signature.numerator);
+            let beats = project.signature_of_bar(bar - 1.0).beats_per_bar();
             if beat >= beats + 1.0 {
                 return Err(Failure::new("bad_value", format!("{name}: a bar has {beats} beats here.")).with("input", name));
             }

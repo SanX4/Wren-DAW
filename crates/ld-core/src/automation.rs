@@ -11,11 +11,15 @@
 //!   moves the whole line. The bottom of the lane is silence.
 //! - **Pan**: the top is hard left and the bottom hard right. It is added to
 //!   the pan knob.
+//! - **Mute** and **solo** are switches: on from a point in the top half of
+//!   the lane to the next point. They work beside the track's buttons, so a
+//!   track is muted while either its button or its lane says so.
 //! - **Effect settings** run from the setting's lowest value to its highest,
 //!   the way its slider does. They replace the setting.
 
 use crate::model::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Fader travel follows a cube law, which gives the region around 0 dB the
 /// most room and still reaches silence at the bottom.
@@ -50,10 +54,23 @@ pub fn pan_to_lane(pan: f32) -> f32 {
 pub enum AutoTarget {
     Volume,
     Pan,
+    /// On while the lane is high. The track is also muted while its button is.
+    Mute,
+    /// On while the lane is high. The track is also soloed while its button is.
+    Solo,
     /// The level of the send to this track.
     Send { target: TrackId },
+    /// The pan of the send to this track.
+    SendPan { target: TrackId },
     /// A setting of a built-in effect, by the id the effect gives it.
     Param { fx: FxId, param: String },
+}
+
+impl AutoTarget {
+    /// Mute and solo, which are either on or off.
+    pub fn is_switch(&self) -> bool {
+        matches!(self, AutoTarget::Mute | AutoTarget::Solo)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -129,7 +146,45 @@ impl Envelope {
     }
 }
 
+impl Track {
+    /// Whether the track is muted at `time`, by its button or its lane.
+    pub fn muted_at(&self, time: f64) -> bool {
+        self.mute || self.switched_at(&AutoTarget::Mute, time)
+    }
+
+    /// Whether the track is soloed at `time`, by its button or its lane.
+    pub fn soloed_at(&self, time: f64) -> bool {
+        self.solo || self.switched_at(&AutoTarget::Solo, time)
+    }
+
+    fn switched_at(&self, target: &AutoTarget, time: f64) -> bool {
+        self.automation.iter().any(|e| e.target == *target && e.step_at(time) >= 0.5)
+    }
+}
+
 impl Project {
+    /// The tracks that can be heard at `time`. See [`Project::audible_tracks`].
+    pub fn audible_at(&self, time: f64) -> HashSet<TrackId> {
+        self.audible(|t| t.muted_at(time), |t| t.soloed_at(time))
+    }
+
+    /// The tracks that can be heard from the start, and from each time that
+    /// mute and solo lanes change them, in order.
+    pub fn audible_changes(&self) -> Vec<(f64, HashSet<TrackId>)> {
+        let lanes = self.tracks.iter().flat_map(|t| &t.automation).filter(|e| e.target.is_switch());
+        let mut times: Vec<f64> = lanes.flat_map(|e| &e.points).map(|p| p.time).filter(|t| *t > 0.0).collect();
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        let mut changes = vec![(0.0, self.audible_at(0.0))];
+        for time in times {
+            let heard = self.audible_at(time);
+            if changes.last().is_some_and(|(_, before)| *before != heard) {
+                changes.push((time, heard));
+            }
+        }
+        changes
+    }
+
     /// The envelopes of a track, or of the master with `None`.
     pub fn automation(&self, owner: Option<TrackId>) -> Option<&Vec<Envelope>> {
         match owner {
@@ -162,8 +217,8 @@ impl Project {
     pub fn can_automate(&self, owner: Option<TrackId>, target: &AutoTarget) -> bool {
         match (owner, target) {
             (None, AutoTarget::Volume) => true,
-            (Some(id), AutoTarget::Volume | AutoTarget::Pan) => self.track(id).is_some(),
-            (Some(id), AutoTarget::Send { target }) => self.send(id, *target).is_some(),
+            (Some(id), AutoTarget::Volume | AutoTarget::Pan | AutoTarget::Mute | AutoTarget::Solo) => self.track(id).is_some(),
+            (Some(id), AutoTarget::Send { target } | AutoTarget::SendPan { target }) => self.send(id, *target).is_some(),
             (_, AutoTarget::Param { fx, .. }) => self.fx_chain(owner).is_some_and(|c| c.iter().any(|f| f.id == *fx)),
             _ => false,
         }
@@ -180,7 +235,7 @@ impl Project {
         let envelope = match automation.iter().position(|e| e.target == *target) {
             Some(i) => &mut automation[i],
             None => {
-                automation.push(Envelope { target: target.clone(), points: Vec::new(), steps: false });
+                automation.push(Envelope { target: target.clone(), points: Vec::new(), steps: target.is_switch() });
                 automation.last_mut()?
             }
         };
@@ -311,6 +366,47 @@ mod tests {
         let param = AutoTarget::Param { fx, param: "low_gain".into() };
         assert!(p.add_auto_point(Some(a), &param, 0.0, 0.5).is_none(), "the effect is on the master");
         assert!(p.add_auto_point(None, &param, 0.0, 0.5).is_some());
+    }
+
+    #[test]
+    fn mute_and_solo_lanes_say_which_tracks_are_heard_and_when() {
+        let mut p = Project::default();
+        let (a, b, c) = (p.add_track("a"), p.add_track("b"), p.add_track("c"));
+        assert!(p.add_auto_point(None, &AutoTarget::Mute, 0.0, 1.0).is_none(), "the master has neither");
+        let heard = |p: &Project| -> Vec<(f64, Vec<TrackId>)> {
+            p.audible_changes().into_iter().map(|(t, ids)| (t, [a, b, c].into_iter().filter(|i| ids.contains(i)).collect())).collect()
+        };
+        assert_eq!(heard(&p), [(0.0, vec![a, b, c])]);
+        p.add_auto_point(Some(a), &AutoTarget::Mute, 1.0, 0.0);
+        p.add_auto_point(Some(a), &AutoTarget::Mute, 2.0, 1.0);
+        p.add_auto_point(Some(b), &AutoTarget::Solo, 3.0, 0.0);
+        p.add_auto_point(Some(b), &AutoTarget::Solo, 4.0, 1.0);
+        p.add_auto_point(Some(b), &AutoTarget::Solo, 5.0, 0.0);
+        assert_eq!(heard(&p), [(0.0, vec![a, b, c]), (2.0, vec![b, c]), (4.0, vec![b]), (5.0, vec![b, c])]);
+        assert!(p.track(a).unwrap().muted_at(2.0) && !p.track(a).unwrap().muted_at(1.9));
+        // A button is as good as a lane that is always on.
+        p.track_mut(c).unwrap().mute = true;
+        assert_eq!(heard(&p), [(0.0, vec![a, b]), (2.0, vec![b])]);
+        // They go in steps, which Wren 0.11 does not know.
+        assert!(p.envelope(Some(a), &AutoTarget::Mute).unwrap().steps);
+        assert!(p.automation_needs_format_7());
+        // Hearing some tracks alone is not undone by a lane.
+        p.hear_only(&[c]);
+        p.track_mut(c).unwrap().mute = false;
+        assert_eq!(heard(&p), [(0.0, vec![c])]);
+    }
+
+    #[test]
+    fn a_send_s_pan_needs_the_send_and_format_7() {
+        let mut p = Project::default();
+        let (a, b) = (p.add_track("a"), p.add_track("b"));
+        let pan = AutoTarget::SendPan { target: b };
+        assert!(p.add_auto_point(Some(a), &pan, 0.0, 0.5).is_none());
+        p.add_send(a, b);
+        assert!(p.add_auto_point(Some(a), &pan, 0.0, 0.5).is_some());
+        assert!(p.automation_needs_format_7());
+        p.remove_send(a, b);
+        assert!(p.envelope(Some(a), &pan).is_none());
     }
 
     #[test]

@@ -34,6 +34,8 @@ pub struct Transport {
     pub quarters: f64,
     /// Where the current bar began, in quarter notes.
     pub bar_start_quarters: f64,
+    /// Which bar it is, counted from 0.
+    pub bar: i64,
 }
 
 /// A stereo, in-place audio processor.

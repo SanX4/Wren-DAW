@@ -36,6 +36,8 @@ pub enum Icon {
     CountIn,
     Sliders,
     Folder,
+    /// A window with a panel at its right.
+    Sidebar,
 }
 
 impl Icon {
@@ -142,6 +144,13 @@ impl Icon {
                 (3.4, 6.0), (3.8, 5.0), (4.8, 4.6), (7.8, 4.6), (9.6, 6.6), (15.2, 6.6), (16.2, 7.0), (16.6, 8.0),
                 (16.6, 14.0), (16.2, 15.0), (15.2, 15.4), (4.8, 15.4), (3.8, 15.0), (3.4, 14.0), (3.4, 6.0),
             ]),
+            Icon::Sidebar => {
+                path(&[
+                    (3.4, 6.0), (3.9, 4.9), (5.0, 4.4), (15.0, 4.4), (16.1, 4.9), (16.6, 6.0), (16.6, 14.0),
+                    (16.1, 15.1), (15.0, 15.6), (5.0, 15.6), (3.9, 15.1), (3.4, 14.0), (3.4, 6.0),
+                ]);
+                path(&[(12.0, 4.8), (12.0, 15.2)]);
+            }
             Icon::Sliders => {
                 path(&[(6.0, 3.5), (6.0, 16.5)]);
                 path(&[(14.0, 3.5), (14.0, 16.5)]);
@@ -312,6 +321,29 @@ pub fn round(ui: &mut Ui, icon: Icon, size: f32, tone: Tone, hint: &str) -> Resp
         icon.paint(painter, rect.center(), glyph, ink);
     }
     focus(ui, &response, rect, (size / 2.0) as u8, hint);
+    response.on_hover_text(hint).on_disabled_hover_text(hint)
+}
+
+/// An icon with its word under it, for what is on or off in the dock. `hint`
+/// is its name and its tooltip.
+pub fn labelled(ui: &mut Ui, icon: Icon, word: &str, on: bool, red: bool, hint: &str) -> Response {
+    let t = c();
+    let galley = ui.painter().layout_no_wrap(word.to_string(), theme::medium(11.0), Color32::PLACEHOLDER);
+    let size = Vec2::new((galley.size().x + 14.0).max(48.0), 48.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let lit = fade(ui.ctx(), response.id.with("lit"), on);
+        let hover = fade(ui.ctx(), response.id.with("hover"), response.hovered());
+        let v = ui.visuals();
+        let (soft, violet) = (v.widgets.inactive.weak_bg_fill, v.selection.bg_fill);
+        let (fill, ink) = if red { (t.red_soft, t.red_text) } else { (violet, t.violet_text) };
+        let body = pressed(rect, press(ui, &response));
+        let ink = mix(mix(t.dim, t.text, hover), ink, lit);
+        ui.painter().rect_filled(body, CornerRadius::same(14), over(faded(soft, hover), fill, lit));
+        icon.paint(ui.painter(), Pos2::new(body.center().x, body.top() + 16.0), 20.0, ink);
+        ui.painter().galley(Pos2::new(body.center().x - galley.size().x / 2.0, body.top() + 29.0), galley, ink);
+    }
+    focus(ui, &response, rect, 14, hint);
     response.on_hover_text(hint).on_disabled_hover_text(hint)
 }
 
@@ -512,6 +544,12 @@ pub fn combo(id: impl egui::AsIdSalt) -> egui::ComboBox<'static> {
 /// Words in a menu that are not a choice, in line with the choices.
 pub fn menu_note(ui: &mut Ui, text: &str) {
     menu_words(ui, egui::RichText::new(text).color(c().dim));
+}
+
+/// The name of a group of lines in a menu, under a thin line.
+pub fn menu_heading(ui: &mut Ui, text: &str) {
+    ui.separator();
+    menu_words(ui, egui::RichText::new(text).size(11.0).color(c().dim));
 }
 
 /// The same, in a look of its own.

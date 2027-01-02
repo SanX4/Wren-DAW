@@ -106,6 +106,7 @@ pub struct Audio {
     /// Armed tracks for which opening the input failed, so it is not retried
     /// every frame.
     input_failed_for: Option<Vec<TrackId>>,
+    input_held: bool,
     /// The open MIDI keyboards, whose notes go to the engine.
     midi: midi_inputs::MidiInputs,
     /// A new device starts with a new one.
@@ -128,6 +129,7 @@ impl Audio {
             sent: None,
             error,
             input_failed_for: None,
+            input_held: false,
             midi: Default::default(),
             watchdog: Watchdog::default(),
         }
@@ -144,6 +146,7 @@ impl Audio {
             sent: None,
             error: None,
             input_failed_for: None,
+            input_held: false,
             midi: Default::default(),
             watchdog: Watchdog::default(),
         }
@@ -222,9 +225,16 @@ impl Audio {
     }
 
     /// Lets the next [`sync_input`](Self::sync_input) try an input that failed
-    /// to open.
+    /// to open or is held.
     pub fn retry_input(&mut self) {
         self.input_failed_for = None;
+        self.input_held = false;
+    }
+
+    /// Opens no input until [`retry_input`](Self::retry_input), because the one
+    /// that was in use is missing and another would be opened in its place.
+    pub fn hold_input(&mut self) {
+        self.input_held = true;
     }
 
     /// Opens the input while any track is armed, or while `listening` for the
@@ -241,7 +251,7 @@ impl Audio {
             self.input_failed_for = None;
             return None;
         }
-        if io.input_info().is_some() || self.input_failed_for.as_ref() == Some(&armed) {
+        if self.input_held || io.input_info().is_some() || self.input_failed_for.as_ref() == Some(&armed) {
             return None;
         }
         match io.open_input(controller, device) {

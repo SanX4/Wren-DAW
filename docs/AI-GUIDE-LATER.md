@@ -161,7 +161,7 @@ Do not remove empty or muted tracks without asking.
 1. `project.unused_audio`. Say how many files and how much space.
 2. `project.clean_up`. Wren opens its window with the list, and the user moves the files to the Recycle
    Bin. You cannot do it for them. Before phase 4, they choose
-   **File > Clean up project folder...** themselves.
+   **File > Project folder > Clean up project folder...** themselves.
 
 ### Files are missing
 

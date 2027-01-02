@@ -1,10 +1,49 @@
-//! Edits made to several selected tracks at once: moving them in the list,
-//! putting them in a folder, panning them together, and the balance of a
-//! group whose fader was pulled all the way down.
+//! Edits made to several selected tracks at once: naming them, moving them in
+//! the list, putting them in a folder, panning them together, giving them the
+//! same automation, and the balance of a group whose fader was pulled all the
+//! way down.
 
+use crate::automation::AutoTarget;
 use crate::model::*;
 
 impl Project {
+    /// Names tracks together: "Guitar" makes them Guitar 1, Guitar 2 and so
+    /// on, in list order, and "Take 05" goes on from Take 05. One track is
+    /// given the name as it is.
+    pub fn rename_tracks(&mut self, ids: &[TrackId], name: &str) {
+        let name = name.trim();
+        let chosen = self.tracks.iter_mut().filter(|t| ids.contains(&t.id));
+        let words = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let digits = &name[words.len()..];
+        if ids.len() < 2 {
+            chosen.for_each(|t| t.name = name.to_string());
+            return;
+        }
+        // A number too long to count on from is part of the name.
+        let (words, first) = match digits.parse::<u32>() {
+            Ok(first) if first < u32::MAX / 2 => (words.to_string(), first),
+            _ => (format!("{name} "), 1),
+        };
+        for (number, track) in (first..).zip(chosen) {
+            track.name = format!("{words}{number:0width$}", width = if words.len() < name.len() { digits.len() } else { 0 });
+        }
+    }
+
+    /// Gives `to` the points that `from` has for `target`, in place of their
+    /// own. Those that do not have the setting are passed over.
+    pub fn copy_automation(&mut self, from: TrackId, target: &AutoTarget, to: &[TrackId]) {
+        let Some(envelope) = self.envelope(Some(from), target).cloned() else { return };
+        for &id in to {
+            if id == from || !self.can_automate(Some(id), target) {
+                continue;
+            }
+            self.clear_envelope(Some(id), target);
+            if let Some(automation) = self.automation_mut(Some(id)) {
+                automation.push(envelope.clone());
+            }
+        }
+    }
+
     /// Of `ids`, those that are not inside another of them, in list order. A
     /// folder moves with what is in it, so a track in a chosen folder is moved
     /// by the folder.
@@ -135,6 +174,34 @@ mod tests {
         let mut p = Project::default();
         let ids = ["A", "B", "C", "D", "E"].map(|n| p.add_track(n));
         (p, ids)
+    }
+
+    #[test]
+    fn several_tracks_are_named_with_numbers_in_list_order() {
+        let (mut p, [a, b, c, ..]) = five();
+        p.rename_tracks(&[c, a, b], " Guitar ");
+        assert_eq!(names(&p), ["Guitar 1", "Guitar 2", "Guitar 3", "D", "E"]);
+        p.rename_tracks(&[a, c], "Take 09");
+        assert_eq!(names(&p), ["Take 09", "Guitar 2", "Take 10", "D", "E"]);
+        p.rename_tracks(&[a, b], "99999999999999");
+        assert_eq!(names(&p)[..2], ["99999999999999 1", "99999999999999 2"]);
+        p.rename_tracks(&[a], "Bass");
+        assert_eq!(names(&p)[0], "Bass", "one track has no number");
+    }
+
+    #[test]
+    fn a_line_is_copied_to_the_tracks_that_have_the_setting() {
+        let (mut p, [a, b, c, d, _]) = five();
+        p.add_send(a, d);
+        p.add_send(b, d);
+        let send = AutoTarget::Send { target: d };
+        p.add_auto_point(Some(a), &send, 1.0, 0.3);
+        p.add_auto_point(Some(b), &send, 5.0, 0.9);
+        p.copy_automation(a, &send, &[a, b, c]);
+        let of = |p: &Project, t: TrackId| p.envelope(Some(t), &send).map(|e| e.points.clone());
+        assert_eq!(of(&p, b), of(&p, a));
+        assert_eq!(of(&p, b).unwrap().len(), 1, "in place of its own");
+        assert_eq!(of(&p, c), None, "it has no such send");
     }
 
     #[test]

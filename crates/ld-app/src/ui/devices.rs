@@ -62,9 +62,10 @@ impl Devices {
         self.asio_drivers.ask(asio_driver_names);
     }
 
-    /// Looks again at the output devices only.
-    pub fn refresh_outputs(&mut self) {
+    /// Looks again at the outputs and inputs of Windows audio only.
+    pub fn refresh_windows(&mut self) {
         self.outputs.ask(output_device_names);
+        self.inputs.ask(input_device_names);
     }
 
     /// Takes in what has arrived. True while more is to come.

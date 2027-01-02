@@ -863,7 +863,7 @@ fn guitar_card(app: &mut App, ui: &mut Ui) {
             }
         });
     }
-    let (hint, color) = match hearing::why_silent(&app.session.project, chosen, hearing::device(app)) {
+    let (hint, color) = match hearing::why_silent(&app.session.project, chosen, app.position(), hearing::device(app)) {
         None => (
             "Monitoring is on: your input plays through this track's effects, with the click. Use headphones.".to_string(),
             theme::c().dim,

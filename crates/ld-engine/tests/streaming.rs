@@ -76,6 +76,32 @@ fn a_long_file_plays_the_same_as_from_memory_through_splits_and_loops() {
 }
 
 #[test]
+fn a_long_item_plays_its_quick_version_as_one_in_memory_does() {
+    // Faster, slower from a marker on, trimmed and split, over a loop.
+    let stretched = |long: bool| {
+        let mut f = arranged(long);
+        let clips: Vec<ClipId> = f.project.tracks[0].clips.iter().map(|c| c.id).collect();
+        assert!(f.project.set_clip_speed(clips[0], 1.7));
+        assert!(f.project.set_clip_speed(clips[1], 0.6));
+        f.project.add_stretch_marker(clips[1], 7.0);
+        f.project.move_stretch_marker(clips[1], 1, 7.4);
+        assert!(!f.has_stretched(clips[0]) && !f.has_stretched(clips[1]));
+        f
+    };
+    let play_all = |f: &Fixture| {
+        let (mut controller, mut processor) = start(f);
+        controller.play();
+        let out = play(&controller, &mut processor, SR as usize * 12);
+        assert_eq!(controller.shared().disk_misses(), 0, "the disk thread fell behind");
+        out
+    };
+    let (memory, disk) = (play_all(&stretched(false)), play_all(&stretched(true)));
+    assert!(memory.iter().filter(|&&s| s != 0.0).count() > SR as usize * 6);
+    let differs = memory.iter().zip(&disk).position(|(a, b)| a != b);
+    assert_eq!(differs, None, "first difference at {differs:?}");
+}
+
+#[test]
 fn a_jump_far_into_a_long_file_waits_and_then_plays_from_there() {
     let mut f = Fixture::new();
     let source = ramp(SR as usize * 90);

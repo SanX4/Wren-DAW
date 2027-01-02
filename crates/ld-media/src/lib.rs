@@ -22,7 +22,7 @@ pub use decode::{Decoded, Probe, decode_channels, decode_file, probe};
 pub use disk::{DiskAudio, DiskWriter};
 pub use midi_file::{FileControl, FileNote, FilePart, MidiFile, parse_midi, read_midi_file};
 pub use open::{Opened, Samples, open};
-pub use peaks::{Extent, Peaks};
+pub use peaks::{Extent, LivePeaks, Peaks};
 pub use resample::resample;
 pub use stretch::{Pieces, stretch, stretch_part, stretch_pieces};
 pub use export_stream::{ExportWriter, Written};

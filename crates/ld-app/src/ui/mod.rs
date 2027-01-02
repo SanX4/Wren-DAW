@@ -26,10 +26,12 @@ mod new_project;
 mod packs;
 mod goal;
 mod hearing;
+mod inspector;
 pub(super) mod levels;
 mod piano;
 mod plugin_lanes;
 mod metronome;
+mod live_takes;
 mod midi_inputs;
 mod practice;
 mod song;
@@ -129,8 +131,8 @@ pub struct App {
     /// Assistants working in this window, when the user has allowed it.
     link: assistant_link::Link,
     /// An exclusive-mode device that was lost, and waited for.
-    unplugged: driver_care::Unplugged,
-    unplugged_looked: Option<Instant>,
+    comeback: driver_care::Comeback,
+    comeback_looked: Option<Instant>,
     /// What was recorded in this run, by audio setup.
     recorded: Vec<driver_care::Recorded>,
     plugins: PluginHost,
@@ -194,6 +196,9 @@ pub struct App {
     follow: bool,
     metronome: bool,
     show_mixer: bool,
+    /// The sidebar, in a window with room for it.
+    show_inspector: bool,
+    inspector: inspector::Inspector,
     /// The tempo lane under the ruler.
     show_tempo: bool,
     /// When `settings.layout` last changed and is still to be written.
@@ -206,7 +211,6 @@ pub struct App {
     /// The open effect window: a track, or `None` for the master bus.
     fx_window: Option<Option<TrackId>>,
     fx_selected: Option<ld_core::FxId>,
-    properties: Option<ClipId>,
     /// The piano roll, open on a MIDI item.
     piano: Option<piano::PianoRoll>,
     /// Notes copied in the piano roll.
@@ -255,6 +259,8 @@ pub struct App {
     /// read back. The recovery copy names them until they are in the project.
     recording_takes: Vec<PendingTake>,
     loading_takes: Vec<PendingTake>,
+    /// The recording as it is drawn, until its takes are on their tracks.
+    live: live_takes::Live,
     /// Notes recorded from the MIDI keyboard so far.
     midi_taken: Vec<ld_engine::RecordedMidi>,
     levels: HashMap<Option<TrackId>, Level>,
@@ -371,8 +377,8 @@ impl App {
             restarts: Restarts::default(),
             stall_restarts: driver_care::stall_restarts(),
             link: Default::default(),
-            unplugged: Default::default(),
-            unplugged_looked: None,
+            comeback: Default::default(),
+            comeback_looked: None,
             recorded: Vec::new(),
             plugins: PluginHost::new(Default::default()),
             window_wanted: None,
@@ -412,6 +418,8 @@ impl App {
             follow: layout.follow,
             metronome: false,
             show_mixer: layout.mixer,
+            show_inspector: layout.inspector,
+            inspector: Default::default(),
             show_tempo: false,
             layout_changed: None,
             writes_settings: false,
@@ -420,7 +428,6 @@ impl App {
             practice: practice::Practice::default(),
             fx_window: None,
             fx_selected: None,
-            properties: None,
             piano: None,
             copied_notes: Vec::new(),
             renaming: None,
@@ -445,6 +452,7 @@ impl App {
             recording_audio: false,
             recording_takes: Vec::new(),
             loading_takes: Vec::new(),
+            live: live_takes::Live::default(),
             midi_taken: Vec::new(),
             levels: HashMap::new(),
             status: None,
@@ -467,6 +475,7 @@ impl App {
         now.grid = self.grid;
         now.follow = self.follow;
         now.mixer = self.show_mixer;
+        now.inspector = self.show_inspector;
         now.track_height = self.view.track_height;
         (now.window, now.maximized) = ctx.input(|i| window_to_keep(i.viewport(), &now));
         if now != self.settings.layout {
@@ -513,6 +522,7 @@ impl App {
     fn replace_session(&mut self, session: Session) {
         self.stop();
         self.loading_takes.clear();
+        self.live = live_takes::Live::default();
         // The outgoing project is saved, or the user chose to drop its changes.
         if let Some(autosave) = &mut self.autosave {
             autosave.discard();
@@ -534,7 +544,6 @@ impl App {
         self.batch_ends.clear();
         self.levels.clear();
         self.fx_window = None;
-        self.properties = None;
         self.piano = None;
         self.renaming = None;
         self.drag = None;
@@ -839,19 +848,30 @@ impl App {
                 }
                 // The take is closed by now. A driver that stalls is started again.
                 let asio = self.audio.io.as_ref().is_some_and(|io| io.is_asio());
+                let now = Instant::now();
                 let recording = self.audio.io.as_ref().is_some_and(|io| io.is_recording());
-                if driver_care::after_stall(asio, recording, &mut self.stall_restarts, Instant::now())
+                if driver_care::after_stall(recording, &mut self.stall_restarts, now)
                     == driver_care::StallStep::Restart
                 {
-                    self.reopen_audio();
-                    if self.audio.error.is_none() && self.audio_note().is_none() {
-                        self.info("The ASIO driver stopped asking for audio, so Wren started it again.");
+                    if asio {
+                        self.reopen_audio();
+                        if self.audio.error.is_none() && self.audio_note().is_none() {
+                            self.info("The ASIO driver stopped asking for audio, so Wren started it again.");
+                        }
+                    } else {
+                        // Windows may still be putting its audio right, so it
+                        // is given a moment, and more than one try.
+                        self.wait_for_audio(now);
+                        self.report_error("Windows audio stopped. Wren is starting it again.");
                     }
                 } else {
                     self.report_error(STALLED);
                 }
             }
-            Some(Pulse::Resumed) => self.info("The audio device is running again."),
+            Some(Pulse::Resumed) => {
+                self.comeback.forget();
+                self.info("The audio device is running again.");
+            }
             None => {}
         }
     }
@@ -1111,6 +1131,8 @@ impl App {
                 let looped = self.recording_loop.filter(|&(_, end)| from < end);
                 let pending = |(track, path)| PendingTake { track, path, start: from, looped, punch, speeds: Vec::new() };
                 self.recording_takes = wanted.into_iter().map(pending).collect();
+                let takes = self.audio.io.as_ref().map(|io| io.live_takes().to_vec()).unwrap_or_default();
+                self.live = live_takes::Live { takes, start: from, looped, punch, laps: Vec::new() };
                 self.midi_taken.clear();
                 self.view.resume_following();
                 if let Some(track) = recorded_on {
@@ -1171,6 +1193,7 @@ impl App {
             Ok(result) => {
                 // Playing only jumps back at the end of a loop it starts before.
                 let looped = looped.filter(|&(_, end)| result.played_from < end);
+                (self.live.start, self.live.looped) = (result.start, looped);
                 // Kept, so that a new figure for this setup can move them.
                 if let Some(setup) = &setup {
                     let files = result.takes.iter().map(|t| t.path.clone());
@@ -1432,7 +1455,7 @@ impl App {
 
     /// Switches output device, reloading audio if the sample rate changes.
     fn reopen_audio(&mut self) {
-        self.unplugged.forget();
+        self.comeback.forget();
         self.stop();
         self.close_calibration();
         // New instances are made for the new device, from these settings. The
@@ -1631,6 +1654,7 @@ impl App {
             }
             Action::Duplicate => self.session.duplicate_selection(),
             Action::Mixer => self.show_mixer = !self.show_mixer,
+            Action::Sidebar => inspector::toggle(self),
             Action::SwitchScreen => {
                 let next = match self.screen {
                     practice::Screen::Arrange => practice::Screen::Practice,
@@ -1667,7 +1691,7 @@ impl App {
                 self.session.cursor = cursor;
             }
             Action::Import => self.pick_and_import(),
-            Action::Properties => self.properties = self.session.selection.iter().next().copied(),
+            Action::Properties => inspector::open(self, inspector::Tab::Item),
             Action::ZoomIn => self.view.zoom_about_center(1.25),
             Action::ZoomOut => self.view.zoom_about_center(0.8),
             Action::Click | Action::TempoUp | Action::TempoDown | Action::Tap | Action::SongPlay => {
@@ -1757,15 +1781,21 @@ impl App {
                 self.stop();
                 self.close_calibration();
                 self.capture_plugins();
+                let now = Instant::now();
+                let windows = self.audio.io.as_ref().is_some_and(|io| !io.is_asio());
+                let wait = windows && self.stall_restarts.allow(now);
+                if wait {
+                    self.wait_for_audio(now);
+                }
                 self.audio.io = None;
                 self.audio.controller = None;
                 self.audio.error = Some(failure.clone());
-                if self.settings.exclusive && !self.settings.use_asio {
-                    self.unplugged.lost(self.settings.output_device.as_deref());
-                }
-                self.report_error(format!(
-                    "The audio device stopped: {failure}. To restart it, press Apply in Audio settings."
-                ));
+                let next = if wait {
+                    "Wren opens it again when it is back."
+                } else {
+                    "To restart it, press Apply in Audio settings."
+                };
+                self.report_error(format!("The audio device stopped: {failure}. {next}"));
             }
         }
 
@@ -1792,6 +1822,7 @@ impl App {
             self.volume_hold = None;
             self.pan_hold = None;
         }
+        inspector::follow(self, &ctx);
         toolbar::menu_bar(self, ui);
         match self.screen {
             practice::Screen::Arrange => {
@@ -1799,6 +1830,8 @@ impl App {
                 let arrive = practice::arrival(self, &ctx);
                 ui.scope(|ui| {
                     ui.set_opacity(arrive);
+                    // The sidebar has the whole height.
+                    inspector::show(self, ui);
                     mixer::show(self, ui);
                     toolbar::transport_bar(self, ui);
                     arrange::show(self, ui);
@@ -1811,7 +1844,6 @@ impl App {
         self.ask_about_channels();
         self.show_whats_new_when_free();
         fx::show(self, &ctx);
-        dialogs::properties(self, &ctx);
         piano::show(self, &ctx);
         dialogs::show(self, &ctx);
         self.tidy_calibration();
@@ -1855,6 +1887,7 @@ impl App {
         }
         self.follow_punch();
         self.tick_song_trainer();
+        self.follow_live_takes();
         self.sync_engine();
         self.keep_twins_in_step();
         self.restart_plugins_that_ask();

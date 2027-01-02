@@ -22,6 +22,22 @@ fn two_tracks(app: &mut App) -> (TrackId, TrackId) {
     (app.session.project.tracks[0].id, app.session.project.tracks[1].id)
 }
 
+/// A made-up take: plucked notes, two a second.
+fn pretend_take(track: TrackId, seconds: f64) -> ld_engine::record::LiveTake {
+    let rate = 48_000;
+    let samples: Vec<f32> = (0..(seconds * f64::from(rate)) as u32)
+        .map(|n| {
+            let t = f64::from(n) / f64::from(rate);
+            let hz = [110.0, 165.0, 220.0, 330.0][(t * 2.0) as usize % 4];
+            ((t * hz * std::f64::consts::TAU).sin() * 0.8 * (-(t * 2.0).fract() * 4.0).exp()) as f32
+        })
+        .collect();
+    let mut peaks = ld_media::LivePeaks::new(1);
+    peaks.push(&samples, 1, &[0]);
+    let path = std::path::PathBuf::from(format!("take-{}.wav", track.0));
+    ld_engine::record::LiveTake { track, path, sample_rate: rate, peaks: std::sync::Arc::new(std::sync::Mutex::new(peaks)) }
+}
+
 /// Shows preset `name`. False if it is not one of these.
 pub(super) fn show(app: &mut App, name: &str) -> bool {
     match name {
@@ -31,6 +47,48 @@ pub(super) fn show(app: &mut App, name: &str) -> bool {
             let clips: Vec<_> = app.session.project.track(first).map(|t| t.clips.iter().map(|c| c.id).collect()).unwrap_or_default();
             app.session.project.make_takes(first, &clips);
             app.view.takes_open.insert(first);
+        }
+        // A recording under way on the first track, and one just stopped and
+        // still being read back on the second.
+        // The sidebar, with something in every part of it.
+        "sidebar-track" | "sidebar-item" | "sidebar-song" => {
+            let (first, second) = two_tracks(app);
+            app.session.add_effect(Some(first), "eq");
+            app.session.add_effect(Some(first), "compressor");
+            app.session.project.add_send(first, second);
+            super::automation::toggle(app, Some(first), &ld_core::AutoTarget::Volume);
+            app.session.selected_track = Some(first);
+            app.fx_window = None;
+            let item = app.session.project.tracks.iter().flat_map(|t| &t.clips).find(|c| !c.is_midi()).map(|c| c.id);
+            match (name, item) {
+                ("sidebar-item", Some(clip)) => super::inspector::open_item(app, clip),
+                ("sidebar-song", _) => {
+                    app.show_tempo = true;
+                    app.session.project.put_tempo_change(16.0, 90.0);
+                    app.session.project.put_tempo_change(32.0, 140.0);
+                    app.session.project.set_tempo_gradual(1, true);
+                    app.session.project.put_signature_change(5, ld_core::TimeSignature { numerator: 3, denominator: 4 });
+                    super::inspector::open(app, super::inspector::Tab::Song);
+                }
+                _ => super::inspector::open(app, super::inspector::Tab::Track),
+            }
+        }
+        "recording" => {
+            let (first, second) = two_tracks(app);
+            app.session.project.track_mut(first).unwrap().armed = true;
+            app.recording_from = Some(2.0);
+            app.session.cursor = 9.0;
+            app.live = super::live_takes::Live { takes: vec![pretend_take(first, 6.9), pretend_take(second, 4.0)], start: 2.0, ..Default::default() };
+        }
+        // The same round a loop, half-way into the second time.
+        "recording-loop" => {
+            let (first, _) = two_tracks(app);
+            app.session.project.track_mut(first).unwrap().armed = true;
+            app.recording_from = Some(3.0);
+            app.recording_loop = Some((2.0, 10.0));
+            app.session.cursor = 6.0;
+            app.live =
+                super::live_takes::Live { takes: vec![pretend_take(first, 11.0)], start: 3.0, looped: Some((2.0, 10.0)), ..Default::default() };
         }
         // A gate on the second track keyed by the first after its fader.
         "keys" => {

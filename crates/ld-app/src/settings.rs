@@ -33,6 +33,8 @@ pub struct Layout {
     pub follow: bool,
     pub mixer: bool,
     pub mixer_height: f32,
+    /// The sidebar with the track's, the item's and the song's settings.
+    pub inspector: bool,
     pub track_height: f32,
     /// Items dragged or pasted over one another fade into each other.
     pub crossfade: bool,
@@ -49,6 +51,7 @@ impl Default for Layout {
             follow: true,
             mixer: true,
             mixer_height: 238.0,
+            inspector: true,
             track_height: 84.0,
             crossfade: true,
             window: None,
@@ -355,7 +358,7 @@ mod tests {
     fn settings_from_before_the_layout_was_kept_get_the_usual_one() {
         let old: Settings = serde_json::from_str(r#"{ "use_asio": true }"#).unwrap();
         let layout = old.layout;
-        assert!(layout.snap && layout.follow && layout.mixer && layout.crossfade);
+        assert!(layout.snap && layout.follow && layout.mixer && layout.inspector && layout.crossfade);
         assert_eq!((layout.grid, layout.track_height, layout.mixer_height), (Grid::Beat, 84.0, 238.0));
         assert_eq!((layout.window, layout.maximized), (None, false));
     }

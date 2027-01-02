@@ -63,14 +63,20 @@ enum Action {
 
 /// One effect in the chain: its switch and its name on a rounded row.
 /// Returns whether the switch and the row were clicked.
-fn slot_row(ui: &mut Ui, id: FxId, name: &str, on: bool, chosen: bool) -> (bool, bool) {
+/// `rest` is the colour of what it lies on.
+/// In the sidebar it is not `inset`: its switch lines up with the fields there.
+fn slot_row(ui: &mut Ui, id: FxId, name: &str, on: bool, chosen: bool, inset: bool) -> (bool, bool) {
     let t = theme::c();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
     let lit = theme::fade(ui.ctx(), response.id.with("on"), chosen);
     let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
-    let fill = theme::mix(theme::mix(t.window, t.line_hover, hover), t.line_on, lit);
-    ui.painter().rect_filled(rect, CornerRadius::same(13), fill);
-    let inner = rect.shrink2(Vec2::new(10.0, 0.0));
+    let (rest, inner, body) = if inset {
+        (t.window, rect.shrink2(Vec2::new(10.0, 0.0)), rect)
+    } else {
+        (t.island, rect, rect.expand2(Vec2::new(8.0, 0.0)))
+    };
+    let fill = theme::mix(theme::mix(rest, t.line_hover, hover), t.line_on, lit);
+    ui.painter().rect_filled(body, CornerRadius::same(13), fill);
     let mut row = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)).id_salt(("fx-slot", id)));
     let switched = controls::switch(&mut row, on, &format!("{name} on")).on_hover_text("Enable or bypass").clicked();
     let place = Rect::from_min_max(Pos2::new(inner.left() + 50.0, inner.top()), inner.max);
@@ -97,12 +103,9 @@ fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         ui.label(egui::RichText::new("No effects yet.").color(theme::c().dim));
     }
     for (id, name, bypass) in &chain {
-        let (switched, chosen) = slot_row(ui, *id, name, !bypass, app.fx_selected == Some(*id));
+        let (switched, chosen) = slot_row(ui, *id, name, !bypass, app.fx_selected == Some(*id), true);
         if switched {
-            app.session.begin("Bypass effect");
-            if let Some(slot) = app.session.project.fx_chain_mut(target).and_then(|c| c.iter_mut().find(|f| f.id == *id)) {
-                slot.bypass = !bypass;
-            }
+            set_bypass(app, target, *id, !bypass);
         }
         if chosen {
             app.fx_selected = Some(*id);
@@ -143,6 +146,20 @@ fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         None => {}
     }
     ui.add_space(6.0);
+    add_button(app, ui, target);
+}
+
+fn set_bypass(app: &mut App, target: Option<TrackId>, id: FxId, bypass: bool) {
+    app.session.begin("Bypass effect");
+    if let Some(slot) = app.session.project.fx_chain_mut(target).and_then(|c| c.iter_mut().find(|f| f.id == id)) {
+        slot.bypass = bypass;
+    }
+}
+
+/// Adds one of Wren's effects or a plugin. Returns whether one was added.
+fn add_button(app: &mut App, ui: &mut Ui, target: Option<TrackId>) -> bool {
+    let count = |app: &App| app.session.project.fx_chain(target).map_or(0, Vec::len);
+    let before = count(app);
     let add = ui.add(Btn::soft("Add effect").icon(Icon::Plus));
     controls::menu_under(&add, |ui| {
         // Instruments are chosen from the track's menu.
@@ -155,10 +172,53 @@ fn chain_list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
         ui.separator();
         ui.menu_button("Plugins", |ui| plugin_menu(app, ui, target));
     });
+    count(app) > before
+}
+
+/// The effects of a track or the master, for the sidebar: each with its
+/// switch, and a click opens it. The instrument has a place of its own there.
+pub(super) fn list(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
+    let chain: Vec<(FxId, String, bool)> = app
+        .session
+        .project
+        .fx_chain(target)
+        .map(|c| c.iter().filter(|f| !f.instrument).map(|f| (f.id, display_name(&app.plugins, f), f.bypass)).collect())
+        .unwrap_or_default();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (id, name, bypass) in &chain {
+            let open = app.fx_window == Some(target) && app.fx_selected == Some(*id);
+            let (switched, clicked) = slot_row(ui, *id, name, !bypass, open, false);
+            if switched {
+                set_bypass(app, target, *id, !bypass);
+            }
+            if clicked {
+                app.fx_window = Some(target);
+                app.fx_selected = Some(*id);
+            }
+        }
+    });
+    if add_button(app, ui, target) {
+        app.fx_window = Some(target);
+    }
+}
+
+/// The name of an instrument on a row that opens it. True when clicked.
+pub(super) fn name_row(ui: &mut Ui, id: FxId, name: &str) -> bool {
+    let t = theme::c();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
+    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+    ui.painter().rect_filled(rect, CornerRadius::same(13), theme::mix(t.raised, t.raised_hover, hover));
+    let inner = rect.shrink2(Vec2::new(14.0, 0.0));
+    let mut words = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)).id_salt(("fx-open", id)));
+    words.add(egui::Label::new(RichText::new(name).font(theme::medium(13.0))).truncate().selectable(false));
+    Icon::Right.paint(ui.painter(), Pos2::new(inner.right() - 2.0, rect.center().y), 16.0, t.dim);
+    theme::focus(ui, &response, rect, 13, name);
+    response.on_hover_text("Open its settings").clicked()
 }
 
 /// What the chain list calls a slot.
-fn display_name(plugins: &PluginHost, slot: &FxSlot) -> String {
+pub(super) fn display_name(plugins: &PluginHost, slot: &FxSlot) -> String {
     if let Some(spec) = ld_dsp::find(&slot.kind) {
         return spec.name.to_string();
     }
@@ -221,6 +281,13 @@ fn plugin_menu(app: &mut App, ui: &mut Ui, target: Option<TrackId>) {
     }
 }
 
+/// A thin line between two groups of a plugin's side of the window.
+pub(super) fn group(ui: &mut Ui) {
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(4.0);
+}
+
 /// The right side of the window for a plugin: its state and the way into its
 /// own window, where its settings are.
 fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
@@ -270,18 +337,7 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
             restart = ui.add(Btn::main("Restart")).clicked();
         }
     }
-    if app.plugins.can_run_outside() {
-        let was_inside = app.plugins.runs_inside(&slot.kind);
-        let mut inside = was_inside;
-        controls::check(ui, &mut inside, "Run inside Wren").on_hover_text(
-            "Plugins run in their own process, so a crash cannot close Wren. \
-             Switch this on for one that misbehaves there. It applies to every copy of this plugin.",
-        );
-        if inside != was_inside {
-            app.set_plugin_inside(&slot.kind, inside);
-        }
-    }
-    ui.add_space(8.0);
+    group(ui);
     match app.plugins.has_sidechain_input(id) {
         Some(false) if slot.sidechain.is_none() => {
             ui.label(RichText::new("It has no sidechain input.").color(theme::c().dim));
@@ -295,8 +351,18 @@ fn plugin_panel(app: &mut App, ui: &mut Ui, id: FxId) {
         }
     }
     super::plugin_lanes::section(app, ui, id);
-    ui.add_space(8.0);
-    ui.label(RichText::new("Its settings are saved with the project, and Undo can take changes to them back.").color(theme::c().dim));
+    if app.plugins.can_run_outside() {
+        group(ui);
+        let was_inside = app.plugins.runs_inside(&slot.kind);
+        let mut inside = was_inside;
+        controls::check(ui, &mut inside, "Run inside Wren").on_hover_text(
+            "Plugins run in their own process, so a crash cannot close Wren. \
+             Switch this on for one that misbehaves there. It applies to every copy of this plugin.",
+        );
+        if inside != was_inside {
+            app.set_plugin_inside(&slot.kind, inside);
+        }
+    }
     if open {
         // Opened later in this frame, while this window is still the active one.
         app.window_wanted = Some(id);

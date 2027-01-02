@@ -9,7 +9,13 @@ release may change how things work.
 
 ### Added
 
-- **A song in one file.** **File > Pack project...** puts a project and its audio in one
+- **See a recording as it is made.** Its waveform grows on the track while you play, and
+  stays until the finished take is there.
+- **A sidebar with three tabs.** **Track** has a track's input, instrument, effects, sends
+  and automation; **Item** has an item's place, volume, fades, speed and pitch; **Song** has
+  the tempo, the count-in, the grid and the project folder. It follows what you click, and
+  **Ctrl+B** hides it.
+- **A song in one file.** **File > Project folder > Pack project...** puts a project and its audio in one
   `.wrenpack` file. Opening one unpacks it into a project folder of its own.
 - **AI assistants can mix and edit.** They can work on tracks, the mixer, markers, items,
   notes and built-in effects. Switch it on in **Options > AI assistants**, and an assistant
@@ -17,12 +23,11 @@ release may change how things work.
   it cannot record, open an input or use plugins.
 - **Renamed audio files are found** by what is in them, and files you found can be copied
   into the project.
-- **File > Give project its folders...** copies a project from before 0.7 into a folder
+- **File > Project folder > Give project its folders...** copies a project from before 0.7 into a folder
   with a place for imports, recordings and saves.
 - **Calibration is offered** for a new audio setup. When its figure changes, earlier
   recordings can move with it, and a MIDI keyboard has a figure of its own.
-- **Write automation while playing.** Switch it on with the red button beside Record, then
-  move faders, pan knobs, sends and the settings of built-in effects. Each pass, from play
+- **Write automation while playing.** Switch it on in the sidebar's **Track** tab, then move faders, pan knobs, sends and the settings of built-in effects. Each pass, from play
   to stop, is one undo step.
 - **Better automation lines.** Alt+drag bends one. Ctrl+click or Ctrl+drag chooses several
   points, to move or delete together. The switches and lists of the built-in effects have
@@ -39,25 +44,32 @@ release may change how things work.
   plays on from there. **Space** and Stop go back to where playing started, as before.
 - **Several tracks at once.** Pan, mute, solo, arming, the mixer's faders and a track's
   menu work on all selected tracks, each change as one undo step. Drag one of them by its
-  name and they all move.
+  name and they all move. Naming them "Guitar" makes Guitar 1, Guitar 2 and so on, and an
+  automation line can be copied from one to the others.
 - **A lane for the sustain pedal, pitch bend and controllers** under the piano roll: click
   to add a point, drag to move it, right-click to delete it.
 - **Aftertouch and program changes** are recorded from a keyboard, read from `.mid` files
   and played back.
-- **Closed folders** show their tracks' items in their lane, and fold away in the mixer.
+- **Closed folders** show their tracks' items in their lane, where they can be selected,
+  moved and edited, and fold away in the mixer.
 - **Tempo changes.** **View > Tempo lane** shows the tempo under the ruler. Double-click
   it to change the tempo from a beat on, and drag a change to move it. The grid, snapping,
   the click, the count-in, the clock, the piano roll, plugins, `.mid` import and AI
   assistants follow it.
-- **Items can follow the tempo.** Tick **Follow tempo changes** in Item properties to keep
-  an item on its beats when the tempo changes.
+- **Items can follow the tempo.** Switch on **Follow tempo changes** in the **Item** tab to
+  keep an item on its beats when the tempo changes.
 - **Stretch markers.** Right-click an audio item to pin a place in it, then drag the
   marker to make each side play faster or slower.
 - **Several MIDI inputs at once.** Tick them in Audio settings. An instrument track can
   listen to all of them or to one.
 - **A take for each time round** when recording MIDI round a loop.
 - **MIDI items can be stretched and faded.** Alt+drag the right edge, or set the speed in
-  Item properties. Notes that start in a fade are played softer.
+  the **Item** tab. Notes that start in a fade are played softer.
+- **Gradual tempo changes.** Right-click a tempo change and tick **Reach this tempo
+  gradually**, and the song speeds up or slows down little by little.
+- **Time signature changes.** A song can go from 4/4 to 3/4 and back, at any bar. The
+  grid, the click, the clock, plugins and `.mid` import follow.
+- **Automate mute, solo and a send's pan**, drawn or written while playing.
 - **Automate VST3 and CLAP plugin settings.** A plugin's effect window lists its settings,
   each with a lane to draw or to write while playing, also from the plugin's own window.
 - **Takes recorded together are comped together**, such as two microphones on one guitar.
@@ -77,10 +89,15 @@ release may change how things work.
 
 ### Changed
 
+- **Everything has its place.** The menus are in shorter groups, with what is done to a
+  project's files under **File > Project folder**. The transport bar is in groups too, with a
+  word under each switch where there is room.
+- **Item properties** is now the sidebar's **Item** tab. **F2** opens it as before.
 - **Less is lost in a crash.** A change reaches the recovery copy a quarter of a second
   later, and plugin settings are read every five seconds while nothing sounds.
-- **Audio devices come back by themselves.** An ASIO driver that stops asking for audio is
-  started again, and a device in exclusive mode is reopened when it is plugged back in.
+- **Audio devices come back by themselves.** An ASIO driver or Windows audio that stops is
+  started again, and a device that was unplugged is opened when it is plugged back in.
+- **Long files keep playing** while a change of their speed or pitch is being made.
 - An ASIO driver's control panel can be opened when the driver is not running.
 - A project's folder can be renamed in Windows while the project is open.
 - **Clean up** and **Rename** offer to save a new project first.
@@ -99,7 +116,7 @@ release may change how things work.
 - A group of tracks pulled all the way down gets its balance back when it is brought up
   again.
 - A note held over the start of a MIDI item is heard from there. Items from older projects
-  leave it out as before, unless you switch it on in **Item properties**.
+  leave it out as before, unless you switch it on in the **Item** tab.
 - A project that uses aftertouch, program changes, such a held note or the new automation
   and instrument features is saved in a newer file format, which earlier versions of Wren refuse to open.
 - `wren-cli render` runs plugins in processes of their own; `--inside` runs them inside

@@ -681,6 +681,22 @@ impl Session {
 
     pub fn add_track(&mut self) -> TrackId {
         self.begin("Add track");
+        let id = self.insert_below();
+        self.checkpoint();
+        id
+    }
+
+    /// Adds `count` tracks below `below` in one step, and selects them.
+    pub fn add_tracks_below(&mut self, below: TrackId, count: usize) {
+        self.begin(if count > 1 { "Add tracks" } else { "Add track" });
+        self.selected_track = Some(below);
+        let added: BTreeSet<TrackId> = (0..count).map(|_| self.insert_below()).collect();
+        let first = added.first().copied();
+        self.select_tracks(added, first);
+        self.checkpoint();
+    }
+
+    fn insert_below(&mut self) -> TrackId {
         let index = self
             .selected_track
             .and_then(|t| self.project.track_index(t))
@@ -695,7 +711,6 @@ impl Session {
             }
         }
         self.selected_track = Some(id);
-        self.checkpoint();
         id
     }
 
@@ -859,6 +874,12 @@ impl Session {
             self.project.tempo_changes.clear();
             for &(quarters, bpm) in &file.tempo_changes {
                 self.project.put_tempo_change(from + quarters, bpm);
+            }
+            self.project.signature_changes.clear();
+            for &(quarters, numerator, denominator) in &file.signatures {
+                // They belong on bar lines.
+                let bar = self.project.meter_map().bar_at(from + quarters).round().max(0.0) as u32;
+                self.project.put_signature_change(bar, ld_core::TimeSignature { numerator, denominator });
             }
         }
         let single = file.parts.len() == 1;
@@ -1427,7 +1448,7 @@ mod tests {
             notes: vec![ld_media::FileNote { pitch: 60, velocity: 90, start: 0.5, length: 0.5 }],
             controls: vec![ld_media::FileControl { time: 0.25, number: 64, value: 127 }],
         };
-        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 120.0, tempo_changes: Vec::new(), length: 1.0 };
+        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 120.0, tempo_changes: Vec::new(), signatures: Vec::new(), length: 1.0 };
         assert_eq!(s.import_midi("song", &file, 0.0), 1);
         let clip = &s.project.tracks.last().unwrap().clips[0];
         assert_eq!(clip.controls, [Control { time: 0.25, number: 64, value: 127 }]);
@@ -1443,12 +1464,15 @@ mod tests {
             notes: vec![ld_media::FileNote { pitch: 60, velocity: 90, start: 0.5, length: 0.5 }],
             controls: Vec::new(),
         };
-        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 90.0, tempo_changes: vec![(4.0, 60.0)], length: 1.0 };
+        let file = ld_media::MidiFile { parts: vec![part], tempo_bpm: 90.0, tempo_changes: vec![(4.0, 60.0)], signatures: vec![(0.0, 3, 4), (6.0, 7, 8)], length: 1.0 };
         s.import_midi("song", &file, 0.0);
-        assert_eq!((s.project.tempo_bpm, s.project.tempo_changes.clone()), (90.0, vec![ld_core::TempoChange { quarters: 4.0, bpm: 60.0 }]));
+        assert_eq!((s.project.tempo_bpm, s.project.tempo_changes.clone()), (90.0, vec![ld_core::TempoChange::new(4.0, 60.0)]));
+        let signature = |numerator, denominator| ld_core::TimeSignature { numerator, denominator };
+        let changes = vec![ld_core::SignatureChange { bar: 2, signature: signature(7, 8) }];
+        assert_eq!((s.project.time_signature, s.project.signature_changes.clone()), (signature(3, 4), changes));
         // A project with something in it keeps its own.
         s.import_midi("again", &ld_media::MidiFile { tempo_bpm: 140.0, tempo_changes: vec![(2.0, 70.0)], ..file }, 0.0);
-        assert_eq!(s.project.tempo_changes, [ld_core::TempoChange { quarters: 4.0, bpm: 60.0 }]);
+        assert_eq!(s.project.tempo_changes, [ld_core::TempoChange::new(4.0, 60.0)]);
         assert_eq!(s.project.tempo_bpm, 90.0);
         s.undo();
         s.undo();

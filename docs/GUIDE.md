@@ -30,6 +30,22 @@
    somewhere else, also while it plays.
 3. Click **FX** on a track to change its effects.
 
+## Find your way around
+
+The **sidebar** at the right shows the settings of what you clicked last, in three tabs:
+
+| Tab | What is in it |
+|---|---|
+| **Track** | Name and colour, input and monitoring, instrument, effects, output and sends, automation, takes |
+| **Item** | Name, place, volume, fades, speed and pitch, stretch markers, and the notes of a MIDI item |
+| **Song** | Tempo and time signature, count-in, click and punch-in, grid and snapping, the project folder |
+
+- **Ctrl+B**, or the button at the top right, hides it and brings it back.
+- In a small window it stays hidden until you ask for it.
+- With no track selected, the **Track** tab is for the master.
+- The transport bar in the middle has what you need while you play. In a small window it
+  leaves out what the **Song** tab has too.
+
 ## Make your own song
 
 1. Press **Ctrl+N** for a new project. Type its name and press **Enter**. You can
@@ -72,12 +88,18 @@
 3. **M**, **S** and **R** on any of them mute, solo or arm them all.
 4. Right-click one of them: moving up and down, **Folder**, **Colour**,
    **Instrument**, **Crop to comp** and **Delete** work on all of them.
+   **Insert tracks below** adds as many as are selected.
    **Track > Delete selected tracks** does the same from the menu bar.
-5. Drag one of them by its name to move them all there, in the order they were.
-6. Click one track to select only that one.
+5. **Rename** in that menu names them together: "Guitar" makes Guitar 1, Guitar 2
+   and so on, and "Take 05" goes on from Take 05. The name at the top of the
+   sidebar's **Track** tab does the same.
+6. **Automation** opens or hides a lane on all of them. To give them all the same
+   line, draw it on one, right-click its lane and choose **Copy the line to the
+   other selected tracks**.
+7. Drag one of them by its name to move them all there, in the order they were.
+8. Click one track to select only that one.
 
-Each of these is one step for **Ctrl+Z**. Renaming, inserting a track and
-automation are for the track you clicked.
+Each of these is one step for **Ctrl+Z**.
 
 - They all stop when the loudest reaches the top of its fader.
 - Pulling one all the way down silences them all. Bring the same tracks back up
@@ -105,14 +127,15 @@ Move or rename the project's folder, and everything in it goes along.
 - **Save as** starts in `Saves`, for another version of the song that shares its
   audio. Saving into a folder elsewhere copies the audio there too.
 - **Projects from before version 0.7** have one `audio` folder beside the `.wren`
-  file instead, and keep it. **File > Give project its folders...** offers them
+  file instead, and keep it. **File > Project folder > Give
+  project its folders...** offers them
   the three folders: it copies the project and its audio into a new folder and
   carries on there. Where they were, nothing is moved, changed or removed; other
   versions of the project beside it are not copied, and every audio file goes to
   `Imported audio`.
 - To use files where they are instead, switch off **Options > Copy imported audio into
   the project folder**.
-- **File > Collect files** copies in all the audio the song plays from elsewhere,
+- **File > Project folder > Collect files** copies in all the audio the song plays from elsewhere,
   including takes, and saves.
 - **Missing files** are listed when you open a song. **Find...** picks a file for
   one of them, and also takes any others beside it that match. **Search a
@@ -122,20 +145,20 @@ Move or rename the project's folder, and everything in it goes along.
   too, and one that only has the same name and length is not taken in its place.
   Projects saved by earlier versions have no such memory until they are saved
   again with their files in place. When files you found lie outside the project's
-  folder, Wren offers to copy them in. **File > Missing files...** brings the
-  list back, and Undo takes a choice back.
-- **File > Pack project...** puts the song and all the audio it plays, a
+  folder, Wren offers to copy them in. **File > Project folder >
+  Missing files...** brings the list back, and Undo takes a choice back.
+- **File > Project folder > Pack project...** puts the song and all the audio it plays, a
   sampler's files too, into one `.wrenpack` file to send or keep. Opening one
   asks for a name and a place and unpacks it into a new project folder of its
   own, which is never one that is there already. Plugins are not in it: a plugin
   the other computer lacks keeps its settings and stays silent.
-- **File > Rename project...** renames the project's folder and its file in one
+- **File > Project folder > Rename project...** renames the project's folder and its file in one
   step. Without a saved project, Wren offers to save it first. You can also
   rename the project's folder in Windows while the project is open, except while
   a take is being recorded in it, which Windows refuses. Wren then cannot save
   where it was: **Save as...** keeps your work, and **Missing files...** finds the
   audio again.
-- **File > Clean up project folder...** lists audio that nothing in the project
+- **File > Project folder > Clean up project folder...** lists audio that nothing in the project
   needs any more, such as takes you deleted, with each file's size and date.
   Tick what to remove and press **Move to Recycle Bin**: anything moved can be
   put back from the Recycle Bin. Files that any saved version, undo step or
@@ -235,21 +258,30 @@ whether to move those recordings by the difference. **Edit > Undo** puts them ba
 
 ## Change the tempo during a song
 
-1. **View > Tempo lane** shows the tempo under the ruler. The line is the tempo,
-   step by step, with its value at each point.
+1. **View > Tempo lane**, or its switch in the sidebar's **Song** tab, shows the tempo
+   under the ruler. The line is the tempo, with its value at each point.
 2. Double-click the lane to change the tempo from that beat on. Drag a point up
    or down to change its tempo, in whole beats per minute (hold **Shift** for
    tenths), or left and right to move it. Right-click it for **Remove tempo
    change**. The first point is the tempo at the start.
-3. The **BPM** box in the transport shows and sets the tempo where the playhead is.
-4. The grid, snapping, the click, the count-in, the bar and beat clock and new
+3. To speed up or slow down little by little, right-click the change to arrive at
+   and tick **Reach this tempo gradually**. The tempo moves to it from the change
+   before.
+4. To change the time signature, right-click the lane in the bar where it should
+   begin and choose **Change time signature from here**. The ruler shows it at
+   that bar.
+5. The **Song** tab lists every change, where you can set or remove it. **Tempo**
+   and **Signature** beside **At cursor** add one at the edit cursor.
+6. The **BPM** box in the transport shows and sets the tempo where the playhead is, and the
+   time signature beside it does the same.
+7. The grid, snapping, the click, the count-in, the bar and beat clock and new
    MIDI items follow the changes. A change stays on its beat when an earlier tempo
-   changes. Items keep their place in seconds, unless you tick **Follow tempo
-   changes** in an item's **Item properties** (F2). Such an item keeps its bars
+   changes. Items keep their place in seconds, unless you switch on **Follow
+   tempo changes** in the sidebar's **Item** tab (F2). Such an item keeps its bars
    and beats: an audio item plays faster or slower to fit, and a MIDI item's
-   notes move with the beats. It is off for every item until you tick it.
-5. The time signature is the same all through the song.
-6. Importing a `.mid` file into an empty project takes its tempo changes.
+   notes move with the beats. It is off for every item until you switch it on.
+8. Importing a `.mid` file into an empty project takes its changes of tempo and time
+   signature.
 
 ## Count in before playing or recording
 
@@ -340,14 +372,18 @@ works on audio tracks: turn it off to record notes on an instrument track.
 3. The arrow beside a folder's name closes it to hide its tracks. Drag a track
    between other tracks to move it, or use **Folder > Move out of folder**.
    A closed folder's lane shows its tracks' items, a strip for each track in its
-   own colour; open the folder to edit them. In the mixer the folder's strip has
+   own colour. Select, move, trim and open them there as on their own tracks. An
+   item dragged sideways stays on its track, and one dragged up or down goes to the
+   track you drop it on. Raise the track height to reach the fade and volume
+   handles. In the mixer the folder's strip has
    the same arrow, and its tracks' strips fold away with it.
 4. **Folder > Make an ordinary track** ends a folder and keeps its tracks.
 
 ## Send a track to another, or let it drive an effect
 
-1. In the mixer, click **Sends** on a track and choose **Add send to** to play a
-   copy of it into another track, such as a reverb bus. Each send has its own
+1. In the mixer, click **Sends** on a track and choose **Add send to**, or press **Add
+   send** in the sidebar's **Track** tab, to play a copy of it into another track, such
+   as a reverb bus. Each send has its own
    level, a pan knob for where the copy sits, and **Pre** to take it before the
    fader.
 2. To make one track duck or open another, add a **Compressor**, **Gate** or
@@ -364,8 +400,8 @@ works on audio tracks: turn it off to record notes on an instrument track.
 1. Hold **Alt** and drag an item's right edge. The same audio plays slower or
    faster to fill the new length, at the same pitch.
 2. Or right-click the item and open **Speed and pitch** to type a speed (`2x`
-   is twice as fast and half as long) or a pitch in semitones. **Item
-   properties** (F2) has the same fields.
+   is twice as fast and half as long) or a pitch in semitones. The
+   sidebar's **Item** tab (F2) has the same fields.
 3. While Wren makes the new version, the item says *stretching...* and plays
    a quick version in time but at another pitch, until the new one is ready.
    A file long enough to be played from disk is silent for that moment
@@ -413,7 +449,8 @@ works on audio tracks: turn it off to record notes on an instrument track.
    key and velocity, both play. Switch on **Loop** to go round part of a file
    while the note is held, from and to the times shown; let go, it goes on
    round as it fades over the **Release**. **Remove file** takes a file away from the sampler; the file
-   stays in the project folder until **File > Clean up project folder** offers it.
+   stays in the project folder until **File > Project folder > Clean up project
+   folder** offers it.
 6. To use a plugin, open the track's menu and choose **Instrument**. The same
    menu goes back to the synth.
 7. To play a MIDI keyboard, tick it under **MIDI inputs** in **Options > Audio
@@ -435,14 +472,14 @@ works on audio tracks: turn it off to record notes on an instrument track.
     in the same list.
 11. A note that starts before a MIDI item and is still held at its start plays
     from the item's start. Items made by earlier versions of Wren leave such notes out, as
-    they did; **Play notes held over its start** in **Item properties** (F2)
+    they did; **Play notes held over its start** in the sidebar's **Item** tab (F2)
     switches this for one item.
 
 ## Change volume, pan or an effect over time
 
-1. Right-click a track and choose **Automation**, then tick what should change,
-   such as **Volume**. A lane opens under the track. For the master, right-click
-   an empty part of the timeline and choose **Master automation**. In an effect
+1. Right-click a track and choose **Automation**, or press **Show a lane** in the
+   sidebar's **Track** tab, then tick what should change, such as **Volume**. A lane opens under the track. For the master, choose
+   **Track > Master automation**. In an effect
    window, **A** beside a setting opens its lane. A VST3 or CLAP plugin lists
    its settings under **Automation** in its effect window, each with its own
    **A**. Its lanes are named after the plugin, and stay, with their points,
@@ -455,8 +492,9 @@ works on audio tracks: turn it off to record notes on an instrument track.
 5. **Ctrl+click** points, or hold **Ctrl** and drag a box around them, to choose
    several in one lane. Drag one of them to move them all; **Delete** deletes
    them.
-6. A switch or a list, such as **Invert phase** or a filter's type, changes in
-   steps: it stays as it is until the next point.
+6. A switch or a list, such as **Mute**, **Solo** or a filter's type, changes in
+   steps: it stays as it is until the next point. A track is muted while its **M**
+   button or its lane says so, and the same goes for **Solo**.
 7. **X** on the lane hides it; its points still play. Right-click the lane for
    **Delete all points**.
 8. To keep the points with the music when items move, right-click a lane and
@@ -466,8 +504,9 @@ works on audio tracks: turn it off to record notes on an instrument track.
 
 ### Write automation while playing
 
-1. Press the red button with the sliders, beside Record. The timeline gets a red
-   frame and says **Writing automation**.
+1. Switch on **Write while playing** under **Automation** in the sidebar's **Track**
+   tab, or **Options > Write automation while playing**. The timeline gets a red frame
+   and says **Writing automation**, and a red button appears beside Record.
 2. Play, and move a fader, a pan knob, a send or an effect setting. What you do
    is written into its lane while you hold it; let go and the lane goes back to
    what it had. A switch or a list keeps its new value until you stop. A
@@ -475,7 +514,7 @@ works on audio tracks: turn it off to record notes on an instrument track.
    after it stops moving.
 3. While the song plays, the faders and knobs show what their lanes play.
 4. Stop. **Ctrl+Z** takes back everything written in that pass at once.
-5. Press the button again to switch writing off. Faders and knobs then move as
+5. Press the red button to switch writing off. Faders and knobs then move as
    before, even while playing.
 
 ## Practise
@@ -609,6 +648,8 @@ are. These are the keys Wren starts with:
 | Ctrl+T | New track |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+M | Show or hide the mixer |
+| Ctrl+B | Show or hide the sidebar |
+| F2 | The selected item's settings, in the sidebar |
 | Wheel / Alt+wheel | Zoom / scroll sideways |
 | Ctrl+P | Switch between Arrange and Practice |
 | Enter (Practice) | Play or stop the song's loop |

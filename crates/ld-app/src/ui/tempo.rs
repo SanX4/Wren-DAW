@@ -1,12 +1,15 @@
 //! The tempo lane under the ruler, shown with View > Tempo lane, and the grid
-//! lines when the tempo changes. Its first point is the tempo at the start;
-//! each further point is a [`ld_core::TempoChange`].
+//! lines when the tempo or the time signature changes. Its first point is the
+//! tempo at the start; each further point is a [`ld_core::TempoChange`].
 //!
 //! Double-click the lane to change the tempo from there; drag a point up or
-//! down for its tempo and sideways for its place; right-click one to remove it.
+//! down for its tempo and sideways for its place; right-click one to have the
+//! tempo move to it little by little, or to remove it. Right-click elsewhere
+//! to change the time signature from that bar.
 
-use super::{App, controls, theme};
+use super::{App, controls, inspector, theme};
 use eframe::egui::{self, Align2, CornerRadius, Id, Pos2, Rect, Sense, Stroke, Ui};
+use ld_core::time::Grid;
 use ld_core::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
 
 pub(super) const LANE_HEIGHT: f32 = 44.0;
@@ -73,7 +76,7 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, rect: Rect, label: Rect) {
     }
     let id = Id::unique("tempo-lane");
     let response = ui.interact(rect, id, Sense::click_and_drag());
-    let response = response.on_hover_text("Double-click to change the tempo from here. Drag a point; right-click it to remove it.");
+    let response = response.on_hover_text("Double-click to change the tempo from here. Drag a point; right-click for more.");
     let pointer = response.interact_pointer_pos().or_else(|| response.hover_pos());
     let near = pointer.and_then(|p| nearest(app, rect, p));
     let dragging: Option<Dragging> = ui.data(|d| d.get_temp(id));
@@ -103,18 +106,25 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, rect: Rect, label: Rect) {
     }
     if response.double_clicked() && near.is_none() {
         if let Some(p) = pointer {
-            let quarters = quarters_at(app, p.x);
-            let bpm = app.session.project.tempo_map().bpm_at(app.view.time(p.x).max(0.0));
-            app.session.begin("Add tempo change");
-            app.session.project.put_tempo_change(quarters, bpm);
+            add_change(app, p.x);
         }
     }
-    if response.secondary_clicked() {
-        ui.data_mut(|d| d.insert_temp(id.with("menu"), near));
+    if let (true, Some(p)) = (response.secondary_clicked(), pointer) {
+        ui.data_mut(|d| {
+            d.insert_temp(id.with("menu"), near);
+            d.insert_temp(id.with("menu at"), p.x);
+        });
     }
     let chosen: Option<Which> = ui.data(|d| d.get_temp::<Option<Which>>(id.with("menu"))).flatten();
     controls::context_menu(&response, |ui| match chosen {
         Some(Some(index)) => {
+            let gradual = app.session.project.tempo_changes.get(index).is_some_and(|c| c.gradual);
+            if controls::menu_line(ui, Some(gradual), GRADUAL, "", true).clicked() {
+                app.session.begin("Gradual tempo change");
+                app.session.project.set_tempo_gradual(index, !gradual);
+                ui.close();
+            }
+            ui.separator();
             if controls::menu_line(ui, None, "Remove tempo change", "", true).clicked() {
                 app.session.begin("Remove tempo change");
                 app.session.project.remove_tempo_change(index);
@@ -122,12 +132,43 @@ pub(super) fn lane(app: &mut App, ui: &mut Ui, rect: Rect, label: Rect) {
             }
         }
         _ => {
-            let words = "Double-click the lane to change the tempo there.";
-            ui.label(egui::RichText::new(words).color(theme::c().dim));
+            let x: f32 = ui.data(|d| d.get_temp(id.with("menu at"))).unwrap_or(rect.left());
+            if controls::menu_line(ui, None, "Change tempo from here", "", true).clicked() {
+                add_change(app, x);
+                ui.close();
+            }
+            if controls::menu_line(ui, None, "Change time signature from here", "", true).clicked() {
+                add_signature(app, app.view.time(x).max(0.0));
+                inspector::open(app, inspector::Tab::Song);
+                ui.close();
+            }
         }
     });
 
     paint(app, ui, rect, label, near);
+}
+
+pub(super) const GRADUAL: &str = "Reach this tempo gradually";
+
+/// A tempo change at `x`, at the tempo it has there.
+fn add_change(app: &mut App, x: f32) {
+    let quarters = quarters_at(app, x);
+    let bpm = app.session.project.tempo_map().bpm_at(app.view.time(x).max(0.0));
+    app.session.begin("Add tempo change");
+    app.session.project.put_tempo_change(quarters, bpm);
+}
+
+/// A change of time signature on the bar line nearest `seconds`, as it is there
+/// until it is set.
+pub(super) fn add_signature(app: &mut App, seconds: f64) {
+    let project = &app.session.project;
+    let bar = project.bar_at(seconds).round().max(0.0);
+    if project.signature_changes.iter().any(|c| f64::from(c.bar) == bar) {
+        return;
+    }
+    let signature = project.signature_of_bar(bar);
+    app.session.begin("Add time signature change");
+    app.session.project.put_signature_change(bar as u32, signature);
 }
 
 /// The point within reach of `pointer`, if any.
@@ -153,10 +194,16 @@ fn paint(app: &App, ui: &Ui, rect: Rect, label: Rect, near: Option<Which>) {
     let shown = points(app);
     let dragged = ui.data(|d| d.get_temp::<Dragging>(Id::unique("tempo-lane"))).map(|d| d.which);
 
-    // The tempo as steps, each held until the next point.
+    // The tempo: held until the next point, or moving to it.
     let line = Stroke::new(2.0, t.violet);
     for (i, &(_, at, bpm)) in shown.iter().enumerate() {
         let y = y_of(rect, range, bpm);
+        let next = shown.get(i + 1).filter(|_| app.session.project.tempo_changes.get(i).is_some_and(|c| c.gradual));
+        if let Some(next) = next {
+            let to = Pos2::new(app.view.x(next.1), y_of(rect, range, next.2));
+            painter.line_segment([Pos2::new(app.view.x(at), y), to], line);
+            continue;
+        }
         let from = app.view.x(at).max(rect.left());
         let to = shown.get(i + 1).map_or(rect.right(), |next| app.view.x(next.1)).min(rect.right());
         if to > from {
@@ -193,31 +240,30 @@ fn paint(app: &App, ui: &Ui, rect: Rect, label: Rect, near: Option<Which>) {
 }
 
 /// Calls `line(time, is_bar, bar)` for the grid lines in view when the tempo
-/// changes, like `arrange::for_grid_lines` does for one tempo.
+/// or the time signature changes, like `arrange::for_grid_lines` does for one
+/// of each.
 pub(super) fn grid_lines(app: &App, min_spacing: f64, mut line: impl FnMut(f64, bool, i64)) {
     let project = &app.session.project;
     let view = &app.view;
     let (from, to) = (view.scroll, view.scroll + view.visible_seconds());
-    // The shortest beat in view decides how crowded the lines are.
-    let map = project.tempo_map();
-    let fastest = map
-        .segments()
-        .iter()
-        .filter(|s| s.seconds <= to)
-        .zip(map.segments().iter().skip(1).map(|s| s.seconds).chain([f64::MAX]))
-        .filter(|&(_, end)| end >= from)
-        .map(|(s, _)| s.bpm)
-        .fold(project.tempo_at(from), f64::max);
-    let beat = 60.0 / fastest * 4.0 / f64::from(project.time_signature.denominator.max(1));
-    let per_bar = project.beats_per_bar();
+    // The shortest beat and bar in view decide how crowded the lines are.
+    let (map, meters) = (project.tempo_map(), project.meter_map());
+    let inside = map.segments().iter().filter(|s| (from..=to).contains(&s.seconds)).map(|s| s.bpm);
+    let fastest = inside.chain([map.bpm_at(from), map.bpm_at(to)]).fold(0.0, f64::max).max(1.0);
+    let (first, last) = (map.quarters_at(from), map.quarters_at(to));
+    let signatures = meters.meters().iter().filter(|m| (first..=last).contains(&m.quarters)).map(|m| m.signature);
+    let signatures: Vec<_> = signatures.chain([meters.at_quarter(first).signature]).collect();
+    let least = |of: fn(&ld_core::TimeSignature) -> f64| signatures.iter().map(of).fold(f64::MAX, f64::min);
+    let beat = 60.0 / fastest * least(|s| s.quarters_per_beat());
+    let bar = 60.0 / fastest * least(|s| s.quarters_per_bar());
     let mut bars_per_line = 1_i64;
-    while beat * per_bar * bars_per_line as f64 * view.zoom < min_spacing && bars_per_line < 1 << 20 {
+    while bar * bars_per_line as f64 * view.zoom < min_spacing && bars_per_line < 1 << 20 {
         bars_per_line *= 2;
     }
-    let step = project.grid_beats(app.grid).max(1.0 / 8.0);
-    let fine = [step, 1.0].into_iter().find(|&c| c < per_bar && c * beat * view.zoom >= min_spacing);
+    let step = if app.grid == Grid::Bar { 1.0 } else { project.grid_beats(app.grid).max(1.0 / 8.0) };
+    let fine = [step, 1.0].into_iter().find(|&c| c < least(|s| s.beats_per_bar()) && c * beat * view.zoom >= min_spacing);
     match fine {
         Some(step) if bars_per_line == 1 => project.grid_lines(from, to, step, line),
-        _ => project.grid_lines(from, to, per_bar * bars_per_line as f64, |time, _, bar| line(time, true, bar)),
+        _ => project.bar_lines(from, to, bars_per_line, |time, bar| line(time, true, bar)),
     }
 }

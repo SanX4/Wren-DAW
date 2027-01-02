@@ -4,12 +4,13 @@
 use crate::processor::MAX_INPUT_CHANNELS;
 use crate::shared::Shared;
 use ld_core::{InputRouting, TrackId};
+use ld_media::LivePeaks;
 use rtrb::{Consumer, Producer};
 use std::fmt;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::thread::JoinHandle;
@@ -98,6 +99,16 @@ pub struct TakeRequest {
     pub path: PathBuf,
 }
 
+/// A take being recorded, to be drawn while it is.
+#[derive(Clone)]
+pub struct LiveTake {
+    pub track: TrackId,
+    pub path: PathBuf,
+    pub sample_rate: u32,
+    /// Filled by the thread that writes the file.
+    pub peaks: Arc<Mutex<LivePeaks>>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Take {
     pub track: TrackId,
@@ -135,9 +146,11 @@ struct Output {
     sources: Vec<usize>,
     writer: hound::WavWriter<BufWriter<File>>,
     frames: u64,
+    peaks: Arc<Mutex<LivePeaks>>,
 }
 
 pub struct Recorder {
+    live: Vec<LiveTake>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<(Consumer<f32>, Result<Vec<Take>, RecordError>)>,
 }
@@ -177,7 +190,10 @@ fn open_outputs(requests: Vec<TakeRequest>, channels: usize, sample_rate: u32) -
             .map_err(|e| e.to_string())
             .and_then(|f| hound::WavWriter::new(BufWriter::new(f), spec).map_err(|e| e.to_string()));
         match created {
-            Ok(writer) => outputs.push(Output { request, sources, writer, frames: 0 }),
+            Ok(writer) => {
+                let peaks = Arc::new(Mutex::new(LivePeaks::new(sources.len())));
+                outputs.push(Output { request, sources, writer, frames: 0, peaks });
+            }
             Err(why) => {
                 for output in outputs {
                     drop(output.writer);
@@ -208,6 +224,9 @@ fn write_available(
             }
         }
         output.frames += frames as u64;
+        if let Ok(mut peaks) = output.peaks.lock() {
+            peaks.push(block, channels, &output.sources);
+        }
     }
     Ok(frames)
 }
@@ -233,6 +252,10 @@ impl Recorder {
             chunk.commit_all();
         }
         shared.dropped_frames.store(0, Relaxed);
+        let live = outputs
+            .iter()
+            .map(|o| LiveTake { track: o.request.track, path: o.request.path.clone(), sample_rate, peaks: o.peaks.clone() })
+            .collect();
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
@@ -291,7 +314,12 @@ impl Recorder {
             }
             (ring, failure.map_or(Ok(takes), Err))
         });
-        Ok(Recorder { stop, thread })
+        Ok(Recorder { live, stop, thread })
+    }
+
+    /// The takes being recorded, to be drawn.
+    pub fn live(&self) -> &[LiveTake] {
+        &self.live
     }
 
     /// Waits for the remaining audio to reach disk. Stop the transport first.
@@ -374,8 +402,18 @@ mod tests {
         shared.capturing.store(false, Release);
         tap.push(&[7.0_f32; 30]);
 
+        let live = recorder.live().to_vec();
         let (ring, takes) = recorder.finish();
         assert!(ring.is_some(), "the queue is returned for the next take");
+        // What is drawn while recording is what is in the files.
+        for (take, top) in live.iter().zip([0.39999, 0.19999]) {
+            let peaks = take.peaks.lock().unwrap();
+            assert_eq!(peaks.frames(), 20_000);
+            let highest = peaks.look(0, 0.0, 20_000.0).1;
+            assert!((highest - top).abs() < 1.0e-4, "{highest}");
+        }
+        assert_eq!(live.iter().map(|t| t.track.0).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(live[1].peaks.lock().unwrap().channels(), 2);
         let takes = takes.unwrap();
         assert_eq!(takes.iter().map(|t| t.frames).collect::<Vec<_>>(), vec![20_000, 20_000]);
         assert_eq!(shared.dropped_frames.load(Relaxed), 0);

@@ -145,7 +145,7 @@ pub struct PreparedRender {
 pub fn export_project(project: &Project) -> Project {
     let mut project = project.clone();
     project.loop_enabled = false;
-    let audible = project.audible_tracks();
+    let audible: HashSet<TrackId> = project.audible_changes().into_iter().flat_map(|(_, heard)| heard).collect();
     let keys: HashSet<TrackId> = project.fx_slots().filter_map(|f| f.sidechain).collect();
     for track in &mut project.tracks {
         // Live monitoring has no place in an export.

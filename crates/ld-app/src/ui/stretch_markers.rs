@@ -2,7 +2,7 @@
 //! with a handle at the item's foot. The handle is dragged to move it, and
 //! the item's menu adds or takes them away.
 
-use super::arrange::{View, clip_rect};
+use super::arrange::{STRIP, View, drawn_items};
 use super::{App, controls, theme};
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Ui};
 use ld_core::{Clip, ClipId, Project};
@@ -22,10 +22,8 @@ fn inner<'a>(view: &'a View, clip: &'a Clip) -> impl Iterator<Item = (usize, f32
 /// The marker whose handle is under the pointer, on any audio item.
 pub(super) fn hit(view: &View, project: &Project, pointer: Pos2) -> Option<(ClipId, usize)> {
     let row = usize::try_from(view.row_at(pointer.y)).ok()?;
-    let track = project.tracks.get(row)?;
-    track.clips.iter().rev().find_map(|clip| {
-        let rect = clip_rect(view, row, clip);
-        if clip.is_midi() || !rect.contains(pointer) || pointer.y < rect.bottom() - FOOT {
+    drawn_items(view, project, row).into_iter().rev().find_map(|(_, clip, rect)| {
+        if clip.is_midi() || rect.height() < STRIP || !rect.contains(pointer) || pointer.y < rect.bottom() - FOOT {
             return None;
         }
         let near = inner(view, clip).filter(|&(_, x)| (x - pointer.x).abs() <= GRAB);
@@ -35,7 +33,7 @@ pub(super) fn hit(view: &View, project: &Project, pointer: Pos2) -> Option<(Clip
 
 /// Draws an item's markers inside `bounds`.
 pub(super) fn paint(painter: &Painter, view: &View, bounds: Rect, base: Color32, clip: &Clip) {
-    if bounds.height() < 34.0 {
+    if bounds.height() < STRIP {
         return;
     }
     let ink = theme::ink(base);
@@ -58,13 +56,21 @@ pub(super) fn item_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
     let can_add = !item.is_midi() && cursor > item.start && cursor < item.end();
     let marked = !item.stretch_markers.is_empty();
     if controls::menu_item(ui, "Add stretch marker at cursor", "", can_add) {
-        app.session.begin("Add stretch marker");
-        app.session.project.add_stretch_marker(clip, cursor);
+        add_at_cursor(app, clip);
     }
     if marked && controls::menu_item(ui, "Remove stretch markers", "", true) {
-        app.session.begin("Remove stretch markers");
-        app.session.project.clear_stretch_markers(clip);
+        clear(app, clip);
     }
+}
+
+pub(super) fn add_at_cursor(app: &mut App, clip: ClipId) {
+    app.session.begin("Add stretch marker");
+    app.session.project.add_stretch_marker(clip, app.session.cursor);
+}
+
+pub(super) fn clear(app: &mut App, clip: ClipId) {
+    app.session.begin("Remove stretch markers");
+    app.session.project.clear_stretch_markers(clip);
 }
 
 /// The menu of one marker, opened by a right-click on its handle.
@@ -74,7 +80,6 @@ pub(super) fn marker_menu(app: &mut App, ui: &mut Ui, clip: ClipId, index: usize
         app.session.project.remove_stretch_marker(clip, index);
     }
     if controls::menu_item(ui, "Remove all stretch markers", "", true) {
-        app.session.begin("Remove stretch markers");
-        app.session.project.clear_stretch_markers(clip);
+        clear(app, clip);
     }
 }

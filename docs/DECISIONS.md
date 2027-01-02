@@ -238,7 +238,7 @@ when a tempo before it changes, which is what a musician means by "from bar 17".
 clock, the piano roll, the AI tools and the engine's click and count-in ask them. A project without changes
 takes the sums it always took, so it looks, plays and saves the same, byte for byte, and is written as format 6.
 The engine gets the map as a list of steady stretches made before it is handed over, and only looks one up
-while playing. The time signature stays one for the whole song: changing it is a separate step.
+while playing. Changes of time signature came after it, and are number 47.
 
 ## 38. Several MIDI inputs play at once, and a track can choose one
 Every input ticked in Audio settings is opened, each in one of 16 slots of the engine's; what is played is
@@ -265,7 +265,7 @@ samples, in time but at another pitch; an export never plays it and waits for th
 
 ## 40. Items follow the tempo only when the user asks
 An item keeps its place in seconds when the tempo changes, as it always has, unless "Follow tempo changes" is
-ticked for it in Item properties; no item is ticked for the user, so a song made before sounds the same after
+ticked for it in the item's settings; no item is ticked for the user, so a song made before sounds the same after
 any tempo edit. A ticked item is moved by the edit that changes the tempo, in the same undo step, so nothing
 needs to watch for it later and playback never meets a half-moved song. An audio item keeps its beats by
 playing faster or slower as a whole, with its stretched copy made as for any speed; a tempo change in the
@@ -314,5 +314,26 @@ plugin in its helper process gets the place with each value. A setting moved by 
 user's: it is not stored in the project, makes no undo step and does not mark the project changed, so
 automation and the project's copy of the settings do not fight. A lane is kept with its points when its
 plugin is missing, restarted or crashed, and is named by the setting's id until the plugin runs again.
-Mute and solo cannot be automated: solo changes which tracks are heard across the project, which is more
-than a setting of one track.
+
+## 47. A time signature changes at a bar, and a gradual tempo moves evenly in time
+A change of time signature is kept by the number of the bar it starts, not by a place in beats, so it always
+falls on a bar line, and an earlier change of signature moves it along with the music. A gradual tempo
+change belongs to the change that is arrived at: the tempo moves to it from the one before, evenly in time,
+so that the sums have an exact answer both ways and the engine can look them up as it does steady ones.
+
+## 48. Mute and solo lanes work beside the buttons
+A track is muted while its button or its lane says so, and the same for solo. So the buttons always do what
+they say while mixing, and a lane never has to change a button behind the user's back. Which tracks are heard
+is worked out for the whole project at every point where a mute or solo lane changes, before the engine is
+given the graph, as solo on one track silences others. An export with lanes sounds as playing does.
+
+## 49. A closed folder's lane edits the tracks inside, and never moves an item by accident
+An item in a closed folder's lane belongs to a track that is not shown. Dragged in time it stays on that
+track, as the lane cannot say which hidden track is meant. Dragged to another lane it goes to the track
+shown there. Strips too low for a name leave out the fade and volume handles, which would cover the strip.
+
+## 50. Lost Windows audio is waited for, not replaced
+When a device chosen by name goes away, Wren waits for that device and plays nothing meanwhile. Going over to
+another would send a guitar meant for headphones to speakers, where an open microphone can howl. With the
+system default the user has left the choice to Windows, so Wren opens what Windows gives. The tries are few
+and further and further apart, so a device that does not open does not hold the window up again and again.

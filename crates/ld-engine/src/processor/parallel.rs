@@ -385,7 +385,7 @@ impl Processor {
             if self.graph.metronome {
                 let heard = position - self.graph.latency as i64;
                 let beats = &self.graph.beats;
-                add_click(|t| *beats.at(t), self.graph.beats_per_bar, self.sample_rate, heard, out_left, out_right, &self.envelope[..frames]);
+                add_click(|t| *beats.at(t), self.sample_rate, heard, out_left, out_right, &self.envelope[..frames]);
             }
             self.practice.render(out_left, out_right);
             left[here.clone()].copy_from_slice(out_left);

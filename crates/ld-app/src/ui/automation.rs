@@ -43,9 +43,12 @@ pub(super) fn targets(project: &Project, owner: Owner, known: &KnownSettings, sh
     if let Some(id) = owner {
         let Some(track) = project.track(id) else { return Vec::new() };
         all.push((AutoTarget::Pan, "Pan".to_string()));
+        all.push((AutoTarget::Mute, "Mute".to_string()));
+        all.push((AutoTarget::Solo, "Solo".to_string()));
         for send in &track.sends {
             let to = project.track(send.target).map_or("?", |t| t.name.as_str());
             all.push((AutoTarget::Send { target: send.target }, format!("Send to {to}")));
+            all.push((AutoTarget::SendPan { target: send.target }, format!("Send to {to}: pan")));
         }
     }
     let chain = project.fx_chain(owner).map(Vec::as_slice).unwrap_or_default();
@@ -112,6 +115,9 @@ pub(super) enum Kind {
     Level(f32),
     /// A pan with the pan knob it is added to.
     Pan(f32),
+    /// Mute or solo, and whether the track's button is on. The lane works
+    /// beside the button.
+    Switch(bool),
     /// An effect setting, which the envelope replaces.
     Param(&'static ParamSpec, f32),
     /// A plugin's setting, which the envelope replaces in the plugin; what
@@ -126,7 +132,10 @@ pub(super) fn kind(project: &Project, owner: Owner, target: &AutoTarget, known: 
             None => Some(Kind::Level(project.master.volume_db)),
         },
         AutoTarget::Pan => project.track(owner?).map(|t| Kind::Pan(t.pan)),
+        AutoTarget::Mute => project.track(owner?).map(|t| Kind::Switch(t.mute)),
+        AutoTarget::Solo => project.track(owner?).map(|t| Kind::Switch(t.solo)),
         AutoTarget::Send { target } => project.send(owner?, *target).map(|s| Kind::Level(s.volume_db)),
+        AutoTarget::SendPan { target } => project.send(owner?, *target).map(|s| Kind::Pan(s.pan)),
         AutoTarget::Param { fx, param } if project.fx_slot(*fx).is_some_and(|s| Project::is_plugin_kind(&s.kind)) => {
             Some(Kind::Plugin(plugin_lanes::setting(known, *fx, param)))
         }
@@ -143,6 +152,7 @@ pub(super) fn kind(project: &Project, owner: Owner, target: &AutoTarget, known: 
 /// A switch or a list, which goes in steps.
 pub(super) fn is_steps(kind: Kind) -> bool {
     match kind {
+        Kind::Switch(_) => true,
         Kind::Param(spec, _) => !spec.continuous(),
         Kind::Plugin(Some(setting)) => plugin_lanes::in_steps(setting),
         _ => false,
@@ -155,7 +165,7 @@ pub(super) fn shown_height(kind: Kind, stored: f32) -> f32 {
         Kind::Level(fader) if stored <= 0.0 || fader <= MIN_VOLUME_DB => 0.0,
         Kind::Level(fader) => db_to_fader((fader_to_db(stored) + fader).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB)),
         Kind::Pan(knob) => pan_to_lane((lane_to_pan(stored) + knob).clamp(-1.0, 1.0)),
-        Kind::Param(..) | Kind::Plugin(_) => stored,
+        Kind::Switch(_) | Kind::Param(..) | Kind::Plugin(_) => stored,
     }
 }
 
@@ -167,6 +177,7 @@ pub(super) fn stored_height(kind: Kind, height: f32) -> f32 {
         Kind::Level(fader) if fader <= MIN_VOLUME_DB => height,
         Kind::Level(fader) => db_to_fader((fader_to_db(height) - fader).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB)),
         Kind::Pan(knob) => pan_to_lane((lane_to_pan(height) - knob).clamp(-1.0, 1.0)),
+        Kind::Switch(_) => if height >= 0.5 { 1.0 } else { 0.0 },
         Kind::Param(spec, _) if !spec.continuous() => spec.normalize(spec.denormalize(height).round()),
         Kind::Param(..) => height.clamp(0.0, 1.0),
         Kind::Plugin(Some(setting)) if plugin_lanes::in_steps(setting) => setting.to_normalized(setting.from_normalized(height)),
@@ -179,6 +190,7 @@ pub(super) fn resting_height(kind: Kind) -> f32 {
     match kind {
         Kind::Level(fader) => db_to_fader(fader),
         Kind::Pan(knob) => pan_to_lane(knob),
+        Kind::Switch(on) => if on { 1.0 } else { 0.0 },
         Kind::Param(spec, current) => spec.normalize(current),
         Kind::Plugin(setting) => setting.map_or(0.5, |s| s.to_normalized(s.default)),
     }
@@ -193,6 +205,7 @@ fn describe(kind: Kind, height: f32) -> String {
             v if v < 0 => format!("L{}", -v),
             v => format!("R{v}"),
         },
+        Kind::Switch(_) => if height >= 0.5 { "On" } else { "Off" }.to_string(),
         Kind::Param(spec, _) if spec.scale == Scale::Toggle => {
             if spec.denormalize(height) >= 0.5 { "On" } else { "Off" }.to_string()
         }
@@ -279,6 +292,11 @@ fn add_point(app: &mut App, owner: Owner, target: &AutoTarget, lane: Rect, point
     let kind = kind(&app.session.project, owner, target, &app.view.plugin_settings)?;
     let time = app.snapped(app.view.time(pointer.x), free).max(0.0);
     let value = stored_height(kind, height_of(lane, pointer.y));
+    // A first point that mutes or solos does so from there on, not from the
+    // start of the song, which the nearest point would speak for.
+    if target.is_switch() && value > 0.5 && time > 0.0 && app.session.project.envelope(owner, target).is_none() {
+        app.session.project.add_auto_point(owner, target, 0.0, 0.0);
+    }
     let index = app.session.project.add_auto_point(owner, target, time, value);
     if is_steps(kind) {
         app.session.project.set_auto_steps(owner, target);
@@ -515,6 +533,22 @@ pub(super) fn lane_menu(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoT
         toggle(app, owner, target);
         ui.close();
     }
+    let others: Vec<TrackId> = together(app, owner)
+        .into_iter()
+        .filter(|&o| o != owner && app.session.project.can_automate(o, target))
+        .flatten()
+        .collect();
+    if let (Some(from), false) = (owner, others.is_empty()) {
+        let words = match others.len() {
+            1 => "Copy the line to the other selected track".to_string(),
+            n => format!("Copy the line to the {n} other selected tracks"),
+        };
+        if ui.add_enabled(has_points, egui::Button::new(words)).clicked() {
+            app.session.begin("Copy automation");
+            app.session.project.copy_automation(from, target, &others);
+            ui.close();
+        }
+    }
     ui.separator();
     let follows = app.session.project.automation_follows_items;
     let line = controls::menu_line(ui, Some(follows), "Points move with items", "", true)
@@ -537,6 +571,8 @@ pub(super) fn lane_menu(app: &mut App, ui: &mut Ui, owner: Owner, target: &AutoT
 }
 
 /// Ticks for every setting of a track or the master, to show or hide lanes.
+/// For one of several selected tracks, the lane is shown or hidden on all of
+/// them that have the setting.
 pub(super) fn choose_menu(app: &mut App, ui: &mut Ui, owner: Owner) {
     ui.set_min_width(200.0);
     let project = &app.session.project;
@@ -557,8 +593,22 @@ pub(super) fn choose_menu(app: &mut App, ui: &mut Ui, owner: Owner) {
         }
     }
     if let Some(target) = toggled {
-        toggle(app, owner, &target);
+        let show = !shown_now(app, owner, &target);
+        for owner in together(app, owner) {
+            if app.session.project.can_automate(owner, &target) && shown_now(app, owner, &target) != show {
+                toggle(app, owner, &target);
+            }
+        }
     }
+}
+
+fn shown_now(app: &App, owner: Owner, target: &AutoTarget) -> bool {
+    is_shown(&app.view.auto_shown, &app.view.auto_hidden, &app.session.project, &(owner, target.clone()))
+}
+
+/// `owner`, with the other selected tracks if it is one of them.
+fn together(app: &App, owner: Owner) -> Vec<Owner> {
+    owner.map_or(vec![None], |id| super::tracks::targets(app, id).into_iter().map(Some).collect())
 }
 
 /// The header of one lane in the track panel: its name, the value at the

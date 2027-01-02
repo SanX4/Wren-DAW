@@ -20,7 +20,7 @@ works in the open window from phase 3.
 **Used by all of them:**
 
 - **Time** is in seconds from the start of the timeline, or a bar and beat: `{"bar": 9, "beat": 1}`.
-  Bars follow the project's one tempo and time signature.
+  Bars follow the project's tempo and time signature, and every change of them.
 - **IDs** are numbers given by `project.read` and by every operation that makes something. They are
   never used twice. In one list of changes, `"as": "left"` names a result, and `"$left"` uses it.
 - Projects and files are given as whole paths, from the drive letter.
@@ -75,9 +75,10 @@ works in the open window from phase 3.
 | `project.collect` | Copies outside files into the project | – | Files copied | `missing_audio` | Small | 2 |
 | `project.relink` | Points a missing file at the right one | file, new file | Items mended | `does_not_match` (length, rate or channels) | Small | 2 |
 | `project.find_missing` | Looks for missing files by name | folder | Likely files for each. Changes nothing | – | Small | 2 |
-| `project.set_tempo` | Sets the tempo, from the start or from a place on | 20 to 400 BPM, place | – | – | Ready | 1 |
+| `project.set_tempo` | Sets the tempo, from the start or from a place on, at once or little by little | 20 to 400 BPM, place, gradual | – | – | Ready | 1 |
 | `project.remove_tempo_change` | Takes away a tempo change | place | – | `not_found` | Ready | 1 |
-| `project.set_time_signature` | Sets beats per bar | beats, unit | – | – | Ready | 1 |
+| `project.set_time_signature` | Sets beats per bar, from the start or from a bar on | beats, unit, place | – | – | Ready | 1 |
+| `project.remove_time_signature_change` | Takes away a change of time signature | place | – | `not_found` | Ready | 1 |
 | `history.undo`, `history.redo` | Steps back or forward | steps | What was undone | `nothing_to_undo` | Ready | 1 |
 
 `history.undo` reaches changes made since the assistant's program started `wren-cli`, or in the open

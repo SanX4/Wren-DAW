@@ -6,7 +6,7 @@ use crate::library::{LoadedMedia, MediaLibrary};
 use crate::meter::Meter;
 use crate::plugin_auto::PluginCurve;
 use crate::processor::MAX_BLOCK;
-use crate::stream::{Plan, PlanClip, Stream, Streamer};
+use crate::stream::{Plan, PlanClip, Reading, Stream, Streamer};
 use ld_core::{
     AutoTarget, ClipSource, Envelope, FxId, FxSlot, InputRouting, KeyFrom, MAX_VOLUME_DB, MIN_VOLUME_DB, Project, TrackId, fader_to_db,
     bent, lane_to_pan,
@@ -42,6 +42,20 @@ pub(crate) struct QuickPiece {
     pub at: i64,
     pub source: f64,
     pub rate: f64,
+}
+
+impl ClipNode {
+    /// What it reads of its file, and when.
+    pub fn readings(&self) -> impl Iterator<Item = Reading> + '_ {
+        let plain = Reading { start: self.start, end: self.end, source: (self.start + self.source_delta) as f64, rate: 1.0 };
+        let quick = self.quick.iter().enumerate().map(|(i, piece)| {
+            // The first and last reach to the clip's own ends.
+            let start = if i == 0 { self.start } else { piece.at };
+            let end = self.quick.get(i + 1).map_or(self.end, |next| next.at);
+            Reading { start, end, source: piece.source + (start - piece.at) as f64 * piece.rate, rate: piece.rate }
+        });
+        self.quick.is_empty().then_some(plain).into_iter().chain(quick)
+    }
 }
 
 /// The pieces a quick version of `clip` is read in: one at its speed, and one
@@ -139,6 +153,48 @@ impl ParamCurve {
     }
 }
 
+/// Whether a track is heard, which mute and solo lanes change on the way.
+pub(crate) enum Heard {
+    Always(bool),
+    /// On while the curve is high.
+    Changing(Curve),
+}
+
+impl Heard {
+    /// Whether track `id` is heard, from what [`Project::audible_changes`] gives.
+    fn of(id: TrackId, changes: &[(f64, HashSet<TrackId>)], rate: f64) -> Self {
+        let mut points: Vec<(i64, f32, f32)> = Vec::new();
+        for (time, heard) in changes {
+            let on = if heard.contains(&id) { 1.0 } else { 0.0 };
+            if points.last().is_none_or(|p| p.1 != on) {
+                points.push(((time * rate).round() as i64, on, 0.0));
+            }
+        }
+        match points[..] {
+            [] => Heard::Always(true),
+            [(_, on, _)] => Heard::Always(on > 0.5),
+            _ => Heard::Changing(Curve { points, steps: true }),
+        }
+    }
+
+    fn at(&self, sample: i64) -> bool {
+        match self {
+            Heard::Always(on) => *on,
+            Heard::Changing(curve) => curve.at(sample) > 0.5,
+        }
+    }
+}
+
+/// What of a send follows automation, and its own level and pan.
+pub(crate) struct SendCurve {
+    /// The send's place on its track.
+    pub place: usize,
+    level: Option<Curve>,
+    pan: Option<Curve>,
+    level_db: f32,
+    pan_knob: f32,
+}
+
 /// What of a strip follows automation.
 pub(crate) struct Automation {
     pub volume: Option<Curve>,
@@ -146,12 +202,11 @@ pub(crate) struct Automation {
     /// The fader and pan knob, which the envelopes are added to.
     pub fader_db: f32,
     pub pan_knob: f32,
-    /// False for a track that is muted or not soloed.
-    pub heard: bool,
+    /// Whether the track is heard: not muted, and soloed if others are.
+    pub heard: Heard,
     /// Samples between a timeline position and the sound at the fader.
     pub fader_lag: i64,
-    /// Send levels: the send's place, its envelope, its own level and its pan.
-    pub sends: Vec<(usize, Curve, f32, f32)>,
+    pub sends: Vec<SendCurve>,
     pub params: Vec<ParamCurve>,
     pub plugins: Vec<PluginCurve>,
 }
@@ -159,22 +214,27 @@ pub(crate) struct Automation {
 impl Automation {
     /// Fader and pan as per-channel gains at `sample` on the timeline.
     pub fn gains(&self, sample: i64) -> [f32; 2] {
-        if !self.heard {
-            return [0.0; 2];
-        }
-        let at = sample - self.fader_lag;
-        let gain = automated_gain(self.volume.as_ref().map(|c| c.at(at)), self.fader_db);
-        let pan = match &self.pan {
-            Some(curve) => (lane_to_pan(curve.at(at)) + self.pan_knob).clamp(-1.0, 1.0),
-            None => self.pan_knob,
-        };
-        pan_gains(gain, pan)
+        self.gains_of((&self.volume, self.fader_db), (&self.pan, self.pan_knob), sample)
     }
 
     /// A send's per-channel gains at `sample`.
-    pub fn send_gains(&self, curve: &Curve, level_db: f32, pan: f32, sample: i64) -> [f32; 2] {
-        let gain = if self.heard { automated_gain(Some(curve.at(sample - self.fader_lag)), level_db) } else { 0.0 };
-        pan_gains(gain, pan)
+    pub fn send_gains(&self, send: &SendCurve, sample: i64) -> [f32; 2] {
+        self.gains_of((&send.level, send.level_db), (&send.pan, send.pan_knob), sample)
+    }
+
+    /// Whether the fader or the pan is not the same all through the song.
+    pub fn moves_fader(&self) -> bool {
+        self.volume.is_some() || self.pan.is_some() || matches!(self.heard, Heard::Changing(_))
+    }
+
+    fn gains_of(&self, level: (&Option<Curve>, f32), pan: (&Option<Curve>, f32), sample: i64) -> [f32; 2] {
+        let at = sample - self.fader_lag;
+        if !self.heard.at(at) {
+            return [0.0; 2];
+        }
+        let gain = automated_gain(level.0.as_ref().map(|c| c.at(at)), level.1);
+        let knob = pan.1;
+        pan_gains(gain, pan.0.as_ref().map_or(knob, |c| (lane_to_pan(c.at(at)) + knob).clamp(-1.0, 1.0)))
     }
 }
 
@@ -406,9 +466,7 @@ pub(crate) struct Graph {
     pub loop_samples: Option<(i64, i64)>,
     /// Where the beats fall, through the tempo changes.
     pub beats: crate::beats::Beats,
-    pub beats_per_bar: u32,
     pub tempo_bpm: f64,
-    pub time_signature: (u32, u32),
     /// Samples between a timeline position being mixed and its sound leaving
     /// the mix, caused by plugins.
     pub latency: usize,
@@ -428,10 +486,8 @@ impl Graph {
             .tracks
             .iter()
             .flat_map(|t| &t.clips)
-            .filter_map(|c| {
-                let stream = c.stream.clone()?;
-                Some(PlanClip { stream, start: c.start, end: c.end, source_delta: c.source_delta })
-            })
+            .filter_map(|c| c.stream.as_ref().map(|stream| (stream, c)))
+            .flat_map(|(stream, c)| c.readings().map(|reading| PlanClip { stream: stream.clone(), reading }))
             .collect();
         Plan { clips, loop_samples: self.loop_samples }
     }
@@ -450,10 +506,8 @@ impl Graph {
             },
             buses: Vec::new(),
             loop_samples: None,
-            beats: crate::beats::Beats::constant(24_000.0, 120.0),
-            beats_per_bar: 4,
+            beats: crate::beats::Beats::constant(24_000.0, 120.0, ld_core::TimeSignature::default()),
             tempo_bpm: 120.0,
-            time_signature: (4, 4),
             latency: 0,
             metronome: false,
             count_in_bars: 0,
@@ -730,24 +784,38 @@ fn compile_chain(
 fn compile_automation(
     envelopes: &[Envelope],
     fx: &[FxNode],
-    sends: &[(Option<TrackId>, f32, f32)],
+    all_sends: &[(Option<TrackId>, f32, f32)],
     knobs: (f32, f32),
-    heard: bool,
+    heard: Heard,
     rate: f64,
 ) -> Option<Box<Automation>> {
-    if envelopes.is_empty() {
+    let changing = matches!(heard, Heard::Changing(_));
+    if envelopes.is_empty() && !changing {
         return None;
     }
     let mut automation =
         Automation { volume: None, pan: None, fader_db: knobs.0, pan_knob: knobs.1, heard, fader_lag: 0, sends: Vec::new(), params: Vec::new(), plugins: Vec::new() };
+    let mut sends: Vec<SendCurve> = all_sends
+        .iter()
+        .enumerate()
+        .map(|(place, &(_, level_db, pan_knob))| SendCurve { place, level: None, pan: None, level_db, pan_knob })
+        .collect();
     for envelope in envelopes.iter().filter(|e| !e.points.is_empty()) {
         let curve = |steps| Curve::new(envelope, rate, steps);
+        let of_send = |to: &TrackId| all_sends.iter().position(|s| s.0 == Some(*to));
         match &envelope.target {
             AutoTarget::Volume => automation.volume = Some(curve(false)),
             AutoTarget::Pan => automation.pan = Some(curve(false)),
+            // In `heard`, with those of every other track.
+            AutoTarget::Mute | AutoTarget::Solo => {}
             AutoTarget::Send { target } => {
-                if let Some(index) = sends.iter().position(|s| s.0 == Some(*target)) {
-                    automation.sends.push((index, curve(false), sends[index].1, sends[index].2));
+                if let Some(place) = of_send(target) {
+                    sends[place].level = Some(curve(false));
+                }
+            }
+            AutoTarget::SendPan { target } => {
+                if let Some(place) = of_send(target) {
+                    sends[place].pan = Some(curve(false));
                 }
             }
             AutoTarget::Param { fx: id, param } if fx.iter().any(|n| n.key.0 == *id && n.key.1 & PLUGIN_KEY != 0) => {
@@ -764,6 +832,8 @@ fn compile_automation(
             }
         }
     }
+    sends.retain(|s| changing || s.level.is_some() || s.pan.is_some());
+    automation.sends = sends;
     Some(Box::new(automation))
 }
 
@@ -802,7 +872,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
     let rate = f64::from(sample_rate);
     let to_samples = |seconds: f64| (seconds * rate).round() as i64;
     let tempo = project.tempo_bpm;
-    let audible = project.audible_tracks();
+    let audible = project.audible_changes();
     let mut live = HashSet::new();
 
     let order = running_order(project);
@@ -841,7 +911,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                 let (media, quick) = match context.library.for_clip(path, clip) {
                     Some(media) => (media.clone(), Vec::new()),
                     None if clip.is_stretched() && context.streamer.is_some() => {
-                        let original = context.library.get(path).filter(|m| m.audio.memory().is_some())?;
+                        let original = context.library.get(path)?;
                         (original.clone(), quick_pieces(clip, f64::from(sample_rate), &to_samples))
                     }
                     None => return None,
@@ -869,7 +939,8 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                 })
             })
             .collect();
-        let heard = audible.contains(&track.id);
+        // Lanes take over from here as the song plays.
+        let heard = audible[0].1.contains(&track.id);
         let gain = if heard { fader_gain(track.volume_db) } else { 0.0 };
         let target = pan_gains(gain, track.pan);
         let fx = compile_chain(&track.fx, &project.media, &track.automation, tempo, context, sample_rate, &mut live);
@@ -897,7 +968,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
                 (s.route.to, send.map_or(0.0, |s| s.volume_db), send.map_or(0.0, |s| s.pan))
             })
             .collect();
-        let automation = compile_automation(&track.automation, &fx, &send_levels, (track.volume_db, track.pan), heard, rate);
+        let automation = compile_automation(&track.automation, &fx, &send_levels, (track.volume_db, track.pan), Heard::of(track.id, &audible, rate), rate);
         tracks.push(TrackNode {
             id: track.id,
             clips,
@@ -919,7 +990,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
 
     let target = [fader_gain(project.master.volume_db); 2];
     let fx = compile_chain(&project.master.fx, &project.media, &project.master.automation, tempo, context, sample_rate, &mut live);
-    let automation = compile_automation(&project.master.automation, &fx, &[], (project.master.volume_db, 0.0), true, rate);
+    let automation = compile_automation(&project.master.automation, &fx, &[], (project.master.volume_db, 0.0), Heard::Always(true), rate);
     let mut master = Strip { rest: Rest::new(&fx, sample_rate), fx, target, gain: target, meter: context.meters.get(None), automation };
 
     // Key signals: each keyed effect gets a bus, filled by its source track,
@@ -1054,9 +1125,7 @@ pub(crate) fn compile(project: &Project, context: &mut CompileContext<'_>) -> (G
         buses: (0..buses).map(|_| Stereo::new()).collect(),
         loop_samples,
         beats: crate::beats::Beats::of(project, rate),
-        beats_per_bar: project.time_signature.numerator.max(1),
         tempo_bpm: tempo,
-        time_signature: (project.time_signature.numerator.max(1), project.time_signature.denominator.max(1)),
         latency,
         metronome: context.metronome,
         count_in_bars: context.count_in_bars,

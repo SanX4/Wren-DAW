@@ -118,13 +118,46 @@ impl Stream {
     }
 }
 
-/// Where a long file is heard in the song, in samples.
+/// From timeline sample `start` to `end` a file is read from `source` on,
+/// `rate` samples of it for each sample of the song.
+#[derive(Clone, Copy)]
+pub(crate) struct Reading {
+    pub start: i64,
+    pub end: i64,
+    pub source: f64,
+    pub rate: f64,
+}
+
+impl Reading {
+    fn source_at(&self, t: i64) -> f64 {
+        self.source + (t - self.start) as f64 * self.rate
+    }
+
+    /// The timeline sample at which a frame of the file is reached.
+    fn reached(&self, frame: usize) -> i64 {
+        self.start + ((frame as f64 - self.source) / self.rate) as i64
+    }
+
+    /// The first and one-past-last frame it needs in `from..to`, of a file
+    /// with `available` frames. `None` if it needs none.
+    pub fn frames(&self, from: i64, to: i64, available: usize) -> Option<(usize, usize)> {
+        let (from, to) = (from.max(self.start), to.min(self.end));
+        if from >= to {
+            return None;
+        }
+        let whole = self.rate == 1.0 && self.source.fract() == 0.0;
+        // Between two samples, the one after is needed as well.
+        let end = if whole { self.source_at(to) } else { self.source_at(to - 1).floor() + 2.0 };
+        let (first, end) = (self.source_at(from).max(0.0) as usize, (end.max(0.0) as usize).min(available));
+        (first < end).then_some((first, end))
+    }
+}
+
+/// Where a long file is heard in the song.
 #[derive(Clone)]
 pub(crate) struct PlanClip {
     pub stream: Arc<Stream>,
-    pub start: i64,
-    pub end: i64,
-    pub source_delta: i64,
+    pub reading: Reading,
 }
 
 /// What the disk thread works from.
@@ -166,14 +199,9 @@ fn wanted(plan: &Plan, now: Transport, sample_rate: u32) -> Vec<(&Arc<Stream>, u
     let mut needed = Vec::new();
     for (from, to, delay) in stretches {
         for clip in &plan.clips {
-            let frames = clip.stream.media.audio.frames() as i64;
-            let first = (from.max(clip.start) + clip.source_delta).max(0);
-            let end = (to.min(clip.end) + clip.source_delta).min(frames);
-            if first >= end {
-                continue;
-            }
-            for chunk in first as usize / CHUNK..=(end - 1) as usize / CHUNK {
-                let reached = (chunk * CHUNK) as i64 - clip.source_delta - from;
+            let Some((first, end)) = clip.reading.frames(from, to, clip.stream.media.audio.frames()) else { continue };
+            for chunk in first / CHUNK..=(end - 1) / CHUNK {
+                let reached = clip.reading.reached(chunk * CHUNK) - from;
                 needed.push((delay + reached.max(0), &clip.stream, chunk));
             }
         }
@@ -434,7 +462,7 @@ mod tests {
 
     fn plan_of(stream: &Arc<Stream>) -> Plan {
         let end = stream.media.audio.frames() as i64;
-        Plan { clips: vec![PlanClip { stream: stream.clone(), start: 0, end, source_delta: 0 }], loop_samples: None }
+        Plan { clips: vec![PlanClip { stream: stream.clone(), reading: Reading { start: 0, end, source: 0.0, rate: 1.0 } }], loop_samples: None }
     }
 
     fn at(position: usize) -> Transport {
@@ -461,9 +489,13 @@ mod tests {
         assert_eq!(chunks(&plan, at(CHUNK * 11)), [11, 8, 9, 10]);
         // Only what the clip covers, wherever in the file that is.
         plan.loop_samples = None;
-        plan.clips[0] = PlanClip { stream: stream.clone(), start: 1_000, end: 2_000, source_delta: CHUNK as i64 * 7 };
+        let source = (CHUNK * 7 + 1_000) as f64;
+        plan.clips[0].reading = Reading { start: 1_000, end: 2_000, source, rate: 1.0 };
         assert_eq!(chunks(&plan, at(0)), [7]);
         assert!(chunks(&plan, at(2_000)).is_empty());
+        // Read twice as fast, twice as much of it is needed.
+        plan.clips[0].reading = Reading { start: 0, end: i64::from(RATE) * 60, source: 0.0, rate: 2.0 };
+        assert_eq!(chunks(&plan, at(CHUNK)), [2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
 
     #[test]

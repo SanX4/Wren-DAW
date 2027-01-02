@@ -63,6 +63,9 @@ pub struct MidiFile {
     /// Where the tempo changes after the start: quarter notes from the start,
     /// and beats per minute from there.
     pub tempo_changes: Vec<(f64, f64)>,
+    /// The time signatures: quarter notes from the start, and the beats in a
+    /// bar and the kind of note a beat is from there.
+    pub signatures: Vec<(f64, u32, u32)>,
     /// Where the last note ends, in seconds.
     pub length: f64,
 }
@@ -140,6 +143,8 @@ struct TrackRead {
     /// By channel, as `(tick, number, value)`.
     controls: BTreeMap<u8, Vec<(u64, u8, u16)>>,
     tempos: Vec<(u64, u32)>,
+    /// As `(tick, beats in a bar, the note a beat is)`.
+    signatures: Vec<(u64, u32, u32)>,
 }
 
 fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
@@ -152,6 +157,7 @@ fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
     // Notes sounding, by channel and pitch: their start and velocity, oldest first.
     let mut open: HashMap<(u8, u8), VecDeque<(u64, u8)>> = HashMap::new();
     let mut tempos = Vec::new();
+    let mut signatures = Vec::new();
     while !r.done() {
         tick += u64::from(r.vlq()?);
         let mut first = r.byte()?;
@@ -175,6 +181,9 @@ fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
                         if micros > 0 {
                             tempos.push((tick, micros));
                         }
+                    }
+                    0x58 if body.len() >= 2 && body[0] > 0 && body[1] <= 5 => {
+                        signatures.push((tick, u32::from(body[0]), 1 << body[1]));
                     }
                     0x2F => break,
                     _ => {}
@@ -216,7 +225,7 @@ fn read_track(data: &[u8]) -> Result<TrackRead, MediaError> {
             notes.entry(channel).or_default().push(TickNote { pitch, velocity, start, end: tick.max(start) });
         }
     }
-    Ok(TrackRead { name, notes, controls, tempos })
+    Ok(TrackRead { name, notes, controls, tempos, signatures })
 }
 
 /// Converts ticks to seconds through the tempo changes.
@@ -300,6 +309,12 @@ pub fn parse_midi(data: &[u8]) -> Result<MidiFile, MediaError> {
     }
     let tempo = TempoMap::new(tracks.iter().flat_map(|t| t.tempos.iter().copied()).collect(), division);
 
+    let mut signatures = Vec::new();
+    if tempo.seconds_per_tick.is_none() {
+        signatures = tracks.iter().flat_map(|t| &t.signatures).map(|&(tick, n, d)| (tick as f64 / tempo.ticks_per_quarter, n, d)).collect();
+        signatures.sort_by(|a: &(f64, u32, u32), b| a.0.total_cmp(&b.0));
+    }
+
     // Controllers kept in a track of their own go with the notes of their channel.
     let mut alone: BTreeMap<u8, Vec<(u64, u8, u16)>> = BTreeMap::new();
     for track in &mut tracks {
@@ -333,7 +348,7 @@ pub fn parse_midi(data: &[u8]) -> Result<MidiFile, MediaError> {
             parts.push(FilePart { name, channel, notes, controls });
         }
     }
-    Ok(MidiFile { parts, tempo_bpm: tempo.start_bpm(), tempo_changes: tempo.changes(), length })
+    Ok(MidiFile { parts, tempo_bpm: tempo.start_bpm(), tempo_changes: tempo.changes(), signatures, length })
 }
 
 #[cfg(test)]
@@ -400,6 +415,18 @@ mod tests {
         assert_eq!(part.notes[0], FileNote { pitch: 40, velocity: 100, start: 0.0, length: 0.5 });
         assert_eq!(part.notes[1], FileNote { pitch: 43, velocity: 80, start: 1.0, length: 1.0 }, "a beat at 60 BPM is a second");
         assert_eq!(midi.length, 2.0);
+    }
+
+    #[test]
+    fn time_signatures_are_read_in_quarter_notes() {
+        // 3/4, then 7/8 after two bars, and one that says nothing usable.
+        let signatures = track(&[
+            (0, &[0xFF, 0x58, 4, 3, 2, 24, 8]),
+            (2880, &[0xFF, 0x58, 4, 7, 3, 24, 8]),
+            (480, &[0xFF, 0x58, 4, 0, 9, 24, 8]),
+        ]);
+        let midi = parse_midi(&file(1, 480, &[signatures])).unwrap();
+        assert_eq!(midi.signatures, [(0.0, 3, 4), (6.0, 7, 8)]);
     }
 
     #[test]

@@ -358,7 +358,7 @@ impl Project {
             || !self.sounds.is_empty()
             || self.tracks.iter().any(plays_differently_before_7)
             || self.fx_slots().any(|f| !f.zones.is_empty())
-            || self.has_tempo_changes()
+            || self.has_uneven_beats()
             || self.tracks.iter().any(|t| t.midi_input.is_some())
             || self.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_midi() && (c.speed != 1.0 || c.fades_notes))
             || self.tracks.iter().flat_map(|t| t.clips.iter().chain(t.takes.iter().flat_map(|l| &l.clips))).any(|c| !c.stretch_markers.is_empty())

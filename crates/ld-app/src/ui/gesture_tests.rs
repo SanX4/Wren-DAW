@@ -25,6 +25,7 @@ mod keys;
 mod plugin_lanes;
 mod practice_more;
 mod mixing;
+mod inspector;
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 800;
@@ -76,6 +77,8 @@ impl Harness {
         let mut app = App::with_audio(&ctx, settings, Audio::detached(controller));
         app.audio.insert(file, LoadedMedia::new(AudioData::new(vec![tone], RATE), RATE));
         app.session = Session::open(project, None);
+        // The lanes have the width that the tests' points are made for.
+        app.show_inspector = false;
 
         let mut harness = Harness { ctx, app, processor, time: 0.0, loudest: 0.0, access: None, window: WINDOW, copied: None };
         harness.settle();
@@ -658,7 +661,9 @@ fn new_tracks_from_double_click_and_keyboard() {
 fn double_clicking_an_item_opens_its_properties() {
     let (mut h, _, _, clip) = Harness::new();
     h.double_click(h.at(4.0, 0, BODY));
-    assert_eq!(h.app.properties, Some(clip));
+    assert!(super::inspector::is_shown(&h.app));
+    assert_eq!(h.app.inspector.tab, super::inspector::Tab::Item);
+    assert!(h.app.session.selection.contains(&clip));
 }
 
 #[test]
@@ -1455,9 +1460,12 @@ fn every_effect_window_and_dialog_draws() {
     h.app.fx_selected = Some(unknown);
     h.settle();
 
-    h.app.properties = h.app.session.project.tracks[0].clips.first().map(|c| c.id);
-    h.settle();
-    assert!(h.app.properties.is_some());
+    for tab in [super::inspector::Tab::Track, super::inspector::Tab::Item, super::inspector::Tab::Song] {
+        super::inspector::open(&mut h.app, tab);
+        h.settle();
+        assert_eq!(h.app.inspector.tab, tab);
+    }
+    super::inspector::toggle(&mut h.app);
 
     h.app.open_render_dialog();
     h.settle();
@@ -1619,6 +1627,30 @@ fn a_take_being_recorded_is_named_in_the_recovery_copy() {
     h.frame(Vec::new());
     drop(h);
     assert_eq!(left_behind(&folder.0).takes, [take], "even with nothing else unsaved");
+}
+
+#[test]
+fn a_recording_stays_drawn_until_its_take_is_on_the_track() {
+    let (mut h, first, second, _) = Harness::new();
+    let live = |track: TrackId| ld_engine::record::LiveTake {
+        track,
+        path: format!("{}.wav", track.0).into(),
+        sample_rate: RATE,
+        peaks: Default::default(),
+    };
+    h.app.live.takes = vec![live(first), live(second)];
+    h.app.recording_from = Some(0.0);
+    h.frame(Vec::new());
+    assert_eq!(h.app.live.takes.len(), 2);
+    // Stopped: one file is still being read back, the other gave nothing.
+    h.app.recording_from = None;
+    h.app.loading_takes =
+        vec![PendingTake { track: first, path: format!("{}.wav", first.0).into(), start: 0.0, looped: None, punch: None, speeds: Vec::new() }];
+    h.frame(Vec::new());
+    assert_eq!(h.app.live.takes.iter().map(|t| t.track).collect::<Vec<_>>(), [first]);
+    h.app.loading_takes.clear();
+    h.frame(Vec::new());
+    assert!(h.app.live.takes.is_empty());
 }
 
 #[test]
@@ -2095,7 +2127,7 @@ fn double_clicking_a_midi_item_opens_the_piano_roll_which_takes_delete_after_a_c
     assert!(h.app.piano.is_none());
     h.double_click(h.at(9.0, 1, BODY));
     assert_eq!(h.app.piano.as_ref().map(|p| p.clip), Some(clip));
-    assert!(h.app.properties.is_none());
+    assert!(!super::inspector::is_shown(&h.app));
 
     h.app.session.selected_track = Some(first);
     h.app.session.select_clip(audio, false);

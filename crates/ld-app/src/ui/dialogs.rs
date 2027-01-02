@@ -10,7 +10,6 @@ use eframe::egui::{self, Id, RichText, Ui};
 use ld_core::home::{self, ProjectFolder};
 use ld_core::persist::{self, PROJECT_EXTENSION, PROJECT_EXTENSIONS};
 use ld_core::time::format_clock;
-use ld_core::ClipId;
 use ld_engine::device::asio_supported;
 use ld_engine::render::{RenderOptions, export_project, prepare};
 use ld_media::{ExportFormat, ExportWriter, FileType, MP3_BIT_RATES, MP3_RATES, WavFormat};
@@ -101,7 +100,7 @@ fn save_folder(project: Option<&Path>) -> PathBuf {
 }
 
 /// Render starts in the project's own folder, above its saves.
-fn render_folder(project: Option<&Path>) -> PathBuf {
+pub(super) fn render_folder(project: Option<&Path>) -> PathBuf {
     start_folder(project.map(ProjectFolder::of).as_ref().map(ProjectFolder::root))
 }
 
@@ -778,7 +777,7 @@ fn channels(app: &mut App, ctx: &egui::Context, files: Vec<(PathBuf, u16)>) -> O
             ui.end_row();
         });
         ui.add_space(8.0);
-        ui.label(RichText::new("The file is not changed. Switch later in Item properties (F2).").color(theme::c().dim));
+        ui.label(RichText::new("The file is not changed. Switch later in the item's settings (F2).").color(theme::c().dim));
         let mut mix = None;
         controls::footer(ui, |ui| {
             if ui.add(Btn::main("Mix all channels to stereo")).clicked() {
@@ -1468,161 +1467,6 @@ fn help(keys: &Keymap, ctx: &egui::Context) -> Option<Dialog> {
         return Some(Dialog::Shortcuts(Default::default()));
     }
     (!close && !modal.should_close()).then_some(Dialog::Help)
-}
-
-/// The item properties window (F2 or double-click).
-pub(super) fn properties(app: &mut App, ctx: &egui::Context) {
-    let Some(id) = app.properties else { return };
-    if app.session.project.clip(id).is_none() {
-        app.properties = None;
-        return;
-    }
-    let mut open = true;
-    controls::window("Item properties")
-        .id(Id::unique("item-properties"))
-        .default_pos([420.0, 160.0])
-        .show(ctx, |ui| {
-            controls::title(ui, "Item properties", 380.0, &mut open);
-            property_fields(app, ui, id);
-        });
-    if !open {
-        app.properties = None;
-    }
-}
-
-fn property_fields(app: &mut App, ui: &mut Ui, id: ClipId) {
-    let Some(mut clip) = app.session.project.clip(id).cloned() else { return };
-    let media = clip.source.media().and_then(|m| app.session.project.media(m));
-    let file = media.map(|m| m.path.display().to_string()).unwrap_or_default();
-    // The file, its channel count and how they are mixed, if it has a choice.
-    let channels = media.and_then(|m| {
-        let count = app.audio.library.get(&m.path)?.file_channels;
-        (count > 2).then(|| (m.path.clone(), count, m.mix_down))
-    });
-    let (mut end, mut fade_in, mut fade_out) = (clip.end(), clip.fade_in, clip.fade_out);
-    // Fades an older version left on a MIDI item are not heard.
-    if clip.is_midi() && !clip.fades_notes {
-        (fade_in, fade_out) = (0.0, 0.0);
-    }
-    let fade_rows = |app: &mut App, ui: &mut Ui, fade_in: &mut f64, fade_out: &mut f64| {
-        name(ui, "Fade in");
-        if ui.add(seconds(fade_in)).changed() {
-            app.session.project.set_clip_fades(id, Some(*fade_in), None);
-        }
-        ui.end_row();
-        name(ui, "Fade out");
-        if ui.add(seconds(fade_out)).changed() {
-            app.session.project.set_clip_fades(id, None, Some(*fade_out));
-        }
-        ui.end_row();
-    };
-    let start = clip.start;
-    fn seconds(v: &mut f64) -> egui::DragValue<'_> {
-        egui::DragValue::new(v).speed(0.01).fixed_decimals(3).suffix(" s").range(0.0..=1.0e6)
-    }
-    let mut changed_end = false;
-    let mut open_piano = false;
-    egui::Grid::new("properties-grid").num_columns(2).spacing([24.0, 9.0]).show(ui, |ui| {
-        // Every field is as wide as the next.
-        ui.spacing_mut().interact_size.x = 96.0;
-        name(ui, "Name");
-        if ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(240.0)).changed() {
-            if let Some(c) = app.session.project.clip_mut(id) {
-                c.name = clip.name.clone();
-            }
-        }
-        ui.end_row();
-        name(ui, "Position");
-        if ui.add(seconds(&mut clip.start)).changed() {
-            if let Some(c) = app.session.project.clip_mut(id) {
-                c.start = clip.start.max(0.0);
-            }
-        }
-        ui.end_row();
-        name(ui, "End");
-        changed_end = ui.add(seconds(&mut end)).changed();
-        ui.end_row();
-        if clip.is_midi() {
-            name(ui, "Notes");
-            ui.horizontal(|ui| {
-                ui.label(clip.notes.len().to_string());
-                if ui.add(Btn::soft("Edit notes...")).clicked() {
-                    open_piano = true;
-                }
-            });
-            ui.end_row();
-            name(ui, "Held notes");
-            let mut held = clip.plays_held_notes;
-            let switch = controls::check(ui, &mut held, "Play notes held over its start").on_hover_text(
-                "A note that starts before the item's start and is still held there sounds from the start. \
-                 Items made by earlier versions of Wren leave such notes out, as they did then.",
-            );
-            if switch.changed() {
-                app.session.begin("Held notes");
-                if let Some(c) = app.session.project.clip_mut(id) {
-                    c.plays_held_notes = held;
-                }
-            }
-            ui.end_row();
-            super::arrange::speed_fields(app, ui, id, &clip);
-            follow_row(app, ui, id, &clip);
-            fade_rows(app, ui, &mut fade_in, &mut fade_out);
-            return;
-        }
-        name(ui, "Volume");
-        let gain = egui::DragValue::new(&mut clip.gain_db).range(-60.0..=ld_core::MAX_CLIP_GAIN_DB).speed(0.1).suffix(" dB");
-        if ui.add(gain).changed() {
-            if let Some(c) = app.session.project.clip_mut(id) {
-                c.gain_db = clip.gain_db;
-            }
-        }
-        ui.end_row();
-        super::arrange::speed_fields(app, ui, id, &clip);
-        follow_row(app, ui, id, &clip);
-        fade_rows(app, ui, &mut fade_in, &mut fade_out);
-        if let Some((path, count, mut mix_down)) = channels {
-            name(ui, "Channels");
-            let choice = controls::check(ui, &mut mix_down, &format!("Mix all {count} to stereo"))
-                .on_hover_text("Off plays the first two. This applies to every item using this file.");
-            if choice.changed() {
-                app.session.set_mix_down(&[path], mix_down);
-            }
-            ui.end_row();
-        }
-        name(ui, "Source offset");
-        ui.label(format!("{:.3} s", clip.offset));
-        ui.end_row();
-        name(ui, "File");
-        // The window is as wide as its title.
-        ui.scope(|ui| {
-            ui.set_max_width(260.0);
-            controls::path(ui, &file, 12.0, theme::c().dim);
-        });
-        ui.end_row();
-    });
-    if changed_end && end > start {
-        app.session.project.trim_clip_end(id, end);
-    }
-    if open_piano {
-        super::piano::open(app, id);
-    }
-}
-
-/// Whether the item keeps its beats when the tempo changes, for a two-column
-/// grid.
-fn follow_row(app: &mut App, ui: &mut Ui, id: ClipId, clip: &ld_core::Clip) {
-    name(ui, "Tempo");
-    let mut follows = clip.follows_tempo;
-    let how = if clip.is_midi() { "its notes move with the beats" } else { "it plays faster or slower to fit" };
-    let switch = controls::check(ui, &mut follows, "Follow tempo changes")
-        .on_hover_text(format!("When the tempo changes, the item keeps its bars and beats: {how}."));
-    if switch.changed() {
-        app.session.begin("Follow tempo changes");
-        if let Some(c) = app.session.project.clip_mut(id) {
-            c.follows_tempo = follows;
-        }
-    }
-    ui.end_row();
 }
 
 #[cfg(test)]

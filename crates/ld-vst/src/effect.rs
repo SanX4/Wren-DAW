@@ -130,7 +130,6 @@ impl Effect for PluginEffect {
 
     fn set_transport(&mut self, transport: &Transport) {
         let Some(plugin) = &mut self.plugin else { return };
-        let bar = f64::from(transport.numerator) * 4.0 / f64::from(transport.denominator.max(1));
         plugin.set_transport(&soundcraft_dsp::Transport {
             playing: transport.playing,
             recording: transport.recording,
@@ -141,7 +140,7 @@ impl Effect for PluginEffect {
             seconds: transport.sample as f64 / f64::from(self.sample_rate),
             quarters: transport.quarters,
             bar_start: transport.bar_start_quarters,
-            bar: if bar > 0.0 { (transport.bar_start_quarters / bar).round() as i64 } else { 0 },
+            bar: transport.bar,
         });
     }
 

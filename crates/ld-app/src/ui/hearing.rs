@@ -35,14 +35,15 @@ pub(super) enum Silence {
     Rates { input: u32, output: u32 },
     MonitorOff,
     Muted,
+    MutedByLane,
     /// A track it plays into is muted, and it has no sends to get round that.
     MutedOnTheWay(String),
     OtherSoloed,
     FaderDown,
 }
 
-/// `None` if nothing Wren knows of is in the way.
-pub(super) fn why_silent(project: &Project, id: TrackId, device: Option<Device>) -> Option<Silence> {
+/// `None` if nothing Wren knows of is in the way with the song at `now`.
+pub(super) fn why_silent(project: &Project, id: TrackId, now: f64, device: Option<Device>) -> Option<Silence> {
     let track = project.track(id)?;
     let Some(device) = device else { return Some(Silence::NoDevice) };
     if device.stalled {
@@ -67,18 +68,21 @@ pub(super) fn why_silent(project: &Project, id: TrackId, device: Option<Device>)
     if track.mute {
         return Some(Silence::Muted);
     }
+    if track.muted_at(now) {
+        return Some(Silence::MutedByLane);
+    }
     if track.sends.is_empty() {
         let mut next = track.output.and_then(|o| project.track(o));
         // A project never routes in a loop; the count is only a guard.
         for _ in 0..project.tracks.len() {
             let Some(on_the_way) = next else { break };
-            if on_the_way.mute {
+            if on_the_way.muted_at(now) {
                 return Some(Silence::MutedOnTheWay(on_the_way.name.clone()));
             }
             next = on_the_way.output.and_then(|o| project.track(o));
         }
     }
-    if project.tracks.iter().any(|t| t.solo) && !project.audible_tracks().contains(&id) {
+    if project.tracks.iter().any(|t| t.soloed_at(now)) && !project.audible_at(now).contains(&id) {
         return Some(Silence::OtherSoloed);
     }
     if track.volume_db <= MIN_VOLUME_DB || project.master.volume_db <= MIN_VOLUME_DB {
@@ -102,7 +106,7 @@ impl Silence {
             Silence::NoInput => "No input",
             Silence::Rates { .. } => "Rates differ",
             Silence::MonitorOff => "Mon off",
-            Silence::Muted => "Muted",
+            Silence::Muted | Silence::MutedByLane => "Muted",
             Silence::MutedOnTheWay(_) => "Bus muted",
             Silence::OtherSoloed => "Not soloed",
             Silence::FaderDown => "Fader down",
@@ -125,6 +129,7 @@ impl Silence {
             ),
             Silence::MonitorOff => "You won't hear your guitar through Wren: Mon is off.".into(),
             Silence::Muted => "You won't hear your guitar: this track is muted (M).".into(),
+            Silence::MutedByLane => "You won't hear your guitar here: this track's Mute lane is on.".into(),
             Silence::MutedOnTheWay(name) => {
                 format!("You won't hear your guitar: \"{name}\", which this track plays into, is muted.")
             }
@@ -188,6 +193,22 @@ impl Reported {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ld_core::AutoTarget;
+
+    #[test]
+    fn a_lane_that_mutes_or_solos_is_named_while_it_is_on() {
+        let (mut project, id) = playing();
+        let other = project.add_track("drums");
+        for (time, on) in [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)] {
+            project.add_auto_point(Some(id), &AutoTarget::Mute, time, on);
+            project.add_auto_point(Some(other), &AutoTarget::Solo, time + 2.0, on);
+        }
+        let why = |now: f64| why_silent(&project, id, now, Some(GOOD));
+        assert_eq!(why(0.5), None);
+        assert_eq!(why(1.5), Some(Silence::MutedByLane));
+        assert_eq!(why(2.5), None);
+        assert_eq!(why(3.5), Some(Silence::OtherSoloed));
+    }
 
     const GOOD: Device = Device { stalled: false, input_rate: Some(48_000), output_rate: 48_000 };
 
@@ -202,14 +223,14 @@ mod tests {
     #[test]
     fn nothing_is_said_when_nothing_is_in_the_way() {
         let (project, id) = playing();
-        assert_eq!(why_silent(&project, id, Some(GOOD)), None);
+        assert_eq!(why_silent(&project, id, 0.0, Some(GOOD)), None);
     }
 
     #[test]
     fn the_device_is_looked_at_first() {
         let (mut project, id) = playing();
         project.track_mut(id).unwrap().mute = true;
-        let why = |device| why_silent(&project, id, device);
+        let why = |device| why_silent(&project, id, 0.0, device);
         assert_eq!(why(None), Some(Silence::NoDevice));
         assert_eq!(why(Some(Device { stalled: true, ..GOOD })), Some(Silence::Stalled));
         assert_eq!(why(Some(Device { input_rate: None, ..GOOD })), Some(Silence::NoInput));
@@ -222,7 +243,7 @@ mod tests {
     #[test]
     fn each_switch_is_named() {
         let (mut project, id) = playing();
-        let why = |project: &Project| why_silent(project, id, Some(GOOD));
+        let why = |project: &Project| why_silent(project, id, 0.0, Some(GOOD));
         project.track_mut(id).unwrap().armed = false;
         assert_eq!(why(&project), Some(Silence::NotArmed));
         project.track_mut(id).unwrap().armed = true;
@@ -247,7 +268,7 @@ mod tests {
         let bus = project.add_track("amps");
         assert!(project.set_track_output(id, Some(bus)));
         project.track_mut(bus).unwrap().mute = true;
-        assert_eq!(why_silent(&project, id, Some(GOOD)), Some(Silence::MutedOnTheWay("amps".into())));
+        assert_eq!(why_silent(&project, id, 0.0, Some(GOOD)), Some(Silence::MutedOnTheWay("amps".into())));
     }
 
     #[test]

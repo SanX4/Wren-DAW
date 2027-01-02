@@ -353,9 +353,7 @@ fn snap(app: &App, piano: &PianoRoll, time: f64, free: bool, down: bool) -> f64 
     if let Some(clip) = timed_otherwise(app, piano) {
         // In quarter notes on the timeline, through the tempo changes and the
         // item's speed.
-        let map = app.session.project.tempo_map();
-        let steps = map.quarters_at(clip.timeline_time(time)) / piano.grid;
-        return clip.source_time(map.seconds_at(if down { steps.floor() } else { steps.round() } * piano.grid));
+        return clip.source_time(app.session.project.snap_quarters(clip.timeline_time(time), piano.grid, down));
     }
     let steps = (time - origin) / step;
     origin + if down { steps.floor() } else { steps.round() } * step
@@ -371,10 +369,10 @@ fn step_at(app: &App, piano: &PianoRoll, time: f64) -> f64 {
 }
 
 /// The item, if its time does not run with the timeline's steady beats: the
-/// tempo changes, or the item plays faster or slower.
+/// tempo or the time signature changes, or the item plays faster or slower.
 fn timed_otherwise<'a>(app: &'a App, piano: &PianoRoll) -> Option<&'a ld_core::Clip> {
     let clip = app.session.project.clip(piano.clip)?;
-    (app.session.project.has_tempo_changes() || clip.speed != 1.0).then_some(clip)
+    (app.session.project.has_uneven_beats() || clip.speed != 1.0).then_some(clip)
 }
 
 fn notes(app: &App) -> Vec<Note> {
@@ -699,19 +697,25 @@ fn paint_grid(app: &App, ui: &Ui, frame: &Frame) {
     if timed_otherwise(app, piano).is_some() {
         // In beats on the timeline, through the tempo changes and the item's
         // speed. The roll's grid counts quarter notes.
-        let per_quarter = f64::from(project.time_signature.denominator.max(1)) / 4.0;
-        let shortest = project.tempo_map().segments().iter().map(|s| s.bpm).fold(project.tempo_bpm, f64::max);
+        let fastest = project.tempo_map().segments().iter().map(|s| s.bpm).fold(project.tempo_bpm, f64::max);
+        let room = |quarters: f64| quarters * 60.0 / fastest * clip.speed * frame.zoom >= 6.0;
+        let (from, to) = (clip.timeline_time(from), clip.timeline_time(to));
+        let line = |time: f64, stroke: Stroke| painter.vline(frame.x(clip.source_time(time)), grid.y_range(), stroke);
         let tempo_lines = |quarters: f64, stroke: Stroke| {
-            if quarters * 60.0 / shortest * clip.speed * frame.zoom < 6.0 {
-                return;
+            if room(quarters) {
+                project.quarter_lines(from, to, quarters, |t| {
+                    line(t, stroke);
+                });
             }
-            project.grid_lines(clip.timeline_time(from), clip.timeline_time(to), quarters * per_quarter, |t, _, _| {
-                painter.vline(frame.x(clip.source_time(t)), grid.y_range(), stroke);
-            });
         };
         tempo_lines(piano.grid, Stroke::new(1.0, theme::faded(theme::c().roll_beat, 0.5)));
         tempo_lines(1.0, Stroke::new(1.0, theme::c().roll_beat));
-        tempo_lines(project.beats_per_bar() / per_quarter, Stroke::new(1.0, theme::c().roll_bar));
+        let shortest = project.meter_map().meters().iter().map(|m| m.signature.quarters_per_bar()).fold(f64::MAX, f64::min);
+        if room(shortest) {
+            project.bar_lines(from, to, 1, |t, _| {
+                line(t, Stroke::new(1.0, theme::c().roll_bar));
+            });
+        }
     } else {
         lines(step, Stroke::new(1.0, theme::faded(theme::c().roll_beat, 0.5)));
         lines(beat, Stroke::new(1.0, theme::c().roll_beat));

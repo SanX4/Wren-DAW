@@ -1,10 +1,10 @@
 //! The mixer: one channel strip per track, plus the master.
 
-use super::controls::{self, Bit};
+use super::controls::{self, Bit, Icon, Tone};
 use super::toolbar::MARGIN;
 use super::{App, auto_write, theme, tracks};
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
-use ld_core::{AutoTarget, TrackId, db_to_fader};
+use ld_core::{AutoTarget, TrackId, db_to_fader, pan_to_lane};
 
 const STRIP_WIDTH: f32 = 172.0;
 const MASTER_WIDTH: f32 = 132.0;
@@ -205,12 +205,28 @@ fn strip(app: &mut App, ui: &mut Ui, id: Option<TrackId>, height: f32) {
     }
 }
 
-/// Where a track plays into, and its sends.
+/// Where a track plays into, and its sends, on its strip.
 fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
+    small_pills(ui);
+    output(app, ui, id, LEFT);
+    let sends = app.session.project.track(id).map_or(0, |t| t.sends.len());
+    let label = if sends == 0 { "Sends".to_string() } else { format!("Sends {sends}") };
+    let button = egui::Button::new(RichText::new(label).font(theme::medium(12.0))).min_size(Vec2::new(LEFT, 26.0));
+    controls::menu(ui, button, |ui| {
+        if sends == 0 {
+            controls::menu_note(ui, "A send plays a copy of this track into another track too.");
+        }
+        send_rows(app, ui, id);
+        ui.separator();
+        ui.menu_button("Add send to", |ui| add_send_lines(app, ui, id));
+    });
+}
+
+/// The list of what a track may play into.
+pub(super) fn output(app: &mut App, ui: &mut Ui, id: TrackId, width: f32) {
     let project = &app.session.project;
     let Some(track) = project.track(id) else { return };
     let current = track.output;
-    let name = |t: TrackId| project.track(t).map_or_else(String::new, |t| t.name.clone());
     // Tracks this one may play into: any that would not make a loop.
     let targets: Vec<(TrackId, String)> = project
         .tracks
@@ -218,95 +234,104 @@ fn routing(app: &mut App, ui: &mut Ui, id: TrackId) {
         .filter(|t| Some(t.id) == current || project.can_route(id, t.id))
         .map(|t| (t.id, t.name.clone()))
         .collect();
-    let sends: Vec<(TrackId, String)> = track.sends.iter().map(|s| (s.target, name(s.target))).collect();
-    let shown = current.map_or_else(|| "Master".to_string(), name);
-
-    let mut output = None;
-    small_pills(ui);
+    let shown = current.and_then(|t| project.track(t)).map_or("Master".to_string(), |t| t.name.clone());
+    let mut chosen = None;
     controls::combo(("output", id))
-        .width(LEFT)
+        .width(width)
         .truncate()
         .selected_text(RichText::new(shown).font(theme::medium(12.0)))
         .show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "Master").clicked() {
-                output = Some(None);
+                chosen = Some(None);
             }
             for (target, name) in &targets {
                 if ui.selectable_label(current == Some(*target), name).clicked() {
-                    output = Some(Some(*target));
+                    chosen = Some(Some(*target));
                 }
             }
         })
         .response
         .on_hover_text("Where this track plays into. A track that others play into works as a bus.");
-    if let Some(output) = output.filter(|&o| o != current) {
+    if let Some(output) = chosen.filter(|&o| o != current) {
         app.session.begin("Change output");
         app.session.project.set_track_output(id, output);
     }
+}
 
-    let label = if sends.is_empty() { "Sends".to_string() } else { format!("Sends {}", sends.len()) };
-    let button = egui::Button::new(RichText::new(label).font(theme::medium(12.0))).min_size(Vec2::new(LEFT, 26.0));
-    controls::menu(ui, button, |ui| {
-        let mut remove = None;
-        if sends.is_empty() {
-            controls::menu_note(ui, "A send plays a copy of this track into another track too.");
-        }
-        for (target, name) in &sends {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add_sized([80.0, 28.0], egui::Label::new(name.as_str()).truncate());
-                let Some(send) = app.session.project.send(id, *target) else { return };
-                let (mut level, mut pre, mut pan) = (send.volume_db, send.pre_fader, send.pan);
-                let moved = controls::fader(ui, &mut level, Vec2::new(120.0, 22.0), theme::c().violet).changed();
-                let lane = AutoTarget::Send { target: *target };
-                if moved && !auto_write::touch(app, Some(id), &lane, db_to_fader(level)) {
-                    if let Some(send) = app.session.project.send_mut(id, *target) {
-                        send.volume_db = level;
-                    }
-                }
-                ui.add_sized([56.0, 28.0], egui::Label::new(theme::format_db(level)));
-                let turned = controls::pan_knob(ui, &mut pan, theme::c().violet).on_hover_text("Pan of this send").changed();
-                if turned {
-                    if let Some(send) = app.session.project.send_mut(id, *target) {
-                        send.pan = pan;
-                    }
-                }
-                if controls::check(ui, &mut pre, "Pre").on_hover_text("Taken before the fader and pan").changed() {
-                    app.session.begin("Change send");
-                    if let Some(send) = app.session.project.send_mut(id, *target) {
-                        send.pre_fader = pre;
-                    }
-                }
-                if ui.add(controls::Btn::quiet("Remove").height(28.0)).clicked() {
-                    remove = Some(*target);
-                }
-            });
-        }
-        if let Some(target) = remove {
-            app.session.begin("Remove send");
-            app.session.project.remove_send(id, target);
-        }
-        ui.separator();
-        let project = &app.session.project;
-        let open: Vec<(TrackId, String)> = project
-            .tracks
-            .iter()
-            .filter(|t| project.send(id, t.id).is_none() && project.can_route(id, t.id))
-            .map(|t| (t.id, t.name.clone()))
-            .collect();
-        ui.menu_button("Add send to", |ui| {
-            if open.is_empty() {
-                controls::menu_note(ui, "No track it could send to without a loop.");
+/// How wide a send's two lines are.
+const SEND_WIDTH: f32 = 268.0;
+
+/// A track's sends: where each goes, and under that its level, its pan and
+/// whether it is taken before the fader.
+pub(super) fn send_rows(app: &mut App, ui: &mut Ui, id: TrackId) {
+    let project = &app.session.project;
+    let Some(track) = project.track(id) else { return };
+    let name = |t: TrackId| project.track(t).map_or_else(String::new, |t| t.name.clone());
+    let sends: Vec<(TrackId, String)> = track.sends.iter().map(|s| (s.target, name(s.target))).collect();
+    let mut remove = None;
+    for (target, name) in &sends {
+        let Some(send) = app.session.project.send(id, *target) else { continue };
+        let (mut level, pre, mut pan) = (send.volume_db, send.pre_fader, send.pan);
+        let line = Vec2::new(SEND_WIDTH, 26.0);
+        ui.allocate_ui_with_layout(line, Layout::right_to_left(Align::Center), |ui| {
+            ui.set_min_size(line);
+            if controls::round(ui, Icon::Close, 24.0, Tone::Quiet { on: false }, "Remove send").clicked() {
+                remove = Some(*target);
             }
-            for (target, name) in &open {
-                if ui.button(name).clicked() {
-                    app.session.begin("Add send");
-                    app.session.project.add_send(id, *target);
-                    ui.close();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(controls::strong(name)).truncate().selectable(false));
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let moved = controls::fader(ui, &mut level, Vec2::new(108.0, 22.0), theme::c().violet).changed();
+            let lane = AutoTarget::Send { target: *target };
+            if moved && !auto_write::touch(app, Some(id), &lane, db_to_fader(level)) {
+                if let Some(send) = app.session.project.send_mut(id, *target) {
+                    send.volume_db = level;
+                }
+            }
+            ui.add_sized([54.0, 26.0], egui::Label::new(theme::format_db(level)).selectable(false));
+            let turned = controls::pan_knob(ui, &mut pan, theme::c().violet).on_hover_text("Pan of this send").changed();
+            let lane = AutoTarget::SendPan { target: *target };
+            if turned && !auto_write::touch(app, Some(id), &lane, pan_to_lane(pan)) {
+                if let Some(send) = app.session.project.send_mut(id, *target) {
+                    send.pan = pan;
+                }
+            }
+            if controls::chip(ui, pre, "Pre", "Taken before the fader and pan") {
+                app.session.begin("Change send");
+                if let Some(send) = app.session.project.send_mut(id, *target) {
+                    send.pre_fader = !pre;
                 }
             }
         });
-    });
+    }
+    if let Some(target) = remove {
+        app.session.begin("Remove send");
+        app.session.project.remove_send(id, target);
+    }
+}
+
+/// A menu line for each track that a send could go to.
+pub(super) fn add_send_lines(app: &mut App, ui: &mut Ui, id: TrackId) {
+    let project = &app.session.project;
+    let open: Vec<(TrackId, String)> = project
+        .tracks
+        .iter()
+        .filter(|t| project.send(id, t.id).is_none() && project.can_route(id, t.id))
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+    if open.is_empty() {
+        controls::menu_note(ui, "No track it could send to without a loop.");
+    }
+    for (target, name) in &open {
+        if ui.button(name).clicked() {
+            app.session.begin("Add send");
+            app.session.project.add_send(id, *target);
+            ui.close();
+        }
+    }
 }
 
 /// Lists and menu buttons as small as the chips beside them.

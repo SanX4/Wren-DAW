@@ -51,6 +51,22 @@ fn a_plugins_settings_get_lanes_from_its_panel() {
 }
 
 #[test]
+fn a_message_does_not_cover_the_effect_window() {
+    let (mut h, first, ..) = Harness::new();
+    h.ctx.enable_accesskit();
+    h.app.report_error("Something went wrong.");
+    h.settle();
+    let dock = h.widgets("Record idea")[0].y;
+    let above_dock = h.widgets("Something went wrong.")[0].y;
+    assert!((dock - 100.0..dock).contains(&above_dock), "{above_dock} over the dock at {dock}");
+    h.app.fx_window = Some(Some(first));
+    h.settle();
+    let title = h.widgets("Close").into_iter().map(|p| p.y).fold(0.0, f32::max);
+    let beside_window = h.widgets("Something went wrong.")[0].y;
+    assert!(beside_window < title - 30.0, "{beside_window} above the window's title at {title}");
+}
+
+#[test]
 fn a_list_setting_of_a_plugin_goes_in_steps() {
     let (mut h, first, ..) = Harness::new();
     let fx = with_plugin(&mut h, first);

@@ -7,7 +7,8 @@
 //!     |automation|automation-shapes|song|piano|properties|appearance|assistants|assistant-asks|offer-calibration|move-takes
 //!     |reopen|unsaved|changed|missing|whats-new|whats-new-menu
 //!     |midi-inputs|tempo|stretch-markers|calibrate|new|new-bad|first-save|rename|clean-up|channels|rendering|about
-//!     |unpack|give-folders|save-first|copy-found] [--theme dark|light] [--size "900,560"]
+//!     |unpack|give-folders|save-first|copy-found
+//!     |recording|recording-loop|sidebar-track|sidebar-item|sidebar-song] [--theme dark|light] [--size "900,560"]
 //! [--import file] [--click "x,y x,y"] [--hold] [--play] [--wait seconds] [--set "number=value"] [--save]`
 //!
 //! `--import` adds an audio file to the first track, as importing it would.
@@ -168,10 +169,10 @@ impl App {
                 Some(_) => super::theme::choose(ctx, crate::settings::Appearance::Dark),
                 None => {}
             }
-            self.show_named(show.as_deref(), ctx);
             if let Some(clip) = self.session.project.tracks.first().and_then(|t| t.clips.first()) {
                 self.session.selection = [clip.id].into();
             }
+            self.show_named(show.as_deref(), ctx);
         }
         let Some(shot) = &mut self.screenshot else { return };
         if shot.frames == 60 {
@@ -303,6 +304,8 @@ impl App {
                 self.show_tempo = true;
                 self.session.project.put_tempo_change(16.0, 90.0);
                 self.session.project.put_tempo_change(32.0, 140.0);
+                self.session.project.set_tempo_gradual(1, true);
+                self.session.project.put_signature_change(5, ld_core::TimeSignature { numerator: 3, denominator: 4 });
                 if let Some(track) = self.session.project.tracks.first().map(|t| t.id) {
                     self.session.set_instrument(track, "synth", None);
                     if let Some(t) = self.session.project.track_mut(track) {
@@ -382,7 +385,8 @@ impl App {
                 let first = clips().find(|c| c.is_midi() == (show == Some("piano"))).map(|c| c.id);
                 match first {
                     Some(clip) if show == Some("piano") => super::piano::open(self, clip),
-                    clip => self.properties = clip,
+                    Some(clip) => super::inspector::open_item(self, clip),
+                    None => {}
                 }
             }
             Some("rename") => self.name_anew(),
@@ -438,6 +442,44 @@ impl App {
                 }
                 self.auto_chosen = Some(((Some(first), volume), vec![2, 3]));
                 self.auto_write = true;
+            }
+            // Mute, Solo and a send's pan as lanes, with the sidebar.
+            Some("automation-switches") => {
+                use ld_core::AutoTarget;
+                let project = &mut self.session.project;
+                let Some(first) = project.tracks.first().map(|t| t.id) else { return };
+                let Some(last) = project.tracks.last().map(|t| t.id) else { return };
+                project.add_send(first, last);
+                for (time, value) in [(0.0, 0.0), (2.0, 1.0), (3.5, 0.0)] {
+                    project.add_auto_point(Some(first), &AutoTarget::Mute, time, value);
+                }
+                for (time, value) in [(0.0, 0.0), (4.0, 1.0), (6.0, 0.0)] {
+                    project.add_auto_point(Some(first), &AutoTarget::Solo, time, value);
+                }
+                for (time, value) in [(0.5, 0.0), (5.0, 1.0)] {
+                    project.add_auto_point(Some(first), &AutoTarget::SendPan { target: last }, time, value);
+                }
+                self.session.selected_track = Some(first);
+                self.show_inspector = true;
+            }
+            // Three tracks selected together, and their settings.
+            Some("several-tracks") => {
+                let ids: Vec<_> = self.session.project.tracks.iter().take(3).map(|t| t.id).collect();
+                let first = ids.first().copied();
+                self.session.selection.clear();
+                self.session.select_tracks(ids.into_iter().collect(), first);
+                self.show_inspector = true;
+            }
+            // A closed folder with an item of a track inside selected.
+            Some("closed-folder") => {
+                let ids: Vec<_> = self.session.project.tracks.iter().take(3).map(|t| t.id).collect();
+                let Some(folder) = self.session.project.new_folder_around_tracks(&ids) else { return };
+                let item = ids.iter().filter_map(|&t| self.session.project.track(t)).filter_map(|t| t.clips.first()).last().map(|c| c.id);
+                self.session.project.set_collapsed(folder, true);
+                self.view.track_height = 120.0;
+                if let Some(item) = item {
+                    self.session.select_clip(item, false);
+                }
             }
             Some("song") => {
                 self.screen = super::practice::Screen::Practice;
@@ -532,7 +574,6 @@ impl App {
                 self.dialog = None;
                 self.fx_window = None;
                 self.piano = None;
-                self.properties = None;
                 self.status = None;
             }
             ("shot", _) => {

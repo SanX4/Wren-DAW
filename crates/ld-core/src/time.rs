@@ -1,6 +1,7 @@
 //! Musical time: bars, beats and the snap grid.
 
 use crate::model::Project;
+use crate::meter::Meter;
 use crate::tempo::TempoMap;
 
 /// Grid spacing used for snapping and for drawing grid lines.
@@ -29,8 +30,8 @@ impl Grid {
 
 impl Project {
     /// Length of one beat at the first tempo. Tempo counts quarter notes, and a
-    /// beat is one note of the time signature's denominator. With tempo changes,
-    /// see [`Project::beat_seconds_at`].
+    /// beat is one note of the time signature's denominator. With changes of
+    /// either, see [`Project::beat_seconds_at`].
     pub fn beat_seconds(&self) -> f64 {
         60.0 / self.tempo_bpm * 4.0 / f64::from(self.time_signature.denominator)
     }
@@ -65,13 +66,14 @@ impl Project {
         f64::from(self.time_signature.numerator.max(1))
     }
 
-    /// Quarter notes in one beat of the time signature.
-    fn quarters_per_beat(&self) -> f64 {
-        4.0 / f64::from(self.time_signature.denominator.max(1))
-    }
-
     pub fn has_tempo_changes(&self) -> bool {
         !self.tempo_changes.is_empty()
+    }
+
+    /// Whether beats or bars are not all of one length: the tempo or the time
+    /// signature changes.
+    pub fn has_uneven_beats(&self) -> bool {
+        self.has_tempo_changes() || self.has_signature_changes()
     }
 
     pub fn tempo_map(&self) -> TempoMap {
@@ -85,13 +87,13 @@ impl Project {
 
     /// How long a beat lasts at `seconds`.
     pub fn beat_seconds_at(&self, seconds: f64) -> f64 {
-        60.0 / self.tempo_at(seconds) * self.quarters_per_beat()
+        60.0 / self.tempo_at(seconds) * self.signature_at(seconds).quarters_per_beat()
     }
 
     /// The beats from the start to `seconds`, counting from 0.
     pub fn beat_at(&self, seconds: f64) -> f64 {
-        if self.has_tempo_changes() {
-            self.tempo_map().quarters_at(seconds) / self.quarters_per_beat()
+        if self.has_uneven_beats() {
+            self.meter_map().beat_at(self.tempo_map().quarters_at(seconds))
         } else {
             seconds / self.beat_seconds()
         }
@@ -99,17 +101,37 @@ impl Project {
 
     /// Where beat `beat` falls, counting from 0.
     pub fn seconds_at_beat(&self, beat: f64) -> f64 {
-        if self.has_tempo_changes() {
-            self.tempo_map().seconds_at(beat * self.quarters_per_beat())
+        if self.has_uneven_beats() {
+            self.tempo_map().seconds_at(self.meter_map().quarter_of_beat(beat))
         } else {
             beat * self.beat_seconds()
         }
     }
 
+    /// The bars from the start to `seconds`, counting from 0.
+    pub fn bar_at(&self, seconds: f64) -> f64 {
+        if self.has_uneven_beats() {
+            self.meter_map().bar_at(self.tempo_map().quarters_at(seconds))
+        } else {
+            seconds / self.bar_seconds()
+        }
+    }
+
+    /// Where bar `bar` starts, counting from 0.
+    pub fn seconds_at_bar(&self, bar: f64) -> f64 {
+        if self.has_uneven_beats() {
+            self.tempo_map().seconds_at(self.meter_map().quarter_of_bar(bar))
+        } else {
+            bar * self.bar_seconds()
+        }
+    }
+
     /// Where `bar` and `beat` fall, both counted from 1 and either fractional.
     pub fn bar_beat_to_seconds(&self, bar: f64, beat: f64) -> f64 {
-        if self.has_tempo_changes() {
-            self.seconds_at_beat((bar - 1.0) * self.beats_per_bar() + beat - 1.0)
+        if self.has_uneven_beats() {
+            let meters = self.meter_map();
+            let beat = (beat - 1.0) * meters.at_bar(bar - 1.0).signature.quarters_per_beat();
+            self.tempo_map().seconds_at(meters.quarter_of_bar(bar - 1.0) + beat)
         } else {
             (bar - 1.0) * self.bar_seconds() + (beat - 1.0) * self.beat_seconds()
         }
@@ -117,17 +139,20 @@ impl Project {
 
     /// The time `bars` bars before `seconds`.
     pub fn seconds_before(&self, seconds: f64, bars: f64) -> f64 {
-        if self.has_tempo_changes() {
-            self.seconds_at_beat(self.beat_at(seconds) - bars * self.beats_per_bar())
+        if self.has_uneven_beats() {
+            self.seconds_at_bar(self.bar_at(seconds) - bars)
         } else {
             seconds - bars * self.bar_seconds()
         }
     }
 
     pub fn snap(&self, seconds: f64, grid: Grid) -> f64 {
-        if !self.has_tempo_changes() {
+        if !self.has_uneven_beats() {
             let step = self.grid_seconds(grid);
             return ((seconds / step).round() * step).max(0.0);
+        }
+        if grid == Grid::Bar {
+            return self.seconds_at_bar(self.bar_at(seconds).round()).max(0.0);
         }
         let step = self.grid_beats(grid);
         self.seconds_at_beat((self.beat_at(seconds) / step).round() * step).max(0.0)
@@ -136,28 +161,87 @@ impl Project {
     /// Calls `line(time, is_bar, bar)` for every `step` beats from `from` to
     /// `to` seconds, where `bar` counts bars from 0.
     pub fn grid_lines(&self, from: f64, to: f64, step: f64, mut line: impl FnMut(f64, bool, i64)) {
-        let map = self.tempo_map();
-        let (per_beat, per_bar) = (self.quarters_per_beat(), self.beats_per_bar());
-        let mut i = (map.quarters_at(from) / per_beat / step - 1e-9).ceil() as i64;
+        self.lines_by(from, to, |m| step * m.signature.quarters_per_beat(), |time, quarters, m| {
+            let bars = quarters / m.signature.quarters_per_bar();
+            line(time, (bars - bars.round()).abs() < 1.0e-6, m.bar + (bars + 1e-6).floor() as i64);
+        });
+    }
+
+    /// Calls `line(time)` for every `step` quarter notes from `from` to `to`
+    /// seconds, counted from where each time signature starts.
+    pub fn quarter_lines(&self, from: f64, to: f64, step: f64, mut line: impl FnMut(f64)) {
+        self.lines_by(from, to, |_| step, |time, _, _| line(time));
+    }
+
+    /// Calls `line(time, bar)` for every `every`th bar line from `from` to `to`
+    /// seconds, where `bar` counts bars from 0.
+    pub fn bar_lines(&self, from: f64, to: f64, every: i64, mut line: impl FnMut(f64, i64)) {
+        let (map, meters, every) = (self.tempo_map(), self.meter_map(), every.max(1));
+        let mut bar = (meters.bar_at(map.quarters_at(from)) / every as f64 - 1e-9).ceil() as i64 * every;
         loop {
-            let beat = i as f64 * step;
-            let time = map.seconds_at(beat * per_beat);
+            let time = map.seconds_at(meters.quarter_of_bar(bar as f64));
             if time > to + 1e-9 {
                 break;
             }
-            let bars = beat / per_bar;
-            line(time, (bars - bars.round()).abs() < 1.0e-6, (bars + 1e-6).floor() as i64);
-            i += 1;
+            line(time, bar);
+            bar += every;
         }
+    }
+
+    /// Lines a step apart, in quarter notes, within each time signature:
+    /// `line(time, quarter notes since the signature starts, the signature)`.
+    fn lines_by(&self, from: f64, to: f64, step: impl Fn(&Meter) -> f64, mut line: impl FnMut(f64, f64, &Meter)) {
+        let (map, meters) = (self.tempo_map(), self.meter_map());
+        let from = map.quarters_at(from);
+        for (index, meter) in meters.meters().iter().enumerate() {
+            let end = meters.meters().get(index + 1).map_or(f64::MAX, |next| next.quarters);
+            if end <= from {
+                continue;
+            }
+            let step = step(meter);
+            let mut i = ((from - meter.quarters) / step - 1e-9).ceil() as i64;
+            if index > 0 {
+                i = i.max(0);
+            }
+            loop {
+                let quarters = i as f64 * step;
+                if meter.quarters + quarters >= end - 1e-9 {
+                    break;
+                }
+                let time = map.seconds_at(meter.quarters + quarters);
+                if time > to + 1e-9 {
+                    return;
+                }
+                line(time, quarters, meter);
+                i += 1;
+            }
+        }
+    }
+
+    /// `seconds` on a grid of `step` quarter notes, counted from where the time
+    /// signature starts: on the nearest line, or with `down` the one before.
+    pub fn snap_quarters(&self, seconds: f64, step: f64, down: bool) -> f64 {
+        let map = self.tempo_map();
+        let quarters = map.quarters_at(seconds);
+        let start = self.meter_map().at_quarter(quarters).quarters;
+        let steps = (quarters - start) / step;
+        map.seconds_at(start + if down { steps.floor() } else { steps.round() } * step)
     }
 
     /// `bar.beat.hundredths`, counting bars and beats from 1.
     pub fn format_bar_beat(&self, seconds: f64) -> String {
-        let beats = if self.has_tempo_changes() { self.beat_at(seconds.max(0.0)) } else { seconds.max(0.0) / self.beat_seconds() };
+        // The beats since the time signature started, and the bars before that.
+        let (beats, bars, signature) = if self.has_uneven_beats() {
+            let (quarters, meters) = (self.tempo_map().quarters_at(seconds.max(0.0)), self.meter_map());
+            let m = meters.at_quarter(quarters);
+            ((quarters - m.quarters).max(0.0) / m.signature.quarters_per_beat(), m.bar as u64, m.signature)
+        } else {
+            (seconds.max(0.0) / self.beat_seconds(), 0, self.time_signature)
+        };
         // Positions a hair before a beat, from rounding, display as that beat.
         let hundredths = (beats * 100.0 + 1e-6).floor() as u64;
-        let per_bar = u64::from(self.time_signature.numerator) * 100;
-        let bar = hundredths / per_bar;
+        let per_bar = u64::from(signature.numerator.max(1)) * 100;
+        let bar = bars + hundredths / per_bar;
         let rest = hundredths % per_bar;
         format!("{}.{}.{:02}", bar + 1, rest / 100 + 1, rest % 100)
     }
@@ -206,7 +290,7 @@ mod tests {
     /// 120 bpm for two bars of 4/4 (4 s), then 60.
     fn slowing() -> Project {
         let mut p = Project::default();
-        p.tempo_changes = vec![crate::TempoChange { quarters: 8.0, bpm: 60.0 }];
+        p.tempo_changes = vec![crate::TempoChange::new(8.0, 60.0)];
         p
     }
 

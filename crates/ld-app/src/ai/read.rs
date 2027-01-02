@@ -262,7 +262,10 @@ fn automated(owner: &[ld_core::Envelope]) -> Vec<Value> {
         .map(|e| match &e.target {
             AutoTarget::Volume => json!("volume"),
             AutoTarget::Pan => json!("pan"),
+            AutoTarget::Mute => json!("mute"),
+            AutoTarget::Solo => json!("solo"),
             AutoTarget::Send { target } => json!({ "send_to": target.0 }),
+            AutoTarget::SendPan { target } => json!({ "send_to": target.0, "setting": "pan" }),
             AutoTarget::Param { fx, param } => json!({ "effect": fx.0, "setting": param }),
         })
         .collect()
@@ -427,6 +430,10 @@ fn markers(project: &Project) -> Vec<Value> {
     project.markers.iter().map(|m| json!({ "id": m.id.0, "name": m.name, "at": place(project, m.position) })).collect()
 }
 
+pub(super) fn signature(signature: ld_core::TimeSignature) -> String {
+    format!("{}/{}", signature.numerator, signature.denominator)
+}
+
 fn summary(path: &Path, project: &Project) -> Value {
     let end = project.content_end();
     json!({
@@ -438,9 +445,14 @@ fn summary(path: &Path, project: &Project) -> Value {
         "tempo_changes": project
             .tempo_changes
             .iter()
-            .map(|c| json!({ "at": place(project, project.tempo_map().seconds_at(c.quarters)), "bpm": c.bpm }))
+            .map(|c| json!({ "at": place(project, project.tempo_map().seconds_at(c.quarters)), "bpm": c.bpm, "gradual": c.gradual }))
             .collect::<Vec<_>>(),
-        "time_signature": format!("{}/{}", project.time_signature.numerator, project.time_signature.denominator),
+        "time_signature": signature(project.time_signature),
+        "time_signature_changes": project
+            .signature_changes
+            .iter()
+            .map(|c| json!({ "bar": c.bar + 1, "time_signature": signature(c.signature) }))
+            .collect::<Vec<_>>(),
         "tracks": project.tracks.iter().map(|t| track_name(project, t.id)).collect::<Vec<_>>(),
         "items": project.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
         "effects": project.fx_slots().count(),

@@ -18,6 +18,7 @@ impl Project {
             && self.tempo_bpm == other.tempo_bpm
             && self.tempo_changes == other.tempo_changes
             && self.time_signature == other.time_signature
+            && self.signature_changes == other.signature_changes
             && self.media == other.media
             && self.tracks == other.tracks
             && self.master == other.master
@@ -619,9 +620,15 @@ impl Project {
     /// The tracks that can be heard. A muted track cannot. While anything is
     /// soloed, a track can only be heard if it is soloed, plays into a soloed
     /// track, or a soloed track plays into it (through outputs and sends).
+    ///
+    /// This goes by the buttons; [`Project::audible_at`] by the lanes as well.
     pub fn audible_tracks(&self) -> HashSet<TrackId> {
-        let unmuted = self.tracks.iter().filter(|t| !t.mute).map(|t| t.id);
-        if !self.tracks.iter().any(|t| t.solo) {
+        self.audible(|t| t.mute, |t| t.solo)
+    }
+
+    pub(crate) fn audible(&self, muted: impl Fn(&Track) -> bool, solo: impl Fn(&Track) -> bool) -> HashSet<TrackId> {
+        let unmuted = self.tracks.iter().filter(|t| !muted(t)).map(|t| t.id);
+        if !self.tracks.iter().any(&solo) {
             return unmuted.collect();
         }
         let carries = |t: &Track| -> Vec<TrackId> { t.output.into_iter().chain(t.sends.iter().map(|s| s.target)).collect() };
@@ -637,7 +644,7 @@ impl Project {
             }
             found
         };
-        let soloed: Vec<TrackId> = self.tracks.iter().filter(|t| t.solo).map(|t| t.id).collect();
+        let soloed: Vec<TrackId> = self.tracks.iter().filter(|t| solo(t)).map(|t| t.id).collect();
         let downstream = spread(soloed.clone(), &|id| self.track(id).map(carries).unwrap_or_default());
         let upstream = spread(soloed, &|id| {
             self.tracks.iter().filter(|t| carries(t).contains(&id)).map(|t| t.id).collect()

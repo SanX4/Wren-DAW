@@ -487,6 +487,45 @@ mod tests {
     }
 
     #[test]
+    fn the_click_and_the_count_in_follow_the_time_signature_in_force() {
+        // A bar of 4/4 (two seconds), then 6/8, whose beats are eighth notes.
+        let mut project = Project::default();
+        project.put_signature_change(1, ld_core::TimeSignature { numerator: 6, denominator: 8 });
+        let quarter = RATE as usize / 4;
+        let found = clicks(&project, 4);
+        let expected: Vec<usize> = [2, 4, 6].into_iter().chain(8..16).map(|e| e * quarter).collect();
+        assert_eq!(found[1..], expected);
+
+        let (mut controller, mut processor) = engine(RATE);
+        let options = LiveOptions { count_in_bars: 1, ..Default::default() };
+        assert!(controller.update(&project, &MediaLibrary::new(RATE), options));
+        controller.seek(2.0);
+        assert!(controller.record());
+        // Six eighth notes at 120 BPM take a second and a half.
+        run(&mut processor, 6 * quarter - 1);
+        assert!(!controller.is_capturing());
+        assert_eq!(controller.counting_in(), Some(6));
+        run(&mut processor, 2);
+        assert!(controller.is_capturing());
+    }
+
+    #[test]
+    fn the_click_speeds_up_with_a_gradual_change() {
+        // 60 to 120 over six quarter notes, which take four seconds.
+        let mut project = Project::default();
+        project.set_tempo(60.0);
+        project.put_tempo_change(6.0, 120.0);
+        project.set_tempo_gradual(0, true);
+        let map = project.tempo_map();
+        let found = clicks(&project, 5);
+        assert_eq!(found.len(), 8);
+        for (beat, at) in found.iter().enumerate().skip(1) {
+            let expected = map.seconds_at(beat as f64) * f64::from(RATE);
+            assert!((*at as f64 - expected).abs() <= 1.0, "beat {beat}: {at} and {expected}");
+        }
+    }
+
+    #[test]
     fn nothing_is_counted_in_when_it_is_already_playing_or_when_off() {
         let (mut controller, mut processor) = counted(1);
         assert!(controller.play());

@@ -251,6 +251,7 @@ fn plugins_are_told_the_tempo_and_position() {
     assert_eq!(first.sample, 8 * i64::from(SR));
     assert!((first.quarters - 12.0).abs() < 1.0e-9);
     assert!((first.bar_start_quarters - 12.0).abs() < 1.0e-9);
+    assert_eq!(first.bar, 4);
     let second = log.transports[1];
     assert_eq!(second.sample, first.sample + 512);
     assert!((second.bar_start_quarters - 12.0).abs() < 1.0e-9);
@@ -296,4 +297,28 @@ fn a_restart_reaches_the_plugins_it_names_and_no_others() {
     assert!(controller.restart_effects(&[on_master]));
     processor.process(&mut [0.0; 64], &mut [0.0; 64]);
     assert_eq!(log.lock().unwrap().restarts, 3);
+}
+
+#[test]
+fn plugins_are_told_the_bar_through_signature_changes_and_gradual_tempo() {
+    let mut f = Fixture::new();
+    let (a, _) = f.track_with(noise(100, 1), 0.0);
+    add_plugin(&mut f, Some(a), "test:lag0");
+    // Two bars of 4/4 (eight quarter notes, four seconds), then 7/8.
+    f.project.put_signature_change(2, ld_core::TimeSignature { numerator: 7, denominator: 8 });
+    f.project.put_tempo_change(8.0, 60.0);
+    f.project.put_tempo_change(17.0, 120.0);
+    f.project.set_tempo_gradual(1, true);
+    let stand = &mut Stand { keep_transports: true, ..Stand::default() };
+    let log = stand.log.clone();
+    // From 60 to 120 over nine quarter notes takes six seconds; three seconds
+    // in it is at 90, after 3.75 of them: in the second bar of 7/8.
+    let options = RenderOptions { start: 7.0, end: 7.1, include_tail: false, sample_rate: SR };
+    prepare(&f.project, &f.library, options, stand).unwrap().run(|_| true).unwrap();
+    let log = log.lock().unwrap();
+    let first = log.transports.first().unwrap();
+    assert_eq!((first.numerator, first.denominator, first.bar), (7, 8, 3));
+    assert!((first.tempo_bpm - 90.0).abs() < 1.0e-9, "{}", first.tempo_bpm);
+    assert!((first.quarters - 11.75).abs() < 1.0e-9, "{}", first.quarters);
+    assert!((first.bar_start_quarters - 11.5).abs() < 1.0e-9);
 }

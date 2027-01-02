@@ -106,15 +106,9 @@ pub(super) fn describe(setting: &ParamInfo, height: f32) -> String {
 pub(super) fn section(app: &mut App, ui: &mut Ui, id: FxId) {
     let Some(owner) = app.session.project.fx_owner(id) else { return };
     let Some(settings) = app.view.plugin_settings.get(&id).map(|k| k.1).filter(|s| !s.is_empty()) else { return };
-    ui.add_space(8.0);
-    ui.label(RichText::new("Automation").strong());
-    ui.label(
-        RichText::new(
-            "Show a setting's lane under the track to change it as the song plays. With Write automation on, \
-             what you move in the plugin's window while the song plays goes into its lane.",
-        )
-        .color(theme::c().dim),
-    );
+    fx::group(ui);
+    ui.label(controls::strong("Automation"));
+    ui.label(RichText::new("A shows a setting's lane under the track.").color(theme::c().dim));
     let find_id = egui::Id::unique(("plugin-lanes-find", id));
     let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
     if settings.len() > FIND_FROM {

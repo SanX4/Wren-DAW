@@ -251,6 +251,14 @@ comp, and the engine, export and the item gestures only ever see that.
   rather than dropping the takes when it saves. Take groups, keys taken
   elsewhere or lined up, and panned sends need format 7.
 
+## Drawing a recording as it is made
+
+The recorder's writing thread adds each block to `ld_media::LivePeaks`, a waveform that
+grows, after it has written the block to the file, so drawing never holds up
+recording. `AudioIo::live_takes` hands them to `ui/live_takes.rs`, which draws them where
+the take will lie: inside a punch mark, or round a loop with the newest time round on
+top. The drawing stays after Stop until the finished take is on the track.
+
 ## Recording an idea
 
 `App::record_idea` (`ui/mod.rs`) is one press for what takes several. It calls
@@ -301,7 +309,9 @@ clip from its copy, with `source_delta` divided by the speed. While its copy
 is not made yet, a clip playing live reads its file in memory as a quick
 version: `ClipNode::quick` holds pieces (from a timeline sample, a place in the
 file and a rate), and `add_quick` reads between samples, so the clip is in time
-at another pitch. A file played from disk has no quick version and is silent.
+at another pitch. For a file played from disk, each piece is a `Reading` in the
+disk thread's plan (`ClipNode::readings`), so the chunks are read at the rate
+they are used, and `add_quick` interpolates in what the thread has read.
 The graph is made again when the copy arrives. Export never plays a quick
 version: it refuses with `RenderError::Stretching`.
 
@@ -466,7 +476,10 @@ in seconds. Everything that turns time into beats asks `ld-core/src/time.rs`:
 `beat_at`, `seconds_at_beat`, `bar_beat_to_seconds`, `snap`, `grid_lines`,
 `format_bar_beat`, `tempo_at`. Each of them takes the sums of one tempo when the
 list is empty, so such a project is unchanged to the bit, and `needs_format_7`
-asks for format 7 only when it is not. The engine's `Beats` (`ld-engine/src/beats.rs`)
+asks for format 7 only when it is not. A `gradual` change is reached along a
+segment whose tempo moves evenly in time (`Segment::slope`). Changes of time
+signature (`ld-core/src/meter.rs`, `Project::signature_changes`) are kept by the
+number of their bar, so each falls on a bar line. The engine's `Beats` (`ld-engine/src/beats.rs`)
 is the same map in samples, made when the graph is compiled: the click, the
 count-in and what plugins are told look up the stretch they are in with a
 binary search, which neither allocates nor locks. The tempo lane is
@@ -483,8 +496,8 @@ are one undo step. No item has the flag unless the user ticks it.
 ## Automation
 
 `ld-core/src/automation.rs`. A track's `automation` (and the master's) is a list
-of `Envelope`s, one per setting (`AutoTarget`: volume, pan, a send, or a
-built-in effect's setting by its id). An envelope always has a point; values
+of `Envelope`s, one per setting (`AutoTarget`: volume, pan, mute, solo, a send's
+level or pan, or an effect's setting by its id). An envelope always has a point; values
 are heights in the lane from 0 to 1. A point's `bend` (-1 to 1, saved only when
 not 0) bends the line to the next point: `bent(t, bend)` is `t` raised to
 `2^(-3·bend)`, so a bent line still meets both points. An envelope with `steps`
@@ -495,7 +508,10 @@ effects get it, and the engine rounds their values to whole steps.
   (`db_to_fader`) and are *added* to the fader, so the fader moves the whole
   line; the bottom is silence. Pan (top is left) is added to the pan knob.
   Effect settings use `ParamSpec::normalize`, the slider's own scale, and
-  replace the setting.
+  replace the setting. Mute and solo are on from half the height up, and a track
+  is muted or soloed while its button or its lane says so. Solo bears on every
+  track, so `Project::audible_changes` works out who is heard from each such
+  point on, and the graph gives each track a `Heard` line made from it.
 - **Engine.** `graph.rs` turns envelopes into `Curve`s in samples and an
   `Automation` per strip. Each block, `processor::automate` sets the fader, pan
   and send targets (which glide like any fader move) and gives automated
@@ -512,9 +528,9 @@ effects get it, and the engine rounds their values to whole steps.
 - **Edits.** Removing a send, effect or track removes the automation that named
   it. `ld-core/src/auto_edit.rs` has the edits of several points at once, bends,
   writing, and `carry_automation_of`, which moves the points over moved items
-  when `Project::automation_follows_items` is on (off by default). Only volume
-  and pan go with an item to another track, as sends and effects are the
-  track's own.
+  when `Project::automation_follows_items` is on (off by default). Only volume,
+  pan, mute and solo go with an item to another track, as sends and effects are
+  the track's own.
 - **Writing.** `ui/auto_write.rs`. While `App::auto_write` is on and Wren plays,
   `touch` turns a fader, knob, send or effect setting moved into points at the
   playhead, relative to the control, which stays put. A continuous setting ends
@@ -585,12 +601,16 @@ WASAPI itself through the `windows` crate.
   short while so that a driver that keeps asking cannot loop.
 - A driver that stops asking for audio without asking for a restart is found by
   the watchdog in `ui/audio.rs`. The editor closes any take first (`stop`), and
-  opens the device again only for ASIO, only when no take is still open, and at
-  most three times a minute (`ui/driver_care.rs`, `after_stall`).
-- A failed exclusive-mode device that has a name is waited for: every two seconds
-  the output list is read, and when the device is listed again after having been
-  missing, it is opened again (`Unplugged`). One that was never missing is not
-  retried, so a busy device does not loop. The system default has no name to wait for.
+  opens the device again only when no take is still open, and at most three times
+  a minute (`ui/driver_care.rs`, `after_stall`). ASIO is opened at once, Windows
+  audio through `Comeback`.
+- **Windows audio that failed or stopped** is opened again by `Comeback`. Every two
+  seconds the device lists are read on a thread. A device chosen by name is opened
+  once it is listed, and no other in its place, so that sound meant for headphones
+  does not come out of speakers; for the system default any output will do. A
+  device that is listed but does not open is tried five times, one, two, four,
+  eight and sixteen seconds apart. An input chosen by name that is missing when the
+  output is back is held (`Audio::hold_input`) until it is listed.
 - **Exclusive mode.** Each stream has its own thread that joins COM, raises
   itself with MMCSS ("Pro Audio") and runs WASAPI's event-driven exclusive
   mode. Opening tries the asked rates, then the device's mix format rate, then
@@ -808,6 +828,16 @@ their own. [DESIGN.md](DESIGN.md) has the rules.
 
 `ld-media/src/peaks.rs` keeps, beside each waveform's height, how high its sound
 is, which the timeline turns into shade.
+
+## The sidebar
+
+`ui/inspector.rs` is the panel at the right with the Track, Item and Song tabs.
+`follow` compares the selection with that of the last frame and turns to the tab of
+what was clicked; the Song tab stays until something else is chosen by hand. Below
+`WIDE_ENOUGH` the panel is hidden until asked for, which is not saved. The fields call the
+same functions as the track headers, the mixer and the menus, so there is one undo
+step and one rule for each. `toolbar::dock_controls` leaves out what the Song tab has
+when the sidebar takes its room.
 
 ## Updates
 

@@ -160,6 +160,80 @@ pub struct Peaks {
     levels: Vec<Level>,
 }
 
+/// The overview of a recording while it is made: it grows as audio comes in
+/// and can be drawn at any time.
+#[derive(Default)]
+pub struct LivePeaks {
+    channels: Vec<LiveChannel>,
+    frames: usize,
+}
+
+#[derive(Default)]
+struct LiveChannel {
+    /// Of [`DISK_BUCKET`] frames each; the last may still be filling.
+    fine: Vec<Bucket>,
+    /// Of [`COARSE`] whole fine ones each, for drawing hours at a glance.
+    coarse: Vec<Bucket>,
+    last: f32,
+}
+
+const COARSE: usize = 16;
+
+impl LivePeaks {
+    pub fn new(channels: usize) -> Self {
+        Self { channels: (0..channels).map(|_| LiveChannel::default()).collect(), frames: 0 }
+    }
+
+    pub fn channels(&self) -> usize {
+        self.channels.len()
+    }
+
+    /// How many frames have come in.
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// Adds frames of `width` interleaved samples, of which this keeps those
+    /// at `sources`, one for each of its channels.
+    pub fn push(&mut self, interleaved: &[f32], width: usize, sources: &[usize]) {
+        for (channel, &source) in self.channels.iter_mut().zip(sources) {
+            let mut filled = self.frames % DISK_BUCKET;
+            for frame in interleaved.chunks_exact(width) {
+                if filled == 0 {
+                    channel.fine.push(Bucket::default());
+                }
+                if let Some(bucket) = channel.fine.last_mut() {
+                    bucket.take(&mut channel.last, &frame[source..=source]);
+                }
+                filled += 1;
+                if filled == DISK_BUCKET {
+                    filled = 0;
+                    if channel.fine.len() % COARSE == 0 {
+                        channel.coarse.push(join(&channel.fine[channel.fine.len() - COARSE..]));
+                    }
+                }
+            }
+        }
+        self.frames += interleaved.len() / width;
+    }
+
+    /// The lowest and highest value of one channel between two frames, always
+    /// including zero, and how bright it sounds there, as [`Peaks`] gives them.
+    pub fn look(&self, channel: usize, start: f64, end: f64) -> (f32, f32, f32) {
+        let LiveChannel { fine, coarse, .. } = &self.channels[channel];
+        let b = (end.max(0.0).ceil() as usize).div_ceil(DISK_BUCKET).min(fine.len());
+        let a = (start.max(0.0) as usize / DISK_BUCKET).min(b);
+        // Whole coarse stretches in the middle, fine ones at the ends.
+        let (first, last) = (a.div_ceil(COARSE), (b / COARSE).min(coarse.len()));
+        let all = if first < last {
+            join(&fine[a..first * COARSE]).join(join(&coarse[first..last])).join(join(&fine[last * COARSE..b]))
+        } else {
+            join(&fine[a..b])
+        };
+        (all.low, all.high, brightness(all.size, all.steps))
+    }
+}
+
 fn join(buckets: &[Bucket]) -> Bucket {
     buckets.iter().fold(Bucket::default(), |all, &b| all.join(b))
 }
@@ -280,5 +354,35 @@ mod tests {
         let empty = AudioData::new(vec![Vec::new()], 48_000);
         assert_eq!(Peaks::new(&empty).range(&empty, 0, 0.0, 10.0), (0.0, 0.0));
         assert_eq!(Peaks::new(&empty).brightness(0, 0.0, 10.0), 0.0);
+    }
+
+    #[test]
+    fn a_recordings_overview_grows_into_the_one_of_the_whole() {
+        let audio = ramp_with_spike();
+        // The second of three interleaved channels.
+        let mixed: Vec<f32> = audio.left().iter().flat_map(|&s| [0.95, s, -0.95]).collect();
+        let mut live = LivePeaks::new(1);
+        for piece in mixed.chunks(997 * 3) {
+            live.push(piece, 3, &[1]);
+        }
+        assert_eq!((live.channels(), live.frames()), (1, 100_000));
+        for (start, end) in [(0, 99_840), (51_200, 56_320), (53_248, 54_528), (4_096, 81_920), (99_840, 100_000)] {
+            let mut all = Bucket::default();
+            let mut before = if start == 0 { 0.0 } else { audio.left()[start - 1] };
+            all.take(&mut before, &audio.left()[start..end]);
+            let (low, high, bright) = live.look(0, start as f64, end as f64);
+            assert_eq!((low, high), (all.low, all.high), "{start}..{end}");
+            assert!((bright - brightness(all.size, all.steps)).abs() < 1.0e-3, "{start}..{end}");
+        }
+    }
+
+    #[test]
+    fn a_recordings_newest_audio_shows_before_its_stretch_is_full() {
+        let mut live = LivePeaks::new(2);
+        assert_eq!(live.look(0, 0.0, 100.0), (0.0, 0.0, 0.0));
+        live.push(&[0.5, -0.25], 2, &[0, 1]);
+        assert_eq!(live.look(0, 0.0, 1.0).1, 0.5);
+        assert_eq!(live.look(1, 0.0, 1.0).0, -0.25);
+        assert_eq!(live.look(0, 5_000.0, 6_000.0), (0.0, 0.0, 0.0), "nothing past the end");
     }
 }

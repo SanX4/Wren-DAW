@@ -15,7 +15,7 @@
 use crate::calibrate;
 use crate::controller::{Controller, engine};
 use crate::processor::{MAX_BLOCK, MAX_INPUT_CHANNELS, MonitorFeed, Processor};
-use crate::record::{InputTap, RecordError, Recorder, Take, TakeRequest, compensated_start};
+use crate::record::{InputTap, LiveTake, RecordError, Recorder, Take, TakeRequest, compensated_start};
 use crate::shared::Shared;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, SampleFormat, SizedSample, StreamConfig};
@@ -822,6 +822,12 @@ impl AudioIo {
         }
         self.recorder = Some(recorder);
         Ok(())
+    }
+
+    /// The takes being recorded, to be drawn while they are. None when nothing
+    /// records.
+    pub fn live_takes(&self) -> &[LiveTake] {
+        self.recorder.as_ref().map_or(&[], Recorder::live)
     }
 
     /// Where on the timeline the first sample of the running recording belongs,

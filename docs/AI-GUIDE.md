@@ -219,7 +219,7 @@ The user can do these in Wren. Offer to open the project with `app.show_project`
 | an amp sim or an effect | Click **FX** on the track, then **Add effect** |
 | to mix | The volume and pan of each track are at its left. Automation, sends and folders are there too |
 | to cut, move or repeat audio | They do it on the timeline |
-| unused audio removed | **File > Clean up project folder...** It moves files to the Recycle Bin |
+| unused audio removed | **File > Project folder > Clean up project folder...** It moves files to the Recycle Bin |
 
 ## When something fails
 

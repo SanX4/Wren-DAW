@@ -83,7 +83,7 @@ fn an_item_can_go_back_to_leaving_out_notes_held_over_its_start() {
     let (mut h, clip) = with_item();
     assert!(h.clip(clip).plays_held_notes);
     h.app.piano = None;
-    h.app.properties = Some(clip);
+    super::super::inspector::open_item(&mut h.app, clip);
     h.settle();
     h.click(h.widgets("Play notes held over its start")[0]);
     assert!(!h.clip(clip).plays_held_notes);

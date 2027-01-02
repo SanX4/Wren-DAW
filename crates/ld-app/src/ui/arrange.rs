@@ -3,13 +3,13 @@
 use super::automation::{self, LaneKey};
 use super::plugin_lanes::KnownSettings;
 use super::toolbar::{GAP, MARGIN};
-use super::{Action, App, auto_write, controls, stretch_markers, take_lanes, tempo, theme, tracks};
+use super::{Action, App, auto_write, controls, inspector, live_takes, stretch_markers, take_lanes, tempo, theme, tracks};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, MouseWheelUnit, PointerButton, Pos2, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use ld_core::time::format_clock;
-use ld_core::{AutoPoint, AutoTarget, Clip, ClipId, MarkerId, Project, TrackId};
+use ld_core::{AutoPoint, AutoTarget, Clip, ClipId, MarkerId, Project, Track, TrackId};
 use ld_dsp::util::db_to_gain;
 use ld_engine::LoadedMedia;
 use std::collections::{BTreeSet, HashSet};
@@ -22,7 +22,7 @@ const MIN_THUMB: f32 = 24.0;
 const FOLLOW_EDGE: f64 = 0.95;
 /// Room for a clip's name above its wave.
 const CLIP_HEADER: f32 = 21.0;
-const CLIP_RADIUS: f32 = 13.0;
+pub(super) const CLIP_RADIUS: f32 = 13.0;
 /// How close to an edge or handle the pointer must be to grab it, in points.
 const GRAB: f32 = 6.0;
 const MIN_ZOOM: f64 = 1.0;
@@ -414,6 +414,10 @@ pub enum Drag {
     PointBox { owner: Option<TrackId>, target: AutoTarget, from: Pos2, to: Pos2 },
 }
 
+/// An item drawn lower than this, as those of several tracks sharing a closed
+/// folder's lane can be, shows its sound alone: no name, and no handles.
+pub(super) const STRIP: f32 = 34.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Zone {
     FadeIn,
@@ -463,43 +467,43 @@ fn box_rect(view: &View, from: (f64, f32), to: Pos2) -> Rect {
     Rect::from_two_pos(Pos2::new(view.x(from.0), view.screen_y(from.1)), to)
 }
 
-/// The items a box touches. Those hidden in a closed folder are left out.
+/// The items a box touches, wherever they are drawn.
 fn items_in(view: &View, project: &Project, area: Rect) -> BTreeSet<ClipId> {
-    let rows = project.tracks.iter().enumerate().filter(|(row, _)| !view.is_hidden(*row));
-    rows.flat_map(|(row, track)| track.clips.iter().map(move |clip| (row, clip)))
-        .filter(|(row, clip)| clip_rect(view, *row, clip).intersects(area))
-        .map(|(_, clip)| clip.id)
+    (0..project.tracks.len())
+        .filter(|&row| !view.is_hidden(row))
+        .flat_map(|row| drawn_items(view, project, row))
+        .filter(|(.., rect)| rect.intersects(area))
+        .map(|(_, clip, _)| clip.id)
         .collect()
 }
 
-/// The items drawn in track `row`'s lane, with the track each is on: its own,
-/// and in a closed folder those of the tracks hidden in it.
-pub(super) fn lane_items(project: &Project, row: usize) -> Vec<(TrackId, ClipId)> {
+/// The tracks whose items are drawn in track `row`'s lane: itself, and in a
+/// closed folder the tracks hidden in it that have items.
+fn lane_tracks(project: &Project, row: usize) -> Vec<&Track> {
     let Some(track) = project.tracks.get(row) else { return Vec::new() };
-    let mut items: Vec<(TrackId, ClipId)> = track.clips.iter().map(|c| (track.id, c.id)).collect();
-    if track.folder && track.collapsed {
-        for inner in project.tracks.iter().filter(|t| project.is_inside(t.id, track.id)) {
-            items.extend(inner.clips.iter().map(|c| (inner.id, c.id)));
+    if !(track.folder && track.collapsed) {
+        return vec![track];
+    }
+    let inner = project.tracks.iter().filter(|t| project.is_inside(t.id, track.id));
+    std::iter::once(track).chain(inner).filter(|t| !t.clips.is_empty()).collect()
+}
+
+/// The items drawn in track `row`'s lane, each with its track and where. In a closed folder each
+/// track that has items gets a strip of the lane, in the order of the list, so
+/// that tracks playing at the same time do not cover each other.
+pub(super) fn drawn_items<'a>(view: &View, project: &'a Project, row: usize) -> Vec<(&'a Track, &'a Clip, Rect)> {
+    let tracks = lane_tracks(project, row);
+    let mut items = Vec::new();
+    for (place, track) in tracks.iter().enumerate() {
+        for clip in &track.clips {
+            let whole = clip_rect(view, row, clip);
+            let height = whole.height() / tracks.len() as f32;
+            let top = whole.top() + height * place as f32;
+            let gap = if place + 1 < tracks.len() { 1.0 } else { 0.0 };
+            items.push((*track, clip, Rect::from_min_max(Pos2::new(whole.left(), top), Pos2::new(whole.right(), top + height - gap))));
         }
     }
     items
-}
-
-/// Where an item in track `row`'s lane is drawn. In a closed folder each track
-/// that has items gets a strip of the lane, in the order of the list, so that
-/// tracks playing at the same time do not cover each other.
-pub(super) fn lane_item_rect(view: &View, project: &Project, row: usize, item: ClipId) -> Option<Rect> {
-    let items = lane_items(project, row);
-    let owner = items.iter().find(|(_, id)| *id == item)?.0;
-    let whole = clip_rect(view, row, project.clip(item)?);
-    // The tracks with items, each once: they come one track after another.
-    let mut owners: Vec<TrackId> = items.iter().map(|(track, _)| *track).collect();
-    owners.dedup();
-    let place = owners.iter().position(|&t| t == owner)?;
-    let height = whole.height() / owners.len() as f32;
-    let top = whole.top() + height * place as f32;
-    let gap = if place + 1 < owners.len() { 1.0 } else { 0.0 };
-    Some(Rect::from_min_max(Pos2::new(whole.left(), top), Pos2::new(whole.right(), top + height - gap)))
 }
 
 /// Calls off a box being drawn and brings back the selection from before it.
@@ -517,15 +521,15 @@ pub(super) fn cancel_box(app: &mut App) -> bool {
 /// The topmost clip under the pointer, with the zone hit.
 fn hit_test(view: &View, project: &Project, pointer: Pos2) -> Option<(ClipId, Zone)> {
     let row = usize::try_from(view.row_at(pointer.y)).ok()?;
-    let track = project.tracks.get(row)?;
-    track.clips.iter().rev().find_map(|clip| {
-        let rect = clip_rect(view, row, clip);
+    drawn_items(view, project, row).into_iter().rev().find_map(|(_, clip, rect)| {
         rect.contains(pointer).then(|| {
             // Fades an older version left on a MIDI item are not heard.
             let fades = if clip.is_midi() && !clip.fades_notes { 0.0 } else { view.zoom };
             let zone = zone_at(rect, pointer, (clip.fade_in * fades) as f32, (clip.fade_out * fades) as f32);
-            // A MIDI item has no volume to drag.
+            // A MIDI item has no volume to drag, and a strip too low for a name
+            // has room for its edges alone.
             let zone = match zone {
+                Zone::Gain | Zone::FadeIn | Zone::FadeOut if rect.height() < STRIP => zone_at(rect, rect.center(), 0.0, 0.0),
                 Zone::Gain if clip.is_midi() => Zone::Body,
                 zone => zone,
             };
@@ -968,7 +972,7 @@ fn lanes_input(app: &mut App, ui: &mut Ui, rect: Rect) {
             Some((clip, _)) if app.session.project.clip(clip).is_some_and(|c| c.is_midi()) => {
                 super::piano::open(app, clip);
             }
-            Some((clip, _)) => app.properties = Some(clip),
+            Some((clip, _)) => inspector::open_item(app, clip),
             None if row_track.is_none() => {
                 app.session.add_track();
             }
@@ -1040,12 +1044,16 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         if with_key(app, ui, "Delete", Action::Delete) {
             app.session.delete_selection();
         }
-        let takes = app.session.takes_track().is_some();
-        let line = controls::menu_item(ui, "Turn into takes", "", takes);
-        if line {
-            take_lanes::turn_into_takes(app);
-        }
         ui.separator();
+        let midi = app.session.project.clip(clip).is_some_and(|c| c.is_midi());
+        if midi {
+            if item(ui, "Edit notes...") {
+                super::piano::open(app, clip);
+            }
+        } else {
+            ui.menu_button("Speed and pitch", |ui| speed_menu(app, ui, clip));
+            stretch_markers::item_menu(app, ui, clip);
+        }
         if item(ui, "Reset item volume") {
             app.session.begin("Reset item volume");
             if let Some(c) = app.session.project.clip_mut(clip) {
@@ -1056,17 +1064,12 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
             app.session.begin("Remove fades");
             app.session.project.set_clip_fades(clip, Some(0.0), Some(0.0));
         }
-        let midi = app.session.project.clip(clip).is_some_and(|c| c.is_midi());
-        if midi {
-            if item(ui, "Edit notes...") {
-                super::piano::open(app, clip);
-            }
-        } else {
-            ui.menu_button("Speed and pitch", |ui| speed_menu(app, ui, clip));
-            stretch_markers::item_menu(app, ui, clip);
+        if controls::menu_item(ui, "Turn into takes", "", app.session.takes_track().is_some()) {
+            take_lanes::turn_into_takes(app);
         }
-        if with_key(app, ui, "Item properties...", Action::Properties) {
-            app.properties = Some(clip);
+        ui.separator();
+        if with_key(app, ui, "Item settings", Action::Properties) {
+            inspector::open_item(app, clip);
         }
     } else {
         if with_key(app, ui, "Import audio files...", Action::Import) {
@@ -1097,12 +1100,16 @@ fn speed_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
     ui.separator();
     let normal = !current.is_stretched();
     if ui.add_enabled(!normal, egui::Button::new("Normal speed and pitch")).clicked() {
-        app.session.begin("Reset speed and pitch");
-        app.session.project.set_clip_speed(clip, 1.0);
-        app.session.project.set_clip_pitch(clip, 0.0);
-        app.session.project.clear_stretch_markers(clip);
+        normal_speed(app, clip);
         ui.close();
     }
+}
+
+pub(super) fn normal_speed(app: &mut App, clip: ClipId) {
+    app.session.begin("Reset speed and pitch");
+    app.session.project.set_clip_speed(clip, 1.0);
+    app.session.project.set_clip_pitch(clip, 0.0);
+    app.session.project.clear_stretch_markers(clip);
 }
 
 /// Speed and pitch rows for a two-column grid.
@@ -1309,15 +1316,21 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
                 let target = app.snapped(primary_start + (time - anchor_time), free);
                 let earliest = origins.iter().map(|o| o.2).fold(f64::MAX, f64::min);
                 let shift = (target - primary_start).max(-earliest);
-                let rows = app.session.project.tracks.len() as isize;
-                let top = origins.iter().map(|o| o.1 as isize).min().unwrap_or(0);
-                let bottom = origins.iter().map(|o| o.1 as isize).max().unwrap_or(0);
+                // Counted in the lanes that show. An item of a track hidden in
+                // a closed folder is in the folder's lane.
+                let lanes: Vec<usize> = (0..app.session.project.tracks.len()).filter(|&i| !app.view.is_hidden(i)).collect();
+                let lane_of = |row: isize| lanes.iter().rposition(|&i| i as isize <= row).unwrap_or(0) as isize;
+                // Below the last track, the pointer is that much further down.
+                let past = |row: isize| (row - app.session.project.tracks.len() as isize + 1).max(0);
+                let top = origins.iter().map(|o| lane_of(o.1 as isize)).min().unwrap_or(0);
+                let bottom = origins.iter().map(|o| lane_of(o.1 as isize)).max().unwrap_or(0);
+                let pulled = lane_of(row) + row.min(0) + past(row) - lane_of(*anchor_row) - past(*anchor_row);
                 // The whole selection stays within the existing tracks.
-                let move_rows = (row - anchor_row).clamp(-top, (rows - 1 - bottom).max(-top));
+                let move_lanes = pulled.clamp(-top, (lanes.len() as isize - 1 - bottom).max(-top));
                 for &(id, from_row, start) in origins {
-                    let to = (from_row as isize + move_rows) as usize;
-                    // Items do not land on tracks hidden in a closed folder.
-                    let to = if app.view.is_hidden(to) { from_row } else { to };
+                    // Moved in time only, an item stays on its own track.
+                    let to = if move_lanes == 0 { Some(from_row) } else { lanes.get((lane_of(from_row as isize) + move_lanes) as usize).copied() };
+                    let Some(to) = to else { continue };
                     if let Some(track) = app.session.project.tracks.get(to).map(|t| t.id) {
                         app.session.project.move_clip(id, track, start + shift);
                     }
@@ -1375,7 +1388,7 @@ fn update_drag(app: &mut App, ui: &Ui, pointer: Pos2, free: bool) {
 /// Calls `line(time, is_bar, bar_index)` for every grid line in view.
 fn for_grid_lines(app: &App, mut line: impl FnMut(f64, bool, i64)) {
     let project = &app.session.project;
-    if project.has_tempo_changes() {
+    if project.has_uneven_beats() {
         return tempo::grid_lines(app, MIN_GRID_SPACING, line);
     }
     let (view, bar) = (&app.view, project.bar_seconds());
@@ -1429,18 +1442,36 @@ fn paint_ruler(app: &App, ui: &Ui, rect: Rect) {
     };
     rail(rect.left(), rect.right(), t.rail);
 
+    let bar_number = |x: f32, bar: i64| {
+        let place = Pos2::new(x + 5.0, rect.top() + 27.0);
+        painter.text(place, Align2::LEFT_CENTER, (bar + 1).to_string(), theme::medium(12.0), t.bar_major)
+    };
+    // A bar where the time signature changes always says so.
+    let mut signatures: Vec<f32> = Vec::new();
+    for change in &project.signature_changes {
+        let x = app.view.x(project.seconds_at_bar(f64::from(change.bar)));
+        let crowded = signatures.last().is_some_and(|last| x - last < 52.0);
+        if x < rect.left() - 60.0 || x > rect.right() || crowded {
+            continue;
+        }
+        signatures.push(x);
+        let number = bar_number(x, i64::from(change.bar));
+        let words = format!("{}/{}", change.signature.numerator, change.signature.denominator);
+        painter.text(Pos2::new(number.right() + 7.0, rect.top() + 27.0), Align2::LEFT_CENTER, words, theme::semibold(12.0), t.violet_text);
+    }
+
     let mut last_label = f32::NEG_INFINITY;
     for_grid_lines(app, |time, is_bar, bar| {
         let x = app.view.x(time);
+        if signatures.iter().any(|&s| x > s - 96.0 && x < s + 56.0) {
+            if is_bar && signatures.iter().all(|&s| x < s - 12.0 || x > s + 50.0) && x - last_label >= 74.0 {
+                painter.circle_filled(Pos2::new(x + 5.0, rect.top() + 27.0), 1.5, t.bar_minor);
+            }
+            return;
+        }
         if is_bar && x - last_label >= 96.0 {
             last_label = x;
-            let number = painter.text(
-                Pos2::new(x + 5.0, rect.top() + 27.0),
-                Align2::LEFT_CENTER,
-                (bar + 1).to_string(),
-                theme::medium(12.0),
-                t.bar_major,
-            );
+            let number = bar_number(x, bar);
             painter.text(
                 Pos2::new(number.right().max(x + 20.0) + 7.0, rect.top() + 27.5),
                 Align2::LEFT_CENTER,
@@ -1577,18 +1608,13 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
         let base = if track.mute { muted(base) } else { base };
         paint_takes(app, &painter, rect, row, track, base);
         // A closed folder shows its tracks' items too, each in its own colour.
-        for (owner, clip) in lane_items(project, row) {
-            let Some(owner) = project.track(owner) else { continue };
-            let Some(clip) = owner.clips.iter().find(|c| c.id == clip) else { continue };
+        for (owner, clip, bounds) in drawn_items(view, project, row) {
             let base = if owner.id == track.id {
                 base
             } else {
                 let color = theme::color(owner.color);
                 if owner.mute || track.mute { muted(color) } else { color }
             };
-            // Only a closed folder's lane is shared.
-            let shared = track.folder && track.collapsed;
-            let bounds = if shared { lane_item_rect(view, project, row, clip.id) } else { None }.unwrap_or_else(|| clip_rect(view, row, clip));
             if !bounds.intersects(rect) {
                 continue;
             }
@@ -1627,7 +1653,10 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
             );
             let corner = CornerRadius::same(CLIP_RADIUS.min(area.width() / 2.0) as u8);
             painter.rect_filled(area, corner, t.red.gamma_multiply(0.24));
-            painter.rect_stroke(area, corner, Stroke::new(1.5, t.red), StrokeKind::Inside);
+            live_takes::paint(app, &painter, top, track, base);
+            live_takes::outline(&painter, area);
+        } else {
+            live_takes::paint(app, &painter, top, track, base);
         }
     }
 
@@ -1638,7 +1667,7 @@ fn paint_lanes(app: &App, ui: &Ui, rect: Rect) {
 
     if project.content_end() == 0.0 && app.recording_from.is_none() {
         let (import, record) = (app.keys.text(Action::Import), app.keys.text(Action::Record));
-        let import = if import.is_empty() { "use File > Insert".into() } else { format!("press {import} to import") };
+        let import = if import.is_empty() { "choose File > Import audio files".into() } else { format!("press {import} to import") };
         let record = if record.is_empty() { "the record button".into() } else { format!("press {record}") };
         painter.text(
             rect.center(),
@@ -1716,6 +1745,82 @@ fn fade_level(clip: &Clip, at: f64) -> f32 {
     level as f32
 }
 
+/// Where an item's waveform goes inside it: under its name.
+pub(super) fn wave_area(bounds: Rect) -> Rect {
+    // One of several tracks sharing a closed folder's lane: too low for a name.
+    let strip = bounds.height() < STRIP;
+    // Low lanes, such as takes, have less room for the name.
+    let header = if strip {
+        1.0
+    } else if bounds.height() < 60.0 {
+        CLIP_HEADER - 5.0
+    } else {
+        CLIP_HEADER
+    };
+    let foot = if strip { 1.0 } else { 6.0 };
+    let side = if bounds.width() > 24.0 { 5.0 } else { 1.0 };
+    Rect::from_min_max(
+        Pos2::new(bounds.left() + side, bounds.top() + header),
+        Pos2::new(bounds.right() - side, bounds.bottom() - foot),
+    )
+}
+
+/// Draws a waveform in `wave`, a lane for each channel. `look` gives the
+/// lowest and highest value and the brightness of a channel in the column of
+/// pixels at `x`, or nothing where there is no audio.
+pub(super) fn paint_wave(
+    painter: &egui::Painter,
+    wave: Rect,
+    visible: Rect,
+    channels: usize,
+    base: Color32,
+    mut look: impl FnMut(usize, f32) -> Option<(f32, f32, f32)>,
+) {
+    let lane = wave.height() / channels as f32;
+    let colors = theme::WaveColors::new(base);
+    let mut mesh = egui::Mesh::default();
+    // One mesh of thin columns: a shape per pixel column costs far more to
+    // lay out on every frame. Each column runs from a dark core on the centre
+    // line to a tip whose colour says how bright that moment sounds: low notes
+    // stay deep, high ones glow.
+    let columns = (visible.width().max(0.0) as usize + 1) * channels;
+    mesh.reserve_triangles(columns * 4);
+    mesh.reserve_vertices(columns * 6);
+    // Eased from column to column so the colour flows, not flickers.
+    let mut glow = vec![None::<f32>; channels];
+    let mut x = visible.left().floor();
+    while x < visible.right() {
+        for (channel, eased) in glow.iter_mut().enumerate() {
+            let Some((low, high, bright)) = look(channel, x) else { continue };
+            let bright = match *eased {
+                Some(was) => was + (bright - was) * 0.35,
+                None => bright,
+            };
+            *eased = Some(bright);
+            let middle = wave.top() + lane * (channel as f32 + 0.5);
+            let half = lane * 0.47;
+            let (top, foot) = (high.clamp(-1.0, 1.0), low.clamp(-1.0, 1.0));
+            let y_high = middle - top * half;
+            let y_low = (middle - foot * half).max(y_high + 1.0);
+            // Louder tips glow a little more too.
+            let loud = top.max(-foot);
+            let tip = colors.at(0.3 + 0.55 * bright + 0.1 * loud);
+            let core = theme::mix(colors.deep, tip, 0.55);
+            let start = mesh.vertices.len() as u32;
+            for (y, color) in [(y_high, tip), (middle.clamp(y_high, y_low), core), (y_low, tip)] {
+                mesh.colored_vertex(Pos2::new(x, y), color);
+                mesh.colored_vertex(Pos2::new(x + 1.0, y), color);
+            }
+            for row in [start, start + 2] {
+                mesh.add_triangle(row, row + 1, row + 3);
+                mesh.add_triangle(row, row + 3, row + 2);
+            }
+        }
+        x += 1.0;
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_clip(
     painter: &egui::Painter,
@@ -1733,85 +1838,34 @@ fn paint_clip(
 ) {
     let t = theme::c();
     // One of several tracks sharing a closed folder's lane: too low for a name.
-    let strip = bounds.height() < 34.0;
+    let strip = bounds.height() < STRIP;
     let radius = CLIP_RADIUS.min(bounds.width() / 2.0).min(bounds.height() / if strip { 4.0 } else { 2.0 });
     let body = |rest: f32, chosen: f32| theme::mix(t.island, base, rest + (chosen - rest) * lit);
     controls::gradient_round(painter, bounds, radius, body(0.24, 0.36), body(0.16, 0.27));
-    // Low lanes, such as takes, have less room for the name.
-    let header = if strip {
-        1.0
-    } else if bounds.height() < 60.0 {
-        CLIP_HEADER - 5.0
-    } else {
-        CLIP_HEADER
-    };
-    let foot = if strip { 1.0 } else { 6.0 };
-    let side = if bounds.width() > 24.0 { 5.0 } else { 1.0 };
-    let wave = Rect::from_min_max(
-        Pos2::new(bounds.left() + side, bounds.top() + header),
-        Pos2::new(bounds.right() - side, bounds.bottom() - foot),
-    );
+    let wave = wave_area(bounds);
+    let header = wave.top() - bounds.top();
     let visible = wave.intersect(painter.clip_rect());
     match media {
         _ if clip.is_midi() => paint_notes(painter, view, wave, visible, base, clip),
         Some(media) => {
             let rate = f64::from(media.audio.sample_rate());
             let channels = media.audio.channel_count();
-            let lane = wave.height() / channels as f32;
             let gain = db_to_gain(clip.gain_db);
-            let colors = theme::WaveColors::new(base);
-            let mut mesh = egui::Mesh::default();
-            // One mesh of thin columns: a shape per pixel column costs far
-            // more to lay out on every frame. Each column runs from a dark
-            // core on the centre line to a tip whose colour says how bright
-            // that moment sounds: low notes stay deep, high ones glow.
-            let columns = (visible.width().max(0.0) as usize + 1) * channels;
-            mesh.reserve_triangles(columns * 4);
-            mesh.reserve_vertices(columns * 6);
-            // Eased from column to column so the colour flows, not flickers.
-            let mut glow = vec![None::<f32>; channels];
-            let mut x = visible.left().floor();
-            while x < visible.right() {
+            paint_wave(painter, wave, visible, channels, base, |channel, x| {
                 let from = (view.time(x) - clip.start).max(0.0);
                 let to = (view.time(x + 1.0) - clip.start).min(clip.length);
-                if to > from {
-                    let level = gain * fade_level(clip, (from + to) / 2.0);
-                    let (start, end) = if clip.stretch_markers.is_empty() {
-                        ((clip.offset + from * clip.speed) * rate, (clip.offset + to * clip.speed) * rate)
-                    } else {
-                        (clip.source_time(clip.start + from) * rate, clip.source_time(clip.start + to) * rate)
-                    };
-                    for (channel, eased) in glow.iter_mut().enumerate() {
-                        let (low, high) = media.peaks.range(&media.audio, channel, start, end);
-                        let bright = media.peaks.brightness(channel, start, end);
-                        let bright = match *eased {
-                            Some(was) => was + (bright - was) * 0.35,
-                            None => bright,
-                        };
-                        *eased = Some(bright);
-                        let middle = wave.top() + lane * (channel as f32 + 0.5);
-                        let half = lane * 0.47;
-                        let (top, foot) = ((high * level).clamp(-1.0, 1.0), (low * level).clamp(-1.0, 1.0));
-                        let y_high = middle - top * half;
-                        let y_low = (middle - foot * half).max(y_high + 1.0);
-                        // Louder tips glow a little more too.
-                        let loud = top.max(-foot);
-                        let tip = colors.at(0.3 + 0.55 * bright + 0.1 * loud);
-                        let core = theme::mix(colors.deep, tip, 0.55);
-                        let start = mesh.vertices.len() as u32;
-                        for (y, color) in [(y_high, tip), (middle.clamp(y_high, y_low), core), (y_low, tip)] {
-                            mesh.colored_vertex(Pos2::new(x, y), color);
-                            mesh.colored_vertex(Pos2::new(x + 1.0, y), color);
-                        }
-                        for row in [start, start + 2] {
-                            mesh.add_triangle(row, row + 1, row + 3);
-                            mesh.add_triangle(row, row + 3, row + 2);
-                        }
-                    }
+                if to <= from {
+                    return None;
                 }
-                x += 1.0;
-            }
-            painter.add(egui::Shape::mesh(mesh));
+                let level = gain * fade_level(clip, (from + to) / 2.0);
+                let (start, end) = if clip.stretch_markers.is_empty() {
+                    ((clip.offset + from * clip.speed) * rate, (clip.offset + to * clip.speed) * rate)
+                } else {
+                    (clip.source_time(clip.start + from) * rate, clip.source_time(clip.start + to) * rate)
+                };
+                let (low, high) = media.peaks.range(&media.audio, channel, start, end);
+                Some((low * level, high * level, media.peaks.brightness(channel, start, end)))
+            });
         }
         None => {
             painter.with_clip_rect(visible).text(

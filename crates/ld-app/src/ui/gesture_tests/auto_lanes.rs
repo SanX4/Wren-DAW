@@ -28,8 +28,17 @@ fn pan_knob(h: &Harness, row: usize) -> Pos2 {
     h.widgets("Pan").into_iter().find(|p| p.x < lanes && (top..bottom).contains(&p.y)).expect("a pan knob")
 }
 
-fn writing_button(h: &Harness) -> Pos2 {
-    h.widgets("Write automation while playing")[0]
+/// Switches writing on from the Options menu, or off in the dock.
+fn switch_writing(h: &mut Harness) {
+    if h.app.auto_write {
+        h.click(h.widgets("Stop writing automation")[0]);
+    } else {
+        h.click(h.widgets("Options")[0]);
+        h.settle();
+        h.click(h.widgets("Write automation while playing")[0]);
+        h.key(Key::Escape);
+    }
+    h.settle();
 }
 
 #[test]
@@ -49,7 +58,7 @@ fn moves_while_playing_are_written_only_once_switched_on_as_one_step_a_pass() {
     let fader = h.app.session.project.track(first).unwrap().volume_db;
     assert!(fader < -1.0, "{fader}");
 
-    h.click(writing_button(&h));
+    switch_writing(&mut h);
     assert!(h.app.auto_write);
     assert_eq!(h.widgets("Writing automation").len(), 1, "it says so while on");
 
@@ -88,7 +97,7 @@ fn moves_while_playing_are_written_only_once_switched_on_as_one_step_a_pass() {
     let (from, to) = (fader_at(&h, 0, 0.5), fader_at(&h, 0, 0.75));
     slow_drag(&mut h, from, to, 4);
     assert!(h.app.session.project.envelope(Some(first), &AutoTarget::Volume).is_none());
-    h.click(writing_button(&h));
+    switch_writing(&mut h);
     assert!(!h.app.auto_write);
 }
 
@@ -335,4 +344,48 @@ fn a_stopped_fader_shows_what_it_changes() {
     run(&mut h, 3);
     let playing = super::super::auto_write::heard_volume(&h.app, Some(first), 0.0);
     assert!((playing + 12.0).abs() < 0.1, "what the lane plays, as moving it writes that: {playing}");
+}
+
+#[test]
+fn a_click_in_a_mute_lane_mutes_from_there_on() {
+    let (mut h, first, ..) = Harness::new();
+    h.app.view.auto_shown.insert((Some(first), AutoTarget::Mute));
+    h.settle();
+    let lane = |h: &Harness, time: f64, up: bool| {
+        let top = h.app.view.auto_top(0, 0);
+        Pos2::new(h.app.view.x(time), top + h.app.view.take_height() * if up { 0.2 } else { 0.8 })
+    };
+    h.click(lane(&h, 2.0, true));
+    let track = |h: &Harness| h.app.session.project.track(first).unwrap().clone();
+    assert!(!track(&h).muted_at(1.9) && track(&h).muted_at(2.1), "{:?}", track(&h).automation);
+    h.click(lane(&h, 3.0, false));
+    assert!(track(&h).muted_at(2.9) && !track(&h).muted_at(3.1), "{:?}", track(&h).automation);
+    assert!(!track(&h).mute, "the button is left alone");
+    h.ctrl(Key::Z);
+    h.ctrl(Key::Z);
+    assert!(track(&h).automation.is_empty(), "each click is one step");
+}
+
+#[test]
+fn mute_clicked_while_playing_is_written_until_it_is_clicked_again() {
+    let (mut h, first, ..) = Harness::new();
+    h.app.auto_write = true;
+    h.app.session.cursor = 1.0;
+    h.settle();
+    h.key(Key::Space);
+    run(&mut h, 20);
+    let on = h.app.position();
+    super::super::tracks::set_bit(&mut h.app, first, super::super::controls::Bit::Mute, true);
+    run(&mut h, 30);
+    let off = h.app.position();
+    super::super::tracks::set_bit(&mut h.app, first, super::super::controls::Bit::Mute, false);
+    run(&mut h, 20);
+    h.key(Key::Space);
+    run(&mut h, 3);
+    let track = h.app.session.project.track(first).unwrap();
+    assert!(!track.mute, "the button itself stays as it was");
+    assert!(!track.muted_at(on - 0.05) && track.muted_at((on + off) / 2.0) && !track.muted_at(off + 0.1), "{:?}", track.automation);
+    assert!(track.automation[0].steps);
+    h.ctrl(Key::Z);
+    assert!(h.app.session.project.track(first).unwrap().automation.is_empty(), "one step");
 }

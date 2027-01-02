@@ -74,11 +74,11 @@
   instrument; a track hears all of them or the one chosen for it. A recording
   without any note makes no item, and a time round a loop without any note
   makes no take. A `.mid` file's tempo changes set when its notes play; an
-  empty project takes its tempo and tempo changes. A MIDI item's fades make the
+  empty project takes its tempo, its tempo changes and its time signatures. A MIDI item's fades make the
   notes that start in them softer, and a note already sounding keeps its level.
   MIDI items can be stretched but not pitch-shifted. In items made with version
   0.11 or earlier, a note that starts before the item's start is not heard
-  unless that is switched on in **Item properties**.
+  unless that is switched on in the sidebar's **Item** tab.
 - The sampler plays files of up to a minute each. It does not crossfade between
   layers, zones or the ends of a loop, and always plays the same file for the
   same key and velocity. Files are added one at a time. No VST2.
@@ -88,9 +88,9 @@
   **Follow tempo changes** is ticked for it; an audio item then changes speed
   as a whole, so a tempo change inside it is met only at its ends. Until its
   new version is made, an item plays a quick version in time but at another
-  pitch, and an item played from disk is silent.
-- Tempo changes are steps: the tempo does not rise or fall gradually. The time
-  signature is the same through the whole song.
+  pitch.
+- A change of time signature starts at a bar line. A gradual tempo change moves
+  evenly in time from the change before it, or from the start of the song.
 - A project holds one practice song; each song gets a project of its own, and
   the **Songs** menu lists the last 200. A loop is at least a tenth of a second
   long, and a song keeps up to 99 loops. Opening a song sets the timeline's
@@ -100,14 +100,15 @@
   recorded. If Wren crashes while recording with it, the recording is kept but
   is cut into takes by one loop length. A project with a practice song is saved
   in a newer file format, which earlier versions of Wren refuse to open.
-- Renaming, inserting a track and automation work on one track even with several
-  selected. The balance of a group pulled all the way down is kept only while
+- Automation points are drawn on one track at a time; a finished line can be
+  copied to the other selected tracks. The balance of a group pulled all the way down is kept only while
   Wren is open and the project is not changed for another.
-- The items of a closed folder's tracks are shown in its lane but cannot be
-  selected, moved or edited there.
-- Mute and solo cannot be automated, nor can a send's pan. With **Points move
-  with items** on, points go with items that are dragged, and to another track
-  only those of volume and pan. A setting glides to a new value over a few
+- In a closed folder's lane, items drawn too low for a name have no handles for
+  fades and volume; the sidebar's **Item** tab sets those. An item dragged out
+  of a closed folder goes to the track it is dropped on, and one dropped on a
+  closed folder goes to the folder's own track.
+- With **Points move with items** on, points go with items that are dragged, and
+  to another track only those of volume, pan, mute and solo. A setting glides to a new value over a few
   milliseconds, as it does when a fader moves. A plugin is given an automated
   setting every 64 samples.
 - A setting moved in a plugin's window while automation is written goes into
@@ -139,13 +140,15 @@
   or 4.1 hours of 24-bit stereo at 48 kHz; FLAC and MP3 have no such limit. Wren
   plays in mono or stereo.
 - ASIO uses one driver for both input and output. A driver that stops asking for
-  audio is started again at most three times a minute; Windows audio is not
-  restarted by itself.
+  audio is started again at most three times a minute, and so is Windows audio
+  that stops. After that, **Apply** in Audio settings starts it.
 - MP3 export uses the encoder that comes with Windows. Windows N editions need
   Microsoft's Media Feature Pack for it; WAV and FLAC export work without it.
 - In exclusive mode Wren plays at a rate and sample format the device itself
   accepts. If the device is busy or does not allow exclusive mode, Wren says so
-  and plays nothing rather than switching to shared mode. An unplugged device is
-  opened again when it comes back, if it was chosen by name and stayed away long
-  enough for Wren to see it gone, about two seconds.
+  and plays nothing rather than switching to shared mode.
+- A Windows device chosen by name that is unplugged while Wren runs is waited
+  for, and nothing plays until it is back. With the system default, Wren plays
+  through the device Windows gives instead. A device that is there but does not
+  open is tried five times in about half a minute.
 - Windows only.

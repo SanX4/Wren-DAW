@@ -277,6 +277,7 @@ pub static OPS: &[Op] = &[
         inputs: &[
             needed("bpm", Kind::Number { least: 20.0, most: 400.0, unit: "BPM" }, "Quarter notes in a minute"),
             may("from", Kind::Time, "A tempo change from here on; the tempo at the start without it"),
+            may("gradual", Kind::Flag, "With from: the tempo moves there little by little from the change before it. false without it"),
         ],
         gives: "-",
         errors: &[],
@@ -294,14 +295,24 @@ pub static OPS: &[Op] = &[
     Op {
         name: "project.set_time_signature",
         tool: Tool::Edit,
-        does: "Sets the beats in a bar",
+        does: "Sets the beats in a bar, from the start or from a bar on",
         inputs: &[
             needed("beats", Kind::Whole { least: 1, most: 32 }, "The upper number"),
             needed("unit", Kind::Choice(&["1", "2", "4", "8", "16", "32"]), "The lower number"),
+            may("from", Kind::Time, "A change from the bar line nearest here on; the signature at the start without it"),
         ],
         gives: "-",
         errors: &[],
-        example: r#"{"do": "project.set_time_signature", "beats": 6, "unit": 8}"#,
+        example: r#"{"do": "project.set_time_signature", "beats": 6, "unit": 8, "from": {"bar": 9}}"#,
+    },
+    Op {
+        name: "project.remove_time_signature_change",
+        tool: Tool::Edit,
+        does: "Takes away a change of time signature, so the one before it goes on",
+        inputs: &[needed("at", Kind::Time, "Where it is")],
+        gives: "-",
+        errors: &["not_found"],
+        example: r#"{"do": "project.remove_time_signature_change", "at": {"bar": 9}}"#,
     },
     Op {
         name: "history.undo",

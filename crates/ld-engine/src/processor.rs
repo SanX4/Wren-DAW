@@ -83,8 +83,9 @@ struct CountIn {
     /// Frames of it heard so far.
     done: usize,
     total: usize,
-    /// At the tempo where playing starts.
-    samples_per_beat: f64,
+    beats: u32,
+    /// The beats it clicks, from its start.
+    pace: Steady,
 }
 
 /// Things the audio thread is done with, returned so the UI thread frees them.
@@ -336,10 +337,13 @@ impl Processor {
     /// Has the clicks of the count-in go before what is about to start.
     fn begin_count_in(&mut self) {
         if self.graph.count_in_bars > 0 {
-            let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar);
-            let samples_per_beat = self.graph.beats.at(self.position as f64).samples_per_beat;
-            let total = (beats * samples_per_beat).round().max(1.0) as usize;
-            self.count_in = Some(CountIn { done: 0, total, samples_per_beat });
+            // At the tempo and in the time signature where playing starts.
+            let here = self.graph.beats.at(self.position as f64);
+            let samples_per_beat = here.samples_per_beat * here.bpm / here.bpm_at(self.position as f64);
+            let beats = self.graph.count_in_bars * here.meter.signature.numerator.max(1);
+            let total = (f64::from(beats) * samples_per_beat).round().max(1.0) as usize;
+            let pace = Steady { sample: 0.0, beat: 0.0, samples_per_beat, quarter: 0.0, faster: 0.0, ..*here };
+            self.count_in = Some(CountIn { done: 0, total, beats, pace });
         }
     }
 
@@ -371,9 +375,10 @@ impl Processor {
         let soon = self.position + (START_SECONDS * f64::from(self.sample_rate)) as i64;
         self.graph.tracks.iter().flat_map(|t| &t.clips).all(|clip| {
             let Some(stream) = &clip.stream else { return true };
-            let first = (self.position.max(clip.start) + clip.source_delta).max(0);
-            let end = (soon.min(clip.end) + clip.source_delta).min(clip.media.audio.frames() as i64);
-            first >= end || stream.holds(first as usize, end as usize)
+            let frames = clip.media.audio.frames();
+            clip.readings()
+                .filter_map(|reading| reading.frames(self.position, soon, frames))
+                .all(|(first, end)| stream.holds(first, end))
         })
     }
 
@@ -425,8 +430,7 @@ impl Processor {
         self.shared.plugin_latency.store(self.graph.latency as u64, Relaxed);
         self.shared.playing.store(self.playing && !self.stopping, Release);
         let beat = self.count_in.as_ref().map_or(0, |count| {
-            let beats = f64::from(self.graph.count_in_bars * self.graph.beats_per_bar).max(1.0);
-            (count.done as f64 / (count.total as f64 / beats)) as u32 + 1
+            (count.done as f64 / (count.total as f64 / f64::from(count.beats.max(1)))) as u32 + 1
         });
         self.shared.count_in_beat.store(beat, Release);
     }
@@ -818,7 +822,7 @@ impl Processor {
         if rolling && self.graph.metronome {
             let heard = self.position - self.graph.latency as i64;
             let beats = &self.graph.beats;
-            add_click(|t| *beats.at(t), self.graph.beats_per_bar, self.sample_rate, heard, left, right, &self.envelope[..frames]);
+            add_click(|t| *beats.at(t), self.sample_rate, heard, left, right, &self.envelope[..frames]);
         }
         // The practice click ignores the transport and plugin delay: it is
         // what the player follows, so it goes out as soon as possible.
@@ -826,8 +830,7 @@ impl Processor {
         if let Some(count) = &self.count_in {
             // As late as plugins make the song, so that it comes in on the beat.
             let heard = count.done as i64 - self.graph.latency as i64;
-            let steady = Steady { sample: 0.0, beat: 0.0, samples_per_beat: count.samples_per_beat, quarter: 0.0, bpm: 0.0 };
-            add_click(|_| steady, self.graph.beats_per_bar, self.sample_rate, heard, left, right, &ALWAYS[..frames]);
+            add_click(|_| count.pace, self.sample_rate, heard, left, right, &ALWAYS[..frames]);
         }
     }
 
@@ -838,15 +841,18 @@ impl Processor {
 
     /// What effects are told about the block that starts at `position`.
     fn transport_at(&self, position: i64) -> Transport {
-        let (numerator, denominator) = self.graph.time_signature;
         let rate = 60.0 * f64::from(self.sample_rate);
+        let steady = self.graph.beats.at(position as f64);
         let (quarters, tempo_bpm) = if self.graph.beats.is_constant() {
             (position as f64 * self.graph.tempo_bpm / rate, self.graph.tempo_bpm)
         } else {
-            let steady = self.graph.beats.at(position as f64);
-            (steady.quarter + (position as f64 - steady.sample) * steady.bpm / rate, steady.bpm)
+            (steady.quarter_of(position as f64, rate), steady.bpm_at(position as f64))
         };
-        let bar = f64::from(numerator) * 4.0 / f64::from(denominator);
+        let (numerator, denominator) = (steady.meter.signature.numerator.max(1), steady.meter.signature.denominator.max(1));
+        // Whole bars since the time signature began. A hair before a bar line,
+        // from rounding, counts as on it.
+        let bar = steady.meter.signature.quarters_per_bar();
+        let bars = ((quarters - steady.meter.quarters) / bar + if self.graph.beats.is_constant() { 0.0 } else { 1e-9 }).floor();
         Transport {
             playing: self.rolling() && !self.stopping,
             recording: self.shared.capturing.load(Relaxed),
@@ -855,7 +861,8 @@ impl Processor {
             denominator,
             sample: position,
             quarters,
-            bar_start_quarters: (quarters / bar).floor() * bar,
+            bar_start_quarters: steady.meter.quarters + bars * bar,
+            bar: steady.meter.bar + bars as i64,
         }
     }
 }
@@ -874,8 +881,7 @@ fn add_clip(
     offline: bool,
 ) -> bool {
     if !clip.quick.is_empty() {
-        add_quick(clip, position, limit, left, right, envelope);
-        return true;
+        return add_quick(clip, position, limit, left, right, envelope, from_disk);
     }
     let frames = left.len() as i64;
     // The part of this block the clip covers and the source can supply.
@@ -931,25 +937,62 @@ fn clip_gain(clip: &ClipNode, t: i64, envelope: f32) -> f32 {
 }
 
 /// Adds a quick version of a clip whose stretched copy is not made yet: the
-/// file in memory, read faster or slower between its samples.
-fn add_quick(clip: &ClipNode, position: i64, limit: i64, left: &mut [f32], right: &mut [f32], envelope: &[f32]) {
-    let Samples::Memory(audio) = &clip.media.audio else { return };
-    let (source_left, source_right) = (audio.left(), audio.right());
-    let last_frame = source_left.len().min(source_right.len()) as f64 - 1.0;
-    let first = position.max(clip.start);
+/// file itself, read faster or slower between its samples. False if part of a
+/// long file could not be had, and was left silent.
+fn add_quick(
+    clip: &ClipNode,
+    position: i64,
+    limit: i64,
+    left: &mut [f32],
+    right: &mut [f32],
+    envelope: &[f32],
+    from_disk: &mut Stereo,
+) -> bool {
+    let frames = clip.media.audio.frames();
+    let last_frame = frames as f64 - 1.0;
+    let mut t = position.max(clip.start);
     let last = (position + left.len() as i64).min(clip.end).min(limit);
-    for t in first..last {
-        let piece = clip.quick[clip.quick.partition_point(|p| p.at <= t).max(1) - 1];
-        let at = piece.source + (t - piece.at) as f64 * piece.rate;
-        if !(0.0..last_frame).contains(&at) {
-            continue;
+    let mut found = true;
+    while t < last {
+        let next = clip.quick.partition_point(|p| p.at <= t).max(1);
+        let piece = clip.quick[next - 1];
+        let source_at = |t: i64| piece.source + (t - piece.at) as f64 * piece.rate;
+        let mut until = clip.quick.get(next).map_or(last, |p| p.at.min(last));
+        let (source_left, source_right, base) = match &clip.media.audio {
+            Samples::Memory(audio) => (audio.left(), audio.right(), 0),
+            Samples::Disk(_) => {
+                // As much at a time as there is room for.
+                let room = ((MAX_BLOCK - 3) as f64 / piece.rate) as i64;
+                until = until.min(t + room.max(1));
+                let first = source_at(t).max(0.0) as usize;
+                let end = (source_at(until - 1).max(0.0) as usize + 2).min(frames);
+                let count = end.saturating_sub(first).min(MAX_BLOCK);
+                let (l, r) = (&mut from_disk.left[..count], &mut from_disk.right[..count]);
+                match &clip.stream {
+                    Some(stream) => found &= stream.read(first, l, r),
+                    None => {
+                        l.fill(0.0);
+                        r.fill(0.0);
+                        found = false;
+                    }
+                }
+                (&*l, &*r, first)
+            }
+        };
+        for t in t..until {
+            let at = source_at(t);
+            if !(0.0..last_frame).contains(&at) {
+                continue;
+            }
+            let (index, part) = (at as usize - base, (at.fract()) as f32);
+            let out = (t - position) as usize;
+            let gain = clip_gain(clip, t, envelope[out]);
+            left[out] += (source_left[index] + (source_left[index + 1] - source_left[index]) * part) * gain;
+            right[out] += (source_right[index] + (source_right[index + 1] - source_right[index]) * part) * gain;
         }
-        let (index, part) = (at as usize, (at.fract()) as f32);
-        let out = (t - position) as usize;
-        let gain = clip_gain(clip, t, envelope[out]);
-        left[out] += (source_left[index] + (source_left[index + 1] - source_left[index]) * part) * gain;
-        right[out] += (source_right[index] + (source_right[index + 1] - source_right[index]) * part) * gain;
+        t = until;
     }
+    found
 }
 
 /// Silences `from..to` in a block that starts at `position`, fading out over the
@@ -1066,12 +1109,12 @@ fn smooth(samples: &mut [f32], gain: &mut f32, target: f32, coefficient: f32) {
 fn automate(strip: &mut Strip, sends: &mut [SendNode], position: i64, frames: usize) {
     let Strip { automation, fx, target, .. } = strip;
     let Some(automation) = automation else { return };
-    if automation.volume.is_some() || automation.pan.is_some() {
+    if automation.moves_fader() {
         *target = automation.gains(position);
     }
-    for (index, curve, level_db, pan) in &automation.sends {
-        if let Some(send) = sends.get_mut(*index) {
-            send.target = automation.send_gains(curve, *level_db, *pan, position);
+    for curve in &automation.sends {
+        if let Some(send) = sends.get_mut(curve.place) {
+            send.target = automation.send_gains(curve, position);
         }
     }
     // Every value is in place before an effect is given them, so its first
@@ -1247,7 +1290,6 @@ static ALWAYS: [f32; MAX_BLOCK] = [1.0; MAX_BLOCK];
 /// a pure function of position, so it stays exact across seeks and loops.
 fn add_click(
     beats: impl Fn(f64) -> Steady,
-    beats_per_bar: u32,
     sample_rate: u32,
     position: i64,
     left: &mut [f32],
@@ -1267,7 +1309,7 @@ fn add_click(
         let beat = steady.beat_of(t as f64 + 0.5).floor();
         let since = t - steady.sample_of(beat).round() as i64;
         if (0..length).contains(&since) {
-            let accent = (beat as i64).rem_euclid(i64::from(beats_per_bar)) == 0;
+            let accent = (beat as i64).rem_euclid(i64::from(steady.meter.signature.numerator.max(1))) == 0;
             let frequency = if accent { 1760.0 } else { 1175.0 };
             let x = since as f32 / rate;
             let click = (x * frequency * std::f32::consts::TAU).cos() * (-x / 0.006).exp() * 0.35 * envelope[i];
