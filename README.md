@@ -32,9 +32,11 @@
 <br>
 
 <p align="center">
-  <a href="docs/video/wren-ad.mp4?raw=true"><img src="docs/images/wren-ad.webp" alt="Moving preview of the Wren video: the app flies in, an idea is recorded, takes are combined, the metronome speeds up" width="100%"></a>
+  <a href="docs/video/wren-1.0.mp4?raw=true"><img src="docs/images/wren-1.0.webp" alt="Moving preview of the Wren 1.0 video: a recording's waveform grows as it is played, the sidebar slides between Track, Item and Song, the accent colour changes, and the window slides from Arrange to Practice" width="100%"></a>
   <br>
-  <a href="docs/video/wren-ad.mp4?raw=true"><b>⬇ Download the video with sound</b></a> <sub>(MP4, 31 seconds, 6.4 MB; the app is redrawn for it)</sub>
+  <a href="docs/video/wren-1.0.mp4?raw=true"><b>⬇ Download the Wren 1.0 video with sound</b></a> <sub>(MP4, 38 seconds, 5.3 MB; filmed in the real app)</sub>
+  <br>
+  <sub><a href="docs/video/wren-ad.mp4?raw=true">The first Wren video</a> (MP4, 31 seconds, 6.4 MB; the app is redrawn for it)</sub>
 </p>
 
 <br>
