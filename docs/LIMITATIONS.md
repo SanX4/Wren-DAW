@@ -26,8 +26,8 @@
 - A project's folder cannot be renamed in Windows while a take is recorded in it.
   If you rename the folder of an open project at another time, Wren cannot save
   to the old place and asks you to use **Save as**.
-- Version 0.11 and this one do not see that the other has a project open; two
-  copies of this version do.
+- Versions 0.11 and 1.0 do not see that the other has a project open; two copies
+  of 1.0 do.
 - A crash of Wren can lose the last quarter of a second of changes. Settings that
   a plugin changes without reporting them are read every five seconds while
   nothing sounds and every 30 seconds while something does.

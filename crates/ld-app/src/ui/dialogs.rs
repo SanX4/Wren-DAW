@@ -1,7 +1,7 @@
 //! Dialogs and the file operations behind them.
 
 use super::controls::{self, Btn, name};
-use super::shortcuts::{self, ACTIONS, Keymap, Scope};
+use super::shortcuts::{self, FIXED, Group, Keymap};
 use super::{App, autosave, files, hearing, theme};
 use crate::demo;
 use crate::update::{self, HOME_PAGE};
@@ -1397,38 +1397,6 @@ fn audio_form(app: &mut App, ctx: &egui::Context, mut form: AudioForm) -> Option
     calibrate.then(|| app.begin_calibration())
 }
 
-/// What the mouse does, and the keys that cannot be changed.
-const FIXED_HELP: &[(&str, &str)] = &[
-    ("Ctrl+C, X, V", "Copy, cut, paste at cursor"),
-    ("Esc", "Clear loop selection"),
-    ("Wheel", "Zoom"),
-    ("Alt or Shift + wheel", "Scroll sideways"),
-    ("Ctrl + wheel", "Track height"),
-    ("Ctrl+Alt + wheel", "Scroll tracks"),
-    ("Drag across empty lanes", "Select items in a box (Ctrl adds to the selection)"),
-    ("Drag item", "Move it, with all that are selected (Ctrl copies, Alt slips the audio inside)"),
-    ("Drag item edge", "Trim"),
-    ("Alt + drag item's right edge", "Stretch: same audio, new speed"),
-    ("Drag item top corner", "Fade in or out"),
-    ("Drag item top edge", "Item volume"),
-    ("Drag ruler", "Loop selection"),
-    ("Drag across a take", "Play that part of it"),
-    ("Click a take", "Play all of it there"),
-    ("Drag across track headers", "Select tracks (Ctrl or Shift + click adds more)"),
-    ("Drag a selected track's fader", "Volume of all the selected tracks"),
-    ("Drag a track's name", "Move it, or drop it on a folder"),
-    ("Click an automation lane", "Add a point"),
-    ("Right-click an automation point", "Delete it"),
-    ("Double-click a MIDI item", "Open the piano roll"),
-    ("Piano roll: click", "Add a note (Ctrl+click selects more)"),
-    ("Piano roll: drag a note", "Move it; its right end lengthens it"),
-    ("Piano roll: drag empty space", "Select notes in a box"),
-    ("Piano roll: right-click a note", "Delete it"),
-    ("Piano roll: drag in the velocity lane", "How hard notes play"),
-    ("Shift while dragging", "Ignore snap"),
-    ("Practice: drag the tempo", "Change it quickly"),
-];
-
 fn help(keys: &Keymap, ctx: &egui::Context) -> Option<Dialog> {
     let mut close = false;
     let mut change = false;
@@ -1436,27 +1404,28 @@ fn help(keys: &Keymap, ctx: &egui::Context) -> Option<Dialog> {
         ui.set_width(560.0);
         ui.heading("Shortcuts and mouse");
         ui.add_space(6.0);
-        egui::ScrollArea::vertical().max_height(430.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new("help-grid").min_row_height(18.0).num_columns(2).spacing([24.0, 9.0]).show(ui, |ui| {
-                let mut row = |keys: &str, action: &str| {
-                    ui.label(RichText::new(keys).font(theme::medium(12.0)));
-                    ui.label(RichText::new(action).color(theme::c().dim));
-                    ui.end_row();
-                };
-                for info in ACTIONS {
-                    let mut bound = keys.all_text(info.action);
-                    if bound.is_empty() {
-                        continue;
+        let height = (ctx.content_rect().height() - 175.0).clamp(160.0, 520.0);
+        egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            let table = |ui: &mut Ui, name: &str, first: bool, rows: &[(String, &str)]| {
+                shortcuts::heading(ui, name, first);
+                egui::Grid::new(("help-grid", name)).min_row_height(18.0).num_columns(2).min_col_width(190.0).spacing([20.0, 8.0]).show(ui, |ui| {
+                    for (keys, action) in rows {
+                        ui.label(RichText::new(keys).font(theme::medium(12.0)));
+                        ui.add(egui::Label::new(RichText::new(*action).color(theme::c().dim)).wrap());
+                        ui.end_row();
                     }
-                    if info.scope == Scope::Practice {
-                        bound = format!("Practice: {bound}");
-                    }
-                    row(&bound, info.label);
+                });
+            };
+            for group in Group::ALL {
+                let rows: Vec<_> = group.actions().map(|i| (keys.all_text(i.action), i.label)).filter(|(k, _)| !k.is_empty()).collect();
+                if !rows.is_empty() {
+                    table(ui, group.heading(), group == Group::Project, &rows);
                 }
-                for (keys, action) in FIXED_HELP {
-                    row(keys, action);
-                }
-            });
+            }
+            for (name, rows) in FIXED {
+                let rows: Vec<_> = rows.iter().map(|(keys, action)| (keys.to_string(), *action)).collect();
+                table(ui, name, false, &rows);
+            }
         });
         controls::footer(ui, |ui| {
             close = ui.add(Btn::main("Close")).clicked();

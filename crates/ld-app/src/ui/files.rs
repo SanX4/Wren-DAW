@@ -149,6 +149,9 @@ impl App {
 
     pub(super) fn set_count_in(&mut self, bars: u32) {
         self.settings.count_in_bars = bars;
+        if bars > 0 {
+            self.count_in_before = bars;
+        }
         if cfg!(not(test)) {
             if let Err(e) = self.settings.save() {
                 self.report_error(format!("Could not save settings: {e}"));

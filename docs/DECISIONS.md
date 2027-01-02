@@ -337,3 +337,14 @@ When a device chosen by name goes away, Wren waits for that device and plays not
 another would send a guitar meant for headphones to speakers, where an open microphone can howl. With the
 system default the user has left the choice to Windows, so Wren opens what Windows gives. The tries are few
 and further and further apart, so a device that does not open does not hold the window up again and again.
+
+## 51. Six accents to choose from, not any colour
+
+Each accent is a set of shades checked against what lies behind them, dark and light. A
+free choice would allow a Play button whose sign cannot be read, or one as red as Record.
+
+## 52. Pages slide as pictures
+
+The sidebar's tabs and the two screens lie side by side, so turning to one moves it in from
+its side. Only its picture moves, over the last picture of the page that leaves. Nothing is
+drawn twice, and the page can be used before the slide is over.

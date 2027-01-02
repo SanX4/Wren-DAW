@@ -3,12 +3,19 @@
 All notable changes to Wren are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, any
-release may change how things work.
+release could change how things work.
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-02
+
 ### Added
 
+- **Pick an accent colour.** **Options > Appearance** offers violet, blue, teal, green,
+  orange and pink for Play, the main buttons and everything that is on or chosen.
+- **Shortcuts for 21 more commands.** The metronome, punch-in, snap, mute, solo, tempo
+  changes and stretch markers have keys of their own. The list is in groups now, and can be
+  searched by words or by a key.
 - **See a recording as it is made.** Its waveform grows on the track while you play, and
   stays until the finished take is there.
 - **A sidebar with three tabs.** **Track** has a track's input, instrument, effects, sends
@@ -89,6 +96,8 @@ release may change how things work.
 
 ### Changed
 
+- **Pages and switches slide.** The sidebar's tabs and the Arrange and Practice screens
+  come in from the side they lie on, and the mark of a switch glides to what you choose.
 - **Everything has its place.** The menus are in shorter groups, with what is done to a
   project's files under **File > Project folder**. The transport bar is in groups too, with a
   word under each switch where there is room.
@@ -132,6 +141,7 @@ release may change how things work.
 
 ### Fixed
 
+- Arrow keys are shown by name in the lists of shortcuts, not as empty boxes.
 - The clicks of a count-in are as late as plugins make the song, so the song comes in
   exactly one beat after the last one.
 - **M4A files from iTunes start where they should.** The encoder's silence is left out
@@ -666,7 +676,8 @@ release may change how things work.
 First public release: timeline editing, mixing, built-in effects, VST 3 effect
 plugins, ASIO, recording, a metronome with a Speed Trainer, and WAV export.
 
-[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/SanX4/Wren-DAW/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/SanX4/Wren-DAW/compare/v0.11.0...v1.0.0
 [0.11.0]: https://github.com/SanX4/Wren-DAW/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/SanX4/Wren-DAW/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/SanX4/Wren-DAW/compare/v0.8.2...v0.9.0

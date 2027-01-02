@@ -39,12 +39,14 @@ Each colour has a job, the same in both looks.
 | Chosen text (`violet_text`) | `#E4DFFF` | `#4230B0` |
 | On, chosen, main button (`violet`) | `#9B8CFF` | `#6A57E0` |
 
-- **Violet** is for what is switched on and for the main button.
+- **Violet** is for what is switched on and for the main button. It is the accent a new Wren
+  has; **Options > Appearance** offers five more. An accent changes only these colours, and
+  none is near red. Code still says `violet`, whichever is chosen.
 - **Red** is for recording, and for nothing else that is not an error.
 - **A track's colour** marks its dot, fader, meter and items.
 - Violet text on dark is nearly white with a little violet in it: a pale lavender reads as faded.
 - Text has a contrast of at least 4.5 to 1 with what is behind it. A test in `theme.rs` checks
-  the main pairs in both looks.
+  the main pairs in both looks with every accent.
 
 ## Type
 
@@ -61,7 +63,14 @@ with equal widths (`theme::paint_tabular`), so they do not jitter.
 
 ## Movement
 
-- Movement answers something the user did, eases out, and is over within about a quarter of a second.
+- Movement answers something the user did and is over in less than half a second.
+- **What lies side by side slides.** The sidebar's tabs and the two screens come in from the
+  side they lie on and push the one before out (`motion.rs`). The thumb of a switch glides
+  the same way, its front edge a little ahead (`theme::slide`).
+- What travels moves as on a spring that does not swing (`theme::spring`): it gathers speed,
+  then settles. What lights up or fades eases out.
+- Nobody waits for a slide. Everything can be clicked where it will be from the first
+  moment, and turning back half way goes on from where things are.
 - A value that changes from the keyboard changes at once.
 - Nothing moves by itself except what plays or records.
 

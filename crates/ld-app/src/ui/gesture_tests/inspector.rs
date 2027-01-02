@@ -157,3 +157,23 @@ fn the_dock_fits_in_every_window_whatever_is_on() {
     }
     h.app.recording_from = None;
 }
+
+#[test]
+fn the_tabs_and_the_screens_slide_from_one_to_the_next() {
+    let (mut h, ..) = with_sidebar();
+    assert!(!h.app.inspector.pages.turning());
+    h.click(in_sidebar(&h, "Song"));
+    assert!(h.app.inspector.pages.turning());
+    slid(&mut h);
+    assert!(!h.app.inspector.pages.turning());
+
+    h.click(h.widgets("Practice")[0]);
+    assert!(h.app.screens.turning() && !h.app.inspector.pages.turning());
+    slid(&mut h);
+    assert!(!h.app.screens.turning());
+    // From the keyboard too, and the sidebar is there as it was left.
+    h.ctrl(Key::P);
+    assert!(h.app.screens.turning());
+    slid(&mut h);
+    assert!(!h.app.screens.turning() && !h.app.inspector.pages.turning());
+}

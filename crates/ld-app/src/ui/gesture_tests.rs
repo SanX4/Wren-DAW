@@ -2690,8 +2690,7 @@ fn practising() -> Harness {
     let (mut h, ..) = Harness::new();
     let file = h.app.session.project.media[0].path.clone();
     h.app.song_loaded(file, 8.0, 1, RATE);
-    let ctx = h.ctx.clone();
-    h.app.switch_screen(super::practice::Screen::Practice, &ctx, false);
+    h.app.screen = super::practice::Screen::Practice;
     h.settle();
     h
 }
@@ -3422,5 +3421,6 @@ mod assistants;
 mod tempo;
 mod midi_inputs;
 mod midi_items;
+mod shortcut_keys;
 mod stretch_markers;
 mod follow_tempo;

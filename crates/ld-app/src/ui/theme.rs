@@ -1,7 +1,7 @@
 //! Colours, type and movement: what every screen is drawn with. The controls
 //! themselves are in `controls.rs`.
 
-use crate::settings::Appearance;
+use crate::settings::{Accent, Appearance};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Response, Stroke, TextStyle, Ui, Vec2};
 use ld_core::MIN_VOLUME_DB;
 use std::cell::Cell;
@@ -25,7 +25,7 @@ pub struct Theme {
     pub text: Color32,
     /// Text that matters less.
     pub dim: Color32,
-    /// The one accent colour.
+    /// The accent colour. Violet unless another is chosen in Appearance.
     pub violet: Color32,
     pub violet_hover: Color32,
     /// Behind what is switched on.
@@ -120,7 +120,7 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-static DARK: Theme = Theme {
+const DARK: Theme = Theme {
     dark: true,
     desk: hex(0x151518),
     island: hex(0x1e1e22),
@@ -198,7 +198,7 @@ static DARK: Theme = Theme {
     shadow_strength: 1.0,
 };
 
-static LIGHT: Theme = Theme {
+const LIGHT: Theme = Theme {
     dark: false,
     desk: hex(0xe9e7f0),
     island: hex(0xfbfbfe),
@@ -276,19 +276,190 @@ static LIGHT: Theme = Theme {
     shadow_strength: 0.42,
 };
 
+/// The themes of each accent: dark and then light, in the order of
+/// [`Accent::ALL`]. Only what is switched on or chosen differs.
+static THEMES: [[Theme; 2]; 6] = [
+    [DARK, LIGHT],
+    // Blue
+    [
+        Theme {
+            violet: hex(0x71affe),
+            violet_hover: hex(0x8bbefe),
+            violet_soft: hex(0x22344b),
+            violet_text: hex(0xd3e6fe),
+            on_violet: hex(0x09182c),
+            dock_on: hex(0x294365),
+            mark: hex(0x22344b),
+            loop_fill: hex(0x1d2b3c),
+            grip: hex(0x9dc7ff),
+            mark_text: hex(0xd3e6fe),
+            ..DARK
+        },
+        Theme {
+            violet: hex(0x0371da),
+            violet_hover: hex(0x0063c1),
+            violet_soft: hex(0xd6e7fe),
+            violet_text: hex(0x014b95),
+            on_violet: hex(0xffffff),
+            dock_on: hex(0xd1e5ff),
+            mark: hex(0xcee3ff),
+            loop_fill: hex(0xc5defe),
+            grip: hex(0x024b95),
+            row_on: hex(0xe3ecf8),
+            line_on: hex(0xdbe9fa),
+            pop_hover: hex(0xe6effb),
+            mark_text: hex(0x014b95),
+            ..LIGHT
+        },
+    ],
+    // Teal
+    [
+        Theme {
+            violet: hex(0x4acfc5),
+            violet_hover: hex(0x6fdbd2),
+            violet_soft: hex(0x0f3b38),
+            violet_text: hex(0xc4eee9),
+            on_violet: hex(0x011d1b),
+            dock_on: hex(0x014d49),
+            mark: hex(0x0f3b38),
+            loop_fill: hex(0x11302d),
+            grip: hex(0x73d9d0),
+            mark_text: hex(0xc4eee9),
+            ..DARK
+        },
+        Theme {
+            violet: hex(0x018079),
+            violet_hover: hex(0x037069),
+            violet_soft: hex(0xc8efea),
+            violet_text: hex(0x055954),
+            on_violet: hex(0xffffff),
+            dock_on: hex(0xc2ede9),
+            mark: hex(0xbeece7),
+            loop_fill: hex(0xb0e8e2),
+            grip: hex(0x015a54),
+            row_on: hex(0xdef0ee),
+            line_on: hex(0xd4edea),
+            pop_hover: hex(0xe1f3f1),
+            mark_text: hex(0x055954),
+            ..LIGHT
+        },
+    ],
+    // Green
+    [
+        Theme {
+            violet: hex(0x67d283),
+            violet_hover: hex(0x83de98),
+            violet_soft: hex(0x213a26),
+            violet_text: hex(0xd0ecd5),
+            on_violet: hex(0x061d0c),
+            dock_on: hex(0x264c2f),
+            mark: hex(0x213a26),
+            loop_fill: hex(0x1c2f20),
+            grip: hex(0x97d6a3),
+            mark_text: hex(0xd0ecd5),
+            ..DARK
+        },
+        Theme {
+            violet: hex(0x06843c),
+            violet_hover: hex(0x037333),
+            violet_soft: hex(0xd3eed7),
+            violet_text: hex(0x005d28),
+            on_violet: hex(0xffffff),
+            dock_on: hex(0xcfecd4),
+            mark: hex(0xccebd1),
+            loop_fill: hex(0xc1e7c8),
+            grip: hex(0x025e28),
+            row_on: hex(0xe3efe5),
+            line_on: hex(0xdbedde),
+            pop_hover: hex(0xe6f2e8),
+            mark_text: hex(0x005d28),
+            ..LIGHT
+        },
+    ],
+    // Orange
+    [
+        Theme {
+            violet: hex(0xfb9f44),
+            violet_hover: hex(0xfeb36f),
+            violet_soft: hex(0x452e19),
+            violet_text: hex(0xfadec7),
+            on_violet: hex(0x261201),
+            dock_on: hex(0x5b3a1a),
+            mark: hex(0x452e19),
+            loop_fill: hex(0x372617),
+            grip: hex(0xf2b683),
+            mark_text: hex(0xfadec7),
+            ..DARK
+        },
+        Theme {
+            violet: hex(0xd9720f),
+            violet_hover: hex(0xcb680a),
+            violet_soft: hex(0xfae0ca),
+            violet_text: hex(0x713f02),
+            on_violet: hex(0x261201),
+            dock_on: hex(0xfaddc5),
+            mark: hex(0xf9dbc2),
+            loop_fill: hex(0xf8d4b5),
+            grip: hex(0x723f00),
+            row_on: hex(0xf5e9df),
+            line_on: hex(0xf5e4d5),
+            pop_hover: hex(0xf8ece2),
+            mark_text: hex(0x713f02),
+            ..LIGHT
+        },
+    ],
+    // Pink
+    [
+        Theme {
+            violet: hex(0xf786be),
+            violet_hover: hex(0xff9bcb),
+            violet_soft: hex(0x462937),
+            violet_text: hex(0xfcd9e8),
+            on_violet: hex(0x270e1b),
+            dock_on: hex(0x5c3347),
+            mark: hex(0x462937),
+            loop_fill: hex(0x38222c),
+            grip: hex(0xf5abcd),
+            mark_text: hex(0xfcd9e8),
+            ..DARK
+        },
+        Theme {
+            violet: hex(0xca368b),
+            violet_hover: hex(0xbb187c),
+            violet_soft: hex(0xfcdbe9),
+            violet_text: hex(0x8a025a),
+            on_violet: hex(0xffffff),
+            dock_on: hex(0xfcd7e7),
+            mark: hex(0xfbd5e6),
+            loop_fill: hex(0xfacce1),
+            grip: hex(0x8b015a),
+            row_on: hex(0xf6e6ed),
+            line_on: hex(0xf6e0ea),
+            pop_hover: hex(0xf9e9f0),
+            mark_text: hex(0x8a025a),
+            ..LIGHT
+        },
+    ],
+];
+
 thread_local! {
     /// Whether the light theme is on. The interface is drawn on one thread.
     static LIT: Cell<bool> = const { Cell::new(false) };
+    static ACCENT: Cell<Accent> = const { Cell::new(Accent::Violet) };
 }
 
 /// The colours in use now.
 pub fn c() -> &'static Theme {
-    if LIT.get() { &LIGHT } else { &DARK }
+    of(!LIT.get())
 }
 
-/// The colours of one theme, for a picture of it.
+/// The colours of one theme with the accent in use, for a picture of it.
 pub fn of(dark: bool) -> &'static Theme {
-    if dark { &DARK } else { &LIGHT }
+    with_accent(ACCENT.get(), dark)
+}
+
+pub fn with_accent(accent: Accent, dark: bool) -> &'static Theme {
+    &THEMES[accent as usize][usize::from(!dark)]
 }
 
 /// White on the dark theme, gold on the light one, where white would not show.
@@ -324,13 +495,20 @@ pub fn light(size: f32) -> FontId {
 }
 
 /// Sets up both themes and the fonts, and follows `choice`.
-pub fn apply(ctx: &egui::Context, choice: Appearance) {
+pub fn apply(ctx: &egui::Context, choice: Appearance, accent: Accent) {
     ctx.set_fonts(fonts());
-    for (theme, colours) in [(egui::Theme::Dark, &DARK), (egui::Theme::Light, &LIGHT)] {
-        ctx.style_mut_of(theme, |style| set_style(style, colours));
-    }
+    set_accent(ctx, accent);
     choose(ctx, choice);
     sync(ctx);
+}
+
+/// Changes the accent colour of both themes.
+pub fn set_accent(ctx: &egui::Context, accent: Accent) {
+    ACCENT.set(accent);
+    for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
+        ctx.style_mut_of(theme, |style| set_style(style, of(dark)));
+    }
+    ctx.request_repaint();
 }
 
 /// Switches to `choice`. egui also asks Windows to match the title bar.
@@ -478,6 +656,17 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
 }
 
+/// How a thing with some weight moves from 0 to 1, as on a spring that does not
+/// swing: it gathers speed, can be followed with the eye, and settles softly.
+/// For what travels, such as a thumb or a page.
+pub fn spring(t: f32) -> f32 {
+    const STIFF: f32 = 7.5;
+    let rest = |t: f32| (1.0 + STIFF * t) * (-STIFF * t).exp();
+    let t = t.clamp(0.0, 1.0);
+    // What is left at the end is spread out, so that it arrives.
+    1.0 - (rest(t) - t * rest(1.0))
+}
+
 /// 0 to 1, easing towards `on` over `FADE` seconds. Repaints only while it moves.
 pub fn fade(ctx: &egui::Context, id: egui::Id, on: bool) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, on, FADE, ease_out)
@@ -509,7 +698,7 @@ pub fn pressed(rect: Rect, press: f32) -> Rect {
     Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.03 * press))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Glide {
     from: f32,
     to: f32,
@@ -525,10 +714,14 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32, seconds: f32) -> f3
         let t = if seconds <= 0.0 { 1.0 } else { ((now - g.start) as f32 / seconds).clamp(0.0, 1.0) };
         (g.from + (g.to - g.from) * ease_out(t), t)
     };
-    let mut g = ctx.data(|d| d.get_temp::<Glide>(id)).unwrap_or(Glide { from: target, to: target, start: now });
+    let stored = ctx.data(|d| d.get_temp::<Glide>(id));
+    let mut g = stored.unwrap_or(Glide { from: target, to: target, start: now });
     if g.to != target {
         let (current, _) = at(g);
         g = Glide { from: if seconds <= 0.0 { target } else { current }, to: target, start: now };
+    }
+    // The first time too, or there would be nothing to glide from.
+    if stored != Some(g) {
         ctx.data_mut(|d| d.insert_temp(id, g));
     }
     let (value, t) = at(g);
@@ -536,6 +729,43 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32, seconds: f32) -> f3
         ctx.request_repaint();
     }
     value
+}
+
+/// How long a thumb takes to slide to what was chosen, in seconds.
+const SLIDE: f32 = 0.34;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Slide {
+    from: [f32; 2],
+    to: f32,
+    start: f64,
+}
+
+/// The left and right edge of a thumb on its way to `target`, both counted in
+/// places. The edge in front is ahead of the one behind, so the thumb stretches
+/// a little as it goes. Like [`glide`], a new target starts from where it is.
+pub fn slide(ctx: &egui::Context, id: egui::Id, target: f32) -> [f32; 2] {
+    let now = ctx.input(|i| i.time);
+    let at = |s: Slide| {
+        let t = ((now - s.start) as f32 / SLIDE).max(0.0);
+        let (front, back) = (spring(t * 1.5), spring(t));
+        let right = s.to > s.from[0];
+        let part = if right { [back, front] } else { [front, back] };
+        ([0, 1].map(|edge| s.from[edge] + (s.to - s.from[edge]) * part[edge]), t < 1.0)
+    };
+    let stored = ctx.data(|d| d.get_temp::<Slide>(id));
+    let mut s = stored.unwrap_or(Slide { from: [target; 2], to: target, start: now });
+    if s.to != target {
+        s = Slide { from: at(s).0, to: target, start: now };
+    }
+    if stored != Some(s) {
+        ctx.data_mut(|d| d.insert_temp(id, s));
+    }
+    let (edges, moving) = at(s);
+    if moving && s.from != [target; 2] {
+        ctx.request_repaint();
+    }
+    edges
 }
 
 /// Text whose digits all take the same width, so numbers that change do not
@@ -701,7 +931,7 @@ mod tests {
 
     #[test]
     fn words_can_be_read_in_both_themes() {
-        for t in [&DARK, &LIGHT] {
+        for (accent, t) in Accent::ALL.iter().flat_map(|a| THEMES[*a as usize].iter().map(move |t| (a, t))) {
             for (what, ink, ground) in [
                 ("text on an island", t.text, t.island),
                 ("text on a button", t.text, t.raised),
@@ -710,7 +940,12 @@ mod tests {
                 ("dim on the desk", t.dim, t.desk),
                 ("dim on a chosen row", t.dim, t.row_on),
                 ("main button", t.on_violet, t.violet),
+                ("main button under the pointer", t.on_violet, t.violet_hover),
                 ("switched on", t.violet_text, t.violet_soft),
+                ("switched on in the dock", t.violet_text, t.dock_on),
+                ("accent words on an island", t.violet_text, t.island),
+                ("accent words in a window", t.violet_text, t.window),
+                ("text on a chosen row", t.text, t.row_on),
                 ("record button", t.red_text, t.red_soft),
                 ("record lit", t.on_red, t.red),
                 ("solo lit", t.on_gold, t.gold),
@@ -722,16 +957,47 @@ mod tests {
                 ("ruler", t.bar_minor, t.island),
             ] {
                 let found = contrast(ink, ground);
-                assert!(found >= 4.5, "{what}, dark {}: {found:.2}", t.dark);
+                assert!(found >= 4.5, "{what}, {accent:?}, dark {}: {found:.2}", t.dark);
+            }
+            for (what, shape, ground) in [
+                ("on an island", t.violet, t.island),
+                ("on the dock", t.violet, t.dock),
+                ("in a window", t.violet, t.window),
+            ] {
+                let found = contrast(shape, ground);
+                assert!(found >= 3.0, "{accent:?} {what}, dark {}: {found:.2}", t.dark);
             }
         }
+    }
+
+    #[test]
+    fn an_accent_changes_what_is_on_and_leaves_the_rest() {
+        let ctx = egui::Context::default();
+        apply(&ctx, Appearance::Dark, Accent::Teal);
+        assert_eq!(c().violet, with_accent(Accent::Teal, true).violet);
+        assert_ne!(c().violet, DARK.violet);
+        assert_eq!((c().red, c().island, c().text), (DARK.red, DARK.island, DARK.text));
+        assert_eq!(ctx.style_of(egui::Theme::Light).visuals.selection.bg_fill, of(false).violet_soft);
+        // No two look alike, and none could be taken for the red of recording.
+        for dark in [true, false] {
+            let hue = |color| to_hsv(color)[0];
+            let apart = |a: f32, b: f32| ((a - b + 0.5).rem_euclid(1.0) - 0.5).abs();
+            for (i, a) in Accent::ALL.into_iter().enumerate() {
+                let t = with_accent(a, dark);
+                assert!(apart(hue(t.violet), hue(t.red)) > 0.06, "{a:?} is near red");
+                for b in &Accent::ALL[i + 1..] {
+                    assert!(apart(hue(t.violet), hue(with_accent(*b, dark).violet)) > 0.05, "{a:?} and {b:?}");
+                }
+            }
+        }
+        set_accent(&ctx, Accent::Violet);
     }
 
     #[test]
     fn the_theme_follows_windows_unless_one_is_chosen() {
         let ctx = egui::Context::default();
         let run = |choice, windows| {
-            apply(&ctx, choice);
+            apply(&ctx, choice, Accent::Violet);
             let input = egui::RawInput { system_theme: Some(windows), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| sync(ui.ctx()));
             output.textures_delta.clear();
@@ -742,6 +1008,50 @@ mod tests {
         assert!(!run(Appearance::Windows, Light));
         assert!(run(Appearance::Dark, Light));
         assert!(!run(Appearance::Light, Dark));
+    }
+
+    /// Runs one frame at `time` and returns what `look` gives in it.
+    fn at<T>(ctx: &egui::Context, time: f64, look: impl Fn(&egui::Context) -> T) -> T {
+        let input = egui::RawInput { time: Some(time), ..Default::default() };
+        let mut seen = None;
+        let mut output = ctx.run_ui(input, |ui| seen = Some(look(ui.ctx())));
+        output.textures_delta.clear();
+        seen.unwrap()
+    }
+
+    #[test]
+    fn a_glide_moves_from_the_very_first_change() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("glide");
+        let to = |target: f32| move |ctx: &egui::Context| glide(ctx, id, target, 0.2);
+        assert_eq!(at(&ctx, 1.0, to(0.0)), 0.0, "where it begins it stands still");
+        assert_eq!(at(&ctx, 1.1, to(1.0)), 0.0);
+        let half_way = at(&ctx, 1.15, to(1.0));
+        assert!(half_way > 0.1 && half_way < 0.99, "{half_way}");
+        assert_eq!(at(&ctx, 1.4, to(1.0)), 1.0);
+    }
+
+    #[test]
+    fn a_thumb_slides_to_what_is_chosen_with_its_front_edge_ahead() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("thumb");
+        let to = |target: f32| move |ctx: &egui::Context| slide(ctx, id, target);
+        assert_eq!(at(&ctx, 1.0, to(0.0)), [0.0; 2]);
+        assert_eq!(at(&ctx, 1.1, to(2.0)), [0.0; 2]);
+        let [left, right] = at(&ctx, 1.2, to(2.0));
+        assert!(0.0 < left && left < right && right < 2.0, "{left} {right}");
+        // Called back half way, it turns round where it is.
+        assert_eq!(at(&ctx, 1.2, to(0.0)), [left, right]);
+        let [l, r] = at(&ctx, 1.25, to(0.0));
+        assert!(l < left && r < right);
+        assert_eq!(at(&ctx, 2.0, to(0.0)), [0.0; 2]);
+    }
+
+    #[test]
+    fn a_spring_arrives_without_swinging_past() {
+        assert_eq!((spring(0.0), spring(1.0)), (0.0, 1.0));
+        let steps: Vec<f32> = (0..=100).map(|i| spring(i as f32 / 100.0)).collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0]));
     }
 
     #[test]

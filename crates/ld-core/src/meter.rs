@@ -259,6 +259,10 @@ mod tests {
         p.put_signature_change(1, sig(4, 4));
         assert_eq!(p.snap_quarters(2.3, 1.0, false), 2.25, "a quarter after the bar line at 1.75 s");
         assert_eq!(p.snap_quarters(2.7, 1.0, true), 2.25);
+        assert_eq!(p.snap_quarters(1.7, 1.0, false), 1.75, "the bar line is nearer than the quarter at 1.5 s");
+        assert_eq!(p.snap_quarters(1.3, 2.0, false), 1.0);
+        assert_eq!(p.snap_quarters(1.6, 2.0, false), 1.75, "never on a line past the new signature");
+        assert_eq!(p.snap_quarters(1.7, 1.0, true), 1.5);
         let mut lines = Vec::new();
         p.quarter_lines(1.0, 2.8, 1.0, |time| lines.push(time));
         assert_eq!(lines, [1.0, 1.5, 1.75, 2.25, 2.75]);

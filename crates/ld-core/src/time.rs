@@ -223,9 +223,16 @@ impl Project {
     pub fn snap_quarters(&self, seconds: f64, step: f64, down: bool) -> f64 {
         let map = self.tempo_map();
         let quarters = map.quarters_at(seconds);
-        let start = self.meter_map().at_quarter(quarters).quarters;
+        let meters = self.meter_map();
+        let start = meters.at_quarter(quarters).quarters;
         let steps = (quarters - start) / step;
-        map.seconds_at(start + if down { steps.floor() } else { steps.round() } * step)
+        let mut line = start + if down { steps.floor() } else { steps.round() } * step;
+        // The next time signature starts on a line of its own, nearer than a whole step.
+        let next = meters.meters().iter().map(|m| m.quarters).find(|&q| q > quarters + 1e-9);
+        if let Some(next) = next.filter(|next| !down && next - quarters < (line - quarters).abs()) {
+            line = next;
+        }
+        map.seconds_at(line)
     }
 
     /// `bar.beat.hundredths`, counting bars and beats from 1.

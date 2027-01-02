@@ -437,11 +437,10 @@ pub fn chip_response(ui: &mut Ui, on: bool, label: &str, min_width: f32) -> Resp
 /// One of several, side by side, with a thumb that slides to the chosen one.
 /// Returns whether the choice changed.
 pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, value: &mut T, options: &[(T, &str)]) -> bool {
-    segmented_sized(ui, id, value, options, 26.0, 12.0, 0.2)
+    segmented_sized(ui, id, value, options, 26.0, 12.0)
 }
 
-/// The same in a chosen height and text size. `seconds` is how long the thumb
-/// takes; 0 jumps.
+/// The same in a chosen height and text size.
 pub fn segmented_sized<T: Copy + PartialEq>(
     ui: &mut Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -449,7 +448,6 @@ pub fn segmented_sized<T: Copy + PartialEq>(
     options: &[(T, &str)],
     height: f32,
     text: f32,
-    seconds: f32,
 ) -> bool {
     let t = c();
     let id = Id::unique(("segmented", id));
@@ -460,27 +458,34 @@ pub fn segmented_sized<T: Copy + PartialEq>(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(widths.iter().sum::<f32>() + 6.0, height + 6.0), Sense::hover());
     ui.painter().rect_filled(rect, round_corner(rect), t.well);
     let left_of = |i: usize| rect.left() + 3.0 + widths[..i].iter().sum::<f32>();
+    let mut under = None;
     let index = options.iter().position(|(v, _)| v == value);
     if let Some(index) = index {
-        let slide = theme::glide(ui.ctx(), id, index as f32, seconds);
-        let (low, high) = (slide.floor() as usize, (slide.ceil() as usize).min(options.len() - 1));
-        let part = slide - slide.floor();
-        let x = left_of(low) + (left_of(high) - left_of(low)) * part;
-        let w = widths[low] + (widths[high] - widths[low]) * part;
-        let thumb = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(w, height));
+        let [left, right] = theme::slide(ui.ctx(), id, index as f32);
+        // Where an edge is when it is between two places.
+        let between = |place: f32, edge: &dyn Fn(usize) -> f32| {
+            let last = options.len() - 1;
+            let (low, high) = ((place.floor() as usize).min(last), (place.ceil() as usize).min(last));
+            edge(low) + (edge(high) - edge(low)) * (place - place.floor())
+        };
+        let (left, right) = (between(left, &left_of), between(right, &|i| left_of(i) + widths[i]));
+        let thumb = Rect::from_min_max(Pos2::new(left, rect.top() + 3.0), Pos2::new(right, rect.top() + 3.0 + height));
         if !t.dark {
             ui.painter().add(theme::shadow(t, 1, 5, 0.38).as_shape(thumb, round_corner(thumb)));
         }
         ui.painter().rect_filled(thumb, round_corner(thumb), t.thumb);
+        under = Some(thumb);
     }
     let mut changed = false;
     for (i, ((option, label), galley)) in options.iter().zip(galleys).enumerate() {
         let cell = Rect::from_min_size(Pos2::new(left_of(i), rect.top() + 3.0), Vec2::new(widths[i], height));
         let response = ui.interact(cell, id.with(i), Sense::click());
         let chosen = index == Some(i);
-        let hover = fade(ui.ctx(), response.id.with("hover"), response.hovered() || chosen);
+        let hover = fade(ui.ctx(), response.id.with("hover"), response.hovered());
+        // The words light up as the thumb comes under them.
+        let lit = under.map_or(0.0, |thumb| (thumb.intersect(cell).width() / cell.width()).max(0.0));
         let enabled = ui.is_enabled();
-        ui.painter().galley(cell.center() - galley.size() / 2.0, galley, mix(t.dim, t.text, hover));
+        ui.painter().galley(cell.center() - galley.size() / 2.0, galley, mix(t.dim, t.text, hover.max(lit)));
         focus(ui, &response, cell.shrink(1.0), (height / 2.0) as u8, label);
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, chosen, *label));
         if response.clicked() && !chosen {

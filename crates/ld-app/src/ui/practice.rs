@@ -20,8 +20,6 @@ pub(super) enum Screen {
     Practice,
 }
 
-/// How long the switch between screens takes.
-const SWITCH_SECONDS: f64 = 0.24;
 /// Taps further apart than this start a new count.
 const TAP_RESET_SECONDS: f64 = 2.0;
 /// The metronome's island at the left.
@@ -39,14 +37,10 @@ pub(super) struct Practice {
     last_beats: u64,
     /// The track the guitar plays through.
     pub track: Option<TrackId>,
-    /// When the screen was last switched, in `egui` time.
-    switched_at: Option<f64>,
     /// Keeps the click silent while still running it (screenshots).
     pub silent: bool,
     /// "Other" is chosen for the time signature, so its own fields show.
     custom_time: bool,
-    /// The last screen switch came from the mouse, so it glides.
-    switch_animated: bool,
     /// The tempo was just changed by hand: show it at once, without rolling.
     snap_bpm: bool,
     /// When Tap was last clicked, for its flash.
@@ -71,27 +65,7 @@ impl Practice {
     }
 }
 
-/// How far into the screen switch we are: 0 just after, 1 when settled.
-pub(super) fn arrival(app: &App, ctx: &egui::Context) -> f32 {
-    let Some(at) = app.practice.switched_at else { return 1.0 };
-    let t = (ctx.input(|i| i.time) - at) / SWITCH_SECONDS;
-    if t < 1.0 {
-        ctx.request_repaint();
-    }
-    theme::ease_out(t as f32)
-}
-
 impl App {
-    /// Switches screen. A switch from the keyboard (Ctrl+P) is instant: an
-    /// action repeated many times a day should never wait for an animation.
-    pub(super) fn switch_screen(&mut self, screen: Screen, ctx: &egui::Context, animate: bool) {
-        if self.screen != screen {
-            self.screen = screen;
-            self.practice.switch_animated = animate;
-            self.practice.switched_at = animate.then(|| ctx.input(|i| i.time));
-        }
-    }
-
     pub(super) fn practice_state(&self) -> PracticeState {
         self.audio.controller.as_ref().map(|c| c.shared().practice()).unwrap_or_default()
     }
@@ -193,6 +167,7 @@ pub(super) fn shortcut(app: &mut App, action: Action, ctx: &egui::Context) {
         Action::TempoDown => app.nudge_bpm(-1.0),
         Action::Tap => app.tap(ctx.input(|i| i.time)),
         Action::SongPlay => app.toggle_song(),
+        Action::SongRecord => song::record_if_ready(app),
         _ => {}
     }
 }
@@ -200,10 +175,9 @@ pub(super) fn shortcut(app: &mut App, action: Action, ctx: &egui::Context) {
 /// Arrange or Practice, in the middle of the top bar.
 pub(super) fn tabs(app: &mut App, ui: &mut Ui) {
     let mut screen = app.screen;
-    let seconds = if app.practice.switch_animated { 0.3 } else { 0.0 };
     let options = [(Screen::Arrange, "Arrange"), (Screen::Practice, "Practice")];
-    if controls::segmented_sized(ui, "screen", &mut screen, &options, 30.0, 13.0, seconds) {
-        app.switch_screen(screen, ui.ctx(), true);
+    if controls::segmented_sized(ui, "screen", &mut screen, &options, 30.0, 13.0) {
+        app.screen = screen;
     }
 }
 
@@ -223,11 +197,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     app.practice.goal.follow(state.running && state.at_target, now);
     let shake = app.practice.goal.shake(now);
 
-    let arrive = arrival(app, ui.ctx());
     let margin = egui::Margin { left: MARGIN as i8, right: 0, top: 0, bottom: MARGIN as i8 };
     egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(margin)).show(ui, |ui| {
-        ui.set_opacity(arrive);
-        let area = ui.available_rect_before_wrap().translate(shake + Vec2::new(0.0, (1.0 - arrive) * 18.0));
+        let area = ui.available_rect_before_wrap().translate(shake);
         // The left island gives way before the settings beside it do.
         let left = (area.width() - 700.0).clamp(330.0, LEFT_WIDTH);
         let island = Rect::from_min_size(area.min, Vec2::new(left, area.height()));

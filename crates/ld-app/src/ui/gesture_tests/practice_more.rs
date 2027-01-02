@@ -101,8 +101,7 @@ fn only_the_song_and_the_guitar_are_heard_while_practising() {
     assert!(project.tracks.iter().all(|t| !t.solo), "the project's own tracks are left as they are");
     assert_eq!(h.app.session.undo_label().map(str::to_string), label, "nor is it a change to undo");
     // The Arrange screen hears everything.
-    let ctx = h.ctx.clone();
-    h.app.switch_screen(super::super::practice::Screen::Arrange, &ctx, false);
+    h.app.screen = super::super::practice::Screen::Arrange;
     h.settle();
     assert!(h.app.practice.song.sent.is_none());
 }

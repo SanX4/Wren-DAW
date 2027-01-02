@@ -14,7 +14,7 @@ fn a_stretch_marker_is_added_at_the_cursor_and_dragged_by_its_handle() {
     let at = h.at(4.0, 0, BODY);
     h.right_click(at);
     h.settle();
-    h.click(h.below("Add stretch marker at cursor ", at));
+    h.click(h.below("Add stretch marker at cursor Shift+W", at));
     let marked = h.clip(clip);
     assert_eq!(marked.stretch_markers.len(), 3, "the marker and the item's two ends");
     close(marked.source_time(4.0), 2.0, 1.0e-9);

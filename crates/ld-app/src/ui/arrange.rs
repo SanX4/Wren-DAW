@@ -1047,7 +1047,7 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
         ui.separator();
         let midi = app.session.project.clip(clip).is_some_and(|c| c.is_midi());
         if midi {
-            if item(ui, "Edit notes...") {
+            if with_key(app, ui, "Edit notes...", Action::EditNotes) {
                 super::piano::open(app, clip);
             }
         } else {
@@ -1064,7 +1064,7 @@ fn lane_menu(app: &mut App, ui: &mut Ui) {
             app.session.begin("Remove fades");
             app.session.project.set_clip_fades(clip, Some(0.0), Some(0.0));
         }
-        if controls::menu_item(ui, "Turn into takes", "", app.session.takes_track().is_some()) {
+        if controls::menu_item(ui, "Turn into takes", &app.keys.text(Action::TurnIntoTakes), app.session.takes_track().is_some()) {
             take_lanes::turn_into_takes(app);
         }
         ui.separator();

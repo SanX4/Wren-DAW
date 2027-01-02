@@ -154,16 +154,10 @@ pub(super) fn targets(app: &App, id: TrackId) -> Vec<TrackId> {
 /// as it sets this one, in one undo step. Arming is fixed while recording.
 pub(super) fn bits(app: &mut App, ui: &mut Ui, id: TrackId, order: [Bit; 3]) {
     let recording = app.recording_from.is_some();
-    let Some(track) = app.session.project.track(id) else { return };
-    // As a fader does: while automation is being written, a button shows what
-    // the lane plays too, since that is what a click then changes.
-    let now = auto_write::writing(app).then(|| app.position());
-    let state = |which: Bit| match which {
-        Bit::Mute => now.map_or(track.mute, |now| track.muted_at(now)),
-        Bit::Solo => now.map_or(track.solo, |now| track.soloed_at(now)),
-        Bit::Arm => track.armed,
-    };
-    let states = order.map(state);
+    if app.session.project.track(id).is_none() {
+        return;
+    }
+    let states = order.map(|which| bit_is_on(app, id, which));
     let mut clicked = None;
     for (which, on) in order.into_iter().zip(states) {
         ui.add_enabled_ui(!(recording && which == Bit::Arm), |ui| {
@@ -174,6 +168,19 @@ pub(super) fn bits(app: &mut App, ui: &mut Ui, id: TrackId, order: [Bit; 3]) {
     }
     if let Some((which, on)) = clicked {
         set_bit(app, id, which, on);
+    }
+}
+
+/// Whether one of them is on. As a fader does, while automation is being
+/// written a button shows what the lane plays too, since that is what a click
+/// then changes.
+pub(super) fn bit_is_on(app: &App, id: TrackId, which: Bit) -> bool {
+    let Some(track) = app.session.project.track(id) else { return false };
+    let now = auto_write::writing(app).then(|| app.position());
+    match which {
+        Bit::Mute => now.map_or(track.mute, |now| track.muted_at(now)),
+        Bit::Solo => now.map_or(track.solo, |now| track.soloed_at(now)),
+        Bit::Arm => track.armed,
     }
 }
 

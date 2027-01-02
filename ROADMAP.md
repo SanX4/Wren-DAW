@@ -20,7 +20,6 @@ Ordered by what a person using Wren would miss first. See
 
 ## 3. Mixing
 
-- Edit the items of a closed folder's tracks in its lane.
 - Render stems (one file per track).
 
 ## 4. MIDI

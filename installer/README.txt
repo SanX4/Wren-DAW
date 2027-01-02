@@ -14,7 +14,8 @@ YOUR PROJECTS
   Uninstalling Wren leaves your projects where they are.
 
 DARK OR LIGHT
-  Wren looks the way Windows is set. Options > Appearance changes that.
+  Wren looks the way Windows is set. Options > Appearance changes that, and
+  has six accent colours.
 
 PLAY YOUR GUITAR THROUGH AN AMP SIM
   1. Options > Audio settings: choose ASIO, pick your interface's driver, Apply.
@@ -29,8 +30,8 @@ PRACTISE
 KNOW BEFORE YOU START
   A plugin that crashes goes quiet; press Restart to bring it back. One set to
   Run inside Wren closes Wren if it crashes.
-  Wren keeps a recovery copy of unsaved work every 30 seconds and offers it back
-  the next time it starts. A crash can lose what you did since the last copy.
+  Wren keeps a recovery copy of unsaved work, a quarter of a second behind you,
+  and offers it back the next time it starts.
 
 wren-cli.exe is the command-line tool (render, plugins, demo, devices,
 check-audio). It also lets an AI assistant make practice loops and exports:

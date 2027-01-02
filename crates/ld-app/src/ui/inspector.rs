@@ -5,6 +5,7 @@
 //! beside the lanes it is closed until it is asked for.
 
 use super::controls::{self, Bit, Btn, Icon, Tone, name};
+use super::motion::Pages;
 use super::toolbar::MARGIN;
 use super::{App, automation, dialogs, fx, mixer, stretch_markers, take_lanes, theme, toolbar, tracks};
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Sense, Ui, UiBuilder, Vec2};
@@ -40,6 +41,8 @@ pub(super) struct Inspector {
     asked: bool,
     /// What was selected when it was last looked at.
     seen: (BTreeSet<ClipId>, Option<TrackId>),
+    /// The tabs lie side by side.
+    pub pages: Pages,
 }
 
 pub(super) fn is_shown(app: &App) -> bool {
@@ -129,11 +132,19 @@ fn contents(app: &mut App, ui: &mut Ui) {
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let tabs = [(Tab::Track, "Track"), (Tab::Item, "Item"), (Tab::Song, "Song")];
-            controls::segmented_sized(ui, "inspector-tabs", &mut app.inspector.tab, &tabs, 28.0, 13.0, 0.2);
+            controls::segmented_sized(ui, "inspector-tabs", &mut app.inspector.tab, &tabs, 28.0, 13.0);
         });
     });
     ui.add_space(12.0);
     let tab = app.inspector.tab;
+    // A page slides to the edges of the sidebar, not of what is in it.
+    let area = ui.available_rect_before_wrap().expand2(Vec2::new(PAD, 0.0));
+    let mut pages = std::mem::take(&mut app.inspector.pages);
+    pages.show(ui, tab as usize, area, |ui| page(app, ui, tab));
+    app.inspector.pages = pages;
+}
+
+fn page(app: &mut App, ui: &mut Ui, tab: Tab) {
     egui::ScrollArea::vertical().id_salt(("inspector", tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
         ui.set_max_width(WIDTH - 2.0 * PAD);
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
@@ -583,11 +594,7 @@ fn tempo_rows(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         place_name(ui, "At cursor");
         if ui.add(Btn::soft("Tempo")).on_hover_text("Changes the tempo from the cursor on").clicked() {
-            let map = app.session.project.tempo_map();
-            let (quarters, bpm) = (map.quarters_at(app.session.cursor), map.bpm_at(app.session.cursor));
-            app.session.begin("Add tempo change");
-            app.session.project.put_tempo_change(quarters, bpm);
-            app.show_tempo = true;
+            super::tempo::add_at_cursor(app);
         }
         let hint = "Changes the time signature from the bar line nearest the cursor";
         if ui.add(Btn::soft("Signature")).on_hover_text(hint).clicked() {

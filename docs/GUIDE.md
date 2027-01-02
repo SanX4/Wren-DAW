@@ -632,8 +632,9 @@ lists what can be asked for.
 
 ## Shortcuts
 
-**Help > Shortcuts and mouse** shows them all, and **Options > Keyboard
-shortcuts** changes them. Copy, cut, paste, Esc and the mouse gestures stay as they
+**Help > Shortcuts and mouse** (**F1**) shows them all, and **Options > Keyboard
+shortcuts** changes them: type a word or a key at the top to find one. Commands without
+a key can be given one there. Copy, cut, paste, Esc and the mouse gestures stay as they
 are. These are the keys Wren starts with:
 
 | Keys | Action |
@@ -643,22 +644,35 @@ are. These are the keys Wren starts with:
 | Ctrl+R | Record armed tracks |
 | Ctrl+Shift+R | Record an idea: arm a track and record at once |
 | R | Loop playback on or off |
+| C / Shift+C | Metronome / count-in on or off |
+| P | Punch-in on or off |
 | S | Split at the edit cursor |
+| X | Crossfade items that overlap |
+| E | Edit a MIDI item's notes |
+| Shift+W | Add a stretch marker at the cursor |
 | M | Add a marker |
-| Ctrl+T | New track |
+| Ctrl+T / Ctrl+Del | New track / delete the selected tracks |
+| F5 / F6 / F7 | Mute / solo / arm the selected tracks |
+| F | The selected track's effects |
+| Alt+S | Snap to grid on or off |
+| Alt+T / Shift+T | Tempo lane / a tempo change at the cursor |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+M | Show or hide the mixer |
 | Ctrl+B | Show or hide the sidebar |
-| F2 | The selected item's settings, in the sidebar |
+| F2 / F3 / F4 | The item's / track's / song's settings, in the sidebar |
 | Wheel / Alt+wheel | Zoom / scroll sideways |
 | Ctrl+P | Switch between Arrange and Practice |
-| Enter (Practice) | Play or stop the song's loop |
+| Enter / Shift+Enter (Practice) | Play or stop the song's loop / record over it |
 
 ## Choose dark or light
 
 Choose **Options > Appearance**. **Match Windows** is how Wren starts out: dark
 while Windows is dark, light while it is light, changing with it. **Dark** and
 **Light** keep one look whatever Windows uses.
+
+**Accent colour**, below them, is the colour of Play, the main buttons and
+everything that is on or chosen: violet, blue, teal, green, orange or pink.
+Recording stays red.
 
 ## Get new versions
 

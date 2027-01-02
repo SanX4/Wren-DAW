@@ -810,6 +810,13 @@ fn transport(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// Records over the loop from the keyboard: when its button would.
+pub(super) fn record_if_ready(app: &mut App) {
+    if app.recording_from.is_some() || readiness(app) == Ready::Ready {
+        app.record_over_song();
+    }
+}
+
 /// What the loop is doing, in a few words.
 fn status_line(app: &App, recording: bool) -> String {
     let Some(song) = &app.session.project.song else { return String::new() };

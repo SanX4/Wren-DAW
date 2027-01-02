@@ -2,6 +2,7 @@
 //! with a handle at the item's foot. The handle is dragged to move it, and
 //! the item's menu adds or takes them away.
 
+use super::shortcuts::Action;
 use super::arrange::{STRIP, View, drawn_items};
 use super::{App, controls, theme};
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Ui};
@@ -55,7 +56,7 @@ pub(super) fn item_menu(app: &mut App, ui: &mut Ui, clip: ClipId) {
     let cursor = app.session.cursor;
     let can_add = !item.is_midi() && cursor > item.start && cursor < item.end();
     let marked = !item.stretch_markers.is_empty();
-    if controls::menu_item(ui, "Add stretch marker at cursor", "", can_add) {
+    if controls::menu_item(ui, "Add stretch marker at cursor", &app.keys.text(Action::StretchMarker), can_add) {
         add_at_cursor(app, clip);
     }
     if marked && controls::menu_item(ui, "Remove stretch markers", "", true) {

@@ -32,6 +32,7 @@ mod piano;
 mod plugin_lanes;
 mod metronome;
 mod live_takes;
+mod motion;
 mod midi_inputs;
 mod practice;
 mod song;
@@ -206,7 +207,10 @@ pub struct App {
     /// Off in tests, which must not write the settings of whoever runs them.
     writes_settings: bool,
     readout: toolbar::Readout,
+    /// The bars of the last count-in there was, for switching it on again.
+    count_in_before: u32,
     screen: practice::Screen,
+    screens: motion::Pages,
     practice: practice::Practice,
     /// The open effect window: a track, or `None` for the master bus.
     fx_window: Option<Option<TrackId>>,
@@ -366,7 +370,7 @@ impl App {
     /// Everything except choosing the audio device, so tests can run the editor
     /// without a window or hardware.
     fn with_audio(ctx: &egui::Context, settings: Settings, audio: Audio) -> Self {
-        theme::apply(ctx, settings.appearance);
+        theme::apply(ctx, settings.appearance, settings.accent);
         let context = ctx.clone();
         let keys = Keymap::new(&settings.shortcuts);
         let layout = settings.layout.clone();
@@ -385,6 +389,7 @@ impl App {
             calibrating: false,
             plugin_failures_told: HashSet::new(),
             plugin_restarts: Default::default(),
+            count_in_before: settings.count_in_bars,
             settings,
             keys,
             loader: Loader::new(move || context.request_repaint()),
@@ -425,6 +430,7 @@ impl App {
             writes_settings: false,
             readout: toolbar::Readout::default(),
             screen: practice::Screen::Arrange,
+            screens: Default::default(),
             practice: practice::Practice::default(),
             fx_window: None,
             fx_selected: None,
@@ -1660,7 +1666,7 @@ impl App {
                     practice::Screen::Arrange => practice::Screen::Practice,
                     practice::Screen::Practice => practice::Screen::Arrange,
                 };
-                self.switch_screen(next, ctx, false);
+                self.screen = next;
             }
             Action::PlayStop => self.toggle_play(),
             Action::Pause => self.pause(),
@@ -1694,9 +1700,125 @@ impl App {
             Action::Properties => inspector::open(self, inspector::Tab::Item),
             Action::ZoomIn => self.view.zoom_about_center(1.25),
             Action::ZoomOut => self.view.zoom_about_center(0.8),
-            Action::Click | Action::TempoUp | Action::TempoDown | Action::Tap | Action::SongPlay => {
+            Action::Click | Action::TempoUp | Action::TempoDown | Action::Tap | Action::SongPlay | Action::SongRecord => {
                 practice::shortcut(self, action, ctx);
             }
+            Action::Metronome => self.metronome = !self.metronome,
+            Action::CountIn => {
+                // Back to as many bars as before, or to one.
+                let before = self.count_in_before.max(1);
+                self.set_count_in(if self.settings.count_in_bars > 0 { 0 } else { before });
+            }
+            Action::PunchIn => toolbar::toggle_punch(self),
+            Action::WriteAutomation => {
+                self.auto_write = !self.auto_write;
+                self.info(if self.auto_write { "Automation is written while the song plays." } else { "Automation is no longer written." });
+            }
+            Action::Crossfade => {
+                if self.recording_from.is_none() && !self.crossfade_overlaps() {
+                    self.info("No items overlap without a crossfade.");
+                }
+            }
+            Action::TurnIntoTakes => {
+                if self.recording_from.is_none() && self.session.takes_track().is_some() {
+                    take_lanes::turn_into_takes(self);
+                } else if self.recording_from.is_none() {
+                    self.info("Select audio items on one track to turn them into takes.");
+                }
+            }
+            Action::StretchMarker => {
+                let cursor = self.session.cursor;
+                let project = &self.session.project;
+                let inside = |id: &&ClipId| project.clip(**id).is_some_and(|c| !c.is_midi() && cursor > c.start && cursor < c.end());
+                match self.session.selection.iter().find(inside).copied() {
+                    Some(clip) => stretch_markers::add_at_cursor(self, clip),
+                    None => self.info("Select an audio item and put the cursor inside it to add a stretch marker."),
+                }
+            }
+            Action::EditNotes => {
+                let project = &self.session.project;
+                match self.session.selection.iter().find(|id| project.clip(**id).is_some_and(|c| c.is_midi())).copied() {
+                    Some(clip) => piano::open(self, clip),
+                    None => self.info("Select a MIDI item to edit its notes."),
+                }
+            }
+            Action::DeleteTracks => {
+                let chosen = self.chosen_tracks();
+                if self.recording_from.is_none() && !chosen.is_empty() {
+                    self.delete_tracks(&chosen);
+                }
+            }
+            Action::Mute => self.switch_tracks(controls::Bit::Mute),
+            Action::Solo => self.switch_tracks(controls::Bit::Solo),
+            Action::Arm => self.switch_tracks(controls::Bit::Arm),
+            Action::Effects => {
+                // The same key closes it.
+                if let Some(track) = self.track_or_say() {
+                    self.fx_window = if self.fx_window == Some(Some(track)) { None } else { Some(Some(track)) };
+                    self.fx_selected = None;
+                }
+            }
+            Action::TrackSettings => inspector::open(self, inspector::Tab::Track),
+            Action::SongSettings => inspector::open(self, inspector::Tab::Song),
+            Action::Snap => {
+                self.snap = !self.snap;
+                self.info(if self.snap { "Snap to grid is on." } else { "Snap to grid is off." });
+            }
+            Action::TempoLane => self.show_tempo = !self.show_tempo,
+            Action::TempoChange => tempo::add_at_cursor(self),
+            Action::SignatureChange => {
+                tempo::add_signature(self, self.session.cursor);
+                inspector::open(self, inspector::Tab::Song);
+            }
+            Action::Follow => {
+                self.follow = !self.follow;
+                self.info(if self.follow { "The view follows the playhead." } else { "The view stays where it is." });
+            }
+            Action::Help => self.dialog = Some(dialogs::Dialog::Help),
+        }
+    }
+
+    /// The selected tracks, in the order of the list.
+    fn chosen_tracks(&self) -> Vec<TrackId> {
+        let chosen = self.session.selected_tracks();
+        self.session.project.tracks.iter().map(|t| t.id).filter(|t| chosen.contains(t)).collect()
+    }
+
+    fn track_or_say(&mut self) -> Option<TrackId> {
+        let track = self.session.selected_track.filter(|&t| self.session.project.track(t).is_some());
+        if track.is_none() {
+            self.info("Select a track first.");
+        }
+        track
+    }
+
+    /// Switches mute, solo or arm of the selected tracks, as its button does.
+    fn switch_tracks(&mut self, which: controls::Bit) {
+        if which == controls::Bit::Arm && self.recording_from.is_some() {
+            return;
+        }
+        if let Some(track) = self.track_or_say() {
+            let on = tracks::bit_is_on(self, track, which);
+            tracks::set_bit(self, track, which, !on);
+        }
+    }
+
+    /// Crossfades the selected items that overlap, or every one if none is
+    /// selected. Returns whether any did.
+    fn crossfade_overlaps(&mut self) -> bool {
+        let chosen = self.items_to_crossfade();
+        let any = self.session.project.overlaps_without_crossfade(&chosen) > 0;
+        if any {
+            self.session.crossfade_existing(&chosen);
+        }
+        any
+    }
+
+    fn items_to_crossfade(&self) -> Vec<ClipId> {
+        if self.session.selection.is_empty() {
+            self.session.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
+        } else {
+            self.session.selection.iter().copied().collect()
         }
     }
 
@@ -1824,21 +1946,20 @@ impl App {
         }
         inspector::follow(self, &ctx);
         toolbar::menu_bar(self, ui);
-        match self.screen {
+        // The screens lie side by side, as their names do in the top bar.
+        let (screen, area) = (self.screen, ui.available_rect_before_wrap());
+        let mut screens = std::mem::take(&mut self.screens);
+        screens.show(ui, screen as usize, area, |ui| match screen {
             practice::Screen::Arrange => {
-                // Fades in after coming back from Practice.
-                let arrive = practice::arrival(self, &ctx);
-                ui.scope(|ui| {
-                    ui.set_opacity(arrive);
-                    // The sidebar has the whole height.
-                    inspector::show(self, ui);
-                    mixer::show(self, ui);
-                    toolbar::transport_bar(self, ui);
-                    arrange::show(self, ui);
-                });
+                // The sidebar has the whole height.
+                inspector::show(self, ui);
+                mixer::show(self, ui);
+                toolbar::transport_bar(self, ui);
+                arrange::show(self, ui);
             }
             practice::Screen::Practice => practice::show(self, ui),
-        }
+        });
+        self.screens = screens;
         self.receive_update_answer();
         self.report_missing_files();
         self.ask_about_channels();

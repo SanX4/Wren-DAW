@@ -20,13 +20,48 @@ impl Scope {
     fn overlaps(self, other: Scope) -> bool {
         self == other || self == Scope::Everywhere || other == Scope::Everywhere
     }
+}
 
-    fn heading(self) -> &'static str {
+/// What an action is about, for the headings it is listed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Group {
+    Project,
+    Playing,
+    Recording,
+    Items,
+    Tracks,
+    Tempo,
+    View,
+    Practice,
+}
+
+impl Group {
+    pub(super) const ALL: [Group; 8] = [
+        Group::Project,
+        Group::Playing,
+        Group::Recording,
+        Group::Items,
+        Group::Tracks,
+        Group::Tempo,
+        Group::View,
+        Group::Practice,
+    ];
+
+    pub(super) fn heading(self) -> &'static str {
         match self {
-            Scope::Everywhere => "On both screens",
-            Scope::Arrange => "Arrange",
-            Scope::Practice => "Practice",
+            Group::Project => "Project",
+            Group::Playing => "Playing",
+            Group::Recording => "Recording",
+            Group::Items => "Items",
+            Group::Tracks => "Tracks",
+            Group::Tempo => "Tempo and grid",
+            Group::View => "View",
+            Group::Practice => "On the Practice screen",
         }
+    }
+
+    pub(super) fn actions(self) -> impl Iterator<Item = &'static Info> {
+        ACTIONS.iter().filter(move |info| info.group == self)
     }
 }
 
@@ -38,36 +73,59 @@ pub(super) enum Action {
     Save,
     SaveAs,
     Render,
+    Import,
     Undo,
     Redo,
-    Record,
-    RecordIdea,
-    NewTrack,
-    Duplicate,
-    Mixer,
-    Sidebar,
-    SwitchScreen,
     PlayStop,
     Pause,
     Loop,
     GoToStart,
     GoToEnd,
+    Marker,
+    Metronome,
+    Record,
+    RecordIdea,
+    CountIn,
+    PunchIn,
+    WriteAutomation,
     Split,
+    Duplicate,
     Delete,
     SelectAll,
-    Marker,
-    Import,
+    Crossfade,
+    TurnIntoTakes,
+    StretchMarker,
+    EditNotes,
     Properties,
+    NewTrack,
+    DeleteTracks,
+    Mute,
+    Solo,
+    Arm,
+    Effects,
+    TrackSettings,
+    Snap,
+    TempoLane,
+    TempoChange,
+    SignatureChange,
+    SongSettings,
+    SwitchScreen,
+    Mixer,
+    Sidebar,
+    Follow,
     ZoomIn,
     ZoomOut,
+    Help,
     Click,
     TempoUp,
     TempoDown,
     Tap,
     SongPlay,
+    SongRecord,
 }
 
 pub(super) struct Info {
+    group: Group,
     pub action: Action,
     /// Its name in the settings file, which must never change.
     id: &'static str,
@@ -77,50 +135,129 @@ pub(super) struct Info {
 }
 
 const fn info(
+    group: Group,
     action: Action,
     id: &'static str,
     label: &'static str,
     scope: Scope,
     defaults: &'static [&'static str],
 ) -> Info {
-    Info { action, id, label, scope, defaults }
+    Info { group, action, id, label, scope, defaults }
 }
 
 use Scope::{Arrange, Everywhere, Practice};
 
 pub(super) const ACTIONS: &[Info] = &[
-    info(Action::NewProject, "new", "New project", Everywhere, &["Ctrl+N"]),
-    info(Action::Open, "open", "Open project", Everywhere, &["Ctrl+O"]),
-    info(Action::Save, "save", "Save", Everywhere, &["Ctrl+S"]),
-    info(Action::SaveAs, "save-as", "Save as", Everywhere, &["Ctrl+Shift+S"]),
-    info(Action::Render, "render", "Render to file", Everywhere, &["Ctrl+Alt+R"]),
-    info(Action::Undo, "undo", "Undo", Everywhere, &["Ctrl+Z"]),
-    info(Action::Redo, "redo", "Redo", Everywhere, &["Ctrl+Y", "Ctrl+Shift+Z"]),
-    info(Action::Record, "record", "Record armed tracks", Everywhere, &["Ctrl+R"]),
-    info(Action::RecordIdea, "record-idea", "Record idea", Everywhere, &["Ctrl+Shift+R"]),
-    info(Action::NewTrack, "new-track", "New track", Everywhere, &["Ctrl+T"]),
-    info(Action::Duplicate, "duplicate", "Duplicate selected items", Everywhere, &["Ctrl+D"]),
-    info(Action::Mixer, "mixer", "Show or hide the mixer", Everywhere, &["Ctrl+M"]),
-    info(Action::Sidebar, "sidebar", "Show or hide the sidebar", Arrange, &["Ctrl+B"]),
-    info(Action::SwitchScreen, "switch-screen", "Switch between Arrange and Practice", Everywhere, &["Ctrl+P"]),
-    info(Action::PlayStop, "play", "Play / stop", Arrange, &["Space"]),
-    info(Action::Pause, "pause", "Pause", Arrange, &["Enter"]),
-    info(Action::Loop, "loop", "Loop playback on or off", Arrange, &["R"]),
-    info(Action::GoToStart, "go-to-start", "Go to start", Arrange, &["Home", "W"]),
-    info(Action::GoToEnd, "go-to-end", "Go to end", Arrange, &["End"]),
-    info(Action::Split, "split", "Split at cursor", Arrange, &["S"]),
-    info(Action::Delete, "delete", "Delete selected items", Arrange, &["Delete", "Backspace"]),
-    info(Action::SelectAll, "select-all", "Select all items", Arrange, &["Ctrl+A"]),
-    info(Action::Marker, "marker", "Add marker", Arrange, &["M"]),
-    info(Action::Import, "import", "Import audio files", Arrange, &["Insert", "Ctrl+I"]),
-    info(Action::Properties, "properties", "Item settings", Arrange, &["F2"]),
-    info(Action::ZoomIn, "zoom-in", "Zoom in", Arrange, &["Plus", "Equals"]),
-    info(Action::ZoomOut, "zoom-out", "Zoom out", Arrange, &["Minus"]),
-    info(Action::Click, "click", "Start or stop the click", Practice, &["Space"]),
-    info(Action::TempoUp, "tempo-up", "Tempo up by 1 BPM", Practice, &["Plus", "Equals", "Up"]),
-    info(Action::TempoDown, "tempo-down", "Tempo down by 1 BPM", Practice, &["Minus", "Down"]),
-    info(Action::Tap, "tap", "Tap the tempo", Practice, &["T"]),
-    info(Action::SongPlay, "song-play", "Play or stop the song's loop", Practice, &["Enter"]),
+    info(Group::Project, Action::NewProject, "new", "New project", Everywhere, &["Ctrl+N"]),
+    info(Group::Project, Action::Open, "open", "Open project", Everywhere, &["Ctrl+O"]),
+    info(Group::Project, Action::Save, "save", "Save", Everywhere, &["Ctrl+S"]),
+    info(Group::Project, Action::SaveAs, "save-as", "Save as", Everywhere, &["Ctrl+Shift+S"]),
+    info(Group::Project, Action::Render, "render", "Render to file", Everywhere, &["Ctrl+Alt+R"]),
+    info(Group::Project, Action::Import, "import", "Import audio files", Arrange, &["Insert", "Ctrl+I"]),
+    info(Group::Project, Action::Undo, "undo", "Undo", Everywhere, &["Ctrl+Z"]),
+    info(Group::Project, Action::Redo, "redo", "Redo", Everywhere, &["Ctrl+Y", "Ctrl+Shift+Z"]),
+    info(Group::Playing, Action::PlayStop, "play", "Play / stop", Arrange, &["Space"]),
+    info(Group::Playing, Action::Pause, "pause", "Pause", Arrange, &["Enter"]),
+    info(Group::Playing, Action::Loop, "loop", "Loop playback on or off", Arrange, &["R"]),
+    info(Group::Playing, Action::GoToStart, "go-to-start", "Go to start", Arrange, &["Home", "W"]),
+    info(Group::Playing, Action::GoToEnd, "go-to-end", "Go to end", Arrange, &["End"]),
+    info(Group::Playing, Action::Marker, "marker", "Add marker", Arrange, &["M"]),
+    info(Group::Playing, Action::Metronome, "metronome", "Metronome on or off", Arrange, &["C"]),
+    info(Group::Recording, Action::Record, "record", "Record armed tracks", Everywhere, &["Ctrl+R"]),
+    info(Group::Recording, Action::RecordIdea, "record-idea", "Record idea", Everywhere, &["Ctrl+Shift+R"]),
+    info(Group::Recording, Action::CountIn, "count-in", "Count-in on or off", Arrange, &["Shift+C"]),
+    info(Group::Recording, Action::PunchIn, "punch-in", "Punch-in on or off", Arrange, &["P"]),
+    info(Group::Recording, Action::WriteAutomation, "write-automation", "Write automation while playing", Arrange, &[]),
+    info(Group::Items, Action::Split, "split", "Split at cursor", Arrange, &["S"]),
+    info(Group::Items, Action::Duplicate, "duplicate", "Duplicate selected items", Everywhere, &["Ctrl+D"]),
+    info(Group::Items, Action::Delete, "delete", "Delete selected items", Arrange, &["Delete", "Backspace"]),
+    info(Group::Items, Action::SelectAll, "select-all", "Select all items", Arrange, &["Ctrl+A"]),
+    info(Group::Items, Action::Crossfade, "crossfade", "Crossfade overlapping items", Arrange, &["X"]),
+    info(Group::Items, Action::TurnIntoTakes, "turn-into-takes", "Turn into takes", Arrange, &[]),
+    info(Group::Items, Action::StretchMarker, "stretch-marker", "Add stretch marker at cursor", Arrange, &["Shift+W"]),
+    info(Group::Items, Action::EditNotes, "edit-notes", "Edit a MIDI item's notes", Arrange, &["E"]),
+    info(Group::Items, Action::Properties, "properties", "Item settings", Arrange, &["F2"]),
+    info(Group::Tracks, Action::NewTrack, "new-track", "New track", Everywhere, &["Ctrl+T"]),
+    info(Group::Tracks, Action::DeleteTracks, "delete-tracks", "Delete selected tracks", Arrange, &["Ctrl+Delete"]),
+    info(Group::Tracks, Action::Mute, "mute", "Mute selected tracks", Arrange, &["F5"]),
+    info(Group::Tracks, Action::Solo, "solo", "Solo selected tracks", Arrange, &["F6"]),
+    info(Group::Tracks, Action::Arm, "arm", "Arm selected tracks", Arrange, &["F7"]),
+    info(Group::Tracks, Action::Effects, "effects", "Selected track's effects", Arrange, &["F"]),
+    info(Group::Tracks, Action::TrackSettings, "track-settings", "Track settings", Arrange, &["F3"]),
+    info(Group::Tempo, Action::Snap, "snap", "Snap to grid on or off", Arrange, &["Alt+S"]),
+    info(Group::Tempo, Action::TempoLane, "tempo-lane", "Show or hide the tempo lane", Arrange, &["Alt+T"]),
+    info(Group::Tempo, Action::TempoChange, "tempo-change", "Change tempo at cursor", Arrange, &["Shift+T"]),
+    info(Group::Tempo, Action::SignatureChange, "signature-change", "Change time signature at cursor", Arrange, &[]),
+    info(Group::Tempo, Action::SongSettings, "song-settings", "Song settings", Arrange, &["F4"]),
+    info(Group::View, Action::SwitchScreen, "switch-screen", "Switch between Arrange and Practice", Everywhere, &["Ctrl+P"]),
+    info(Group::View, Action::Mixer, "mixer", "Show or hide the mixer", Everywhere, &["Ctrl+M"]),
+    info(Group::View, Action::Sidebar, "sidebar", "Show or hide the sidebar", Arrange, &["Ctrl+B"]),
+    info(Group::View, Action::Follow, "follow", "Follow playhead on or off", Arrange, &["Shift+F"]),
+    info(Group::View, Action::ZoomIn, "zoom-in", "Zoom in", Arrange, &["Plus", "Equals"]),
+    info(Group::View, Action::ZoomOut, "zoom-out", "Zoom out", Arrange, &["Minus"]),
+    info(Group::View, Action::Help, "help", "Shortcuts and mouse", Everywhere, &["F1"]),
+    info(Group::Practice, Action::Click, "click", "Start or stop the click", Practice, &["Space"]),
+    info(Group::Practice, Action::TempoUp, "tempo-up", "Tempo up by 1 BPM", Practice, &["Plus", "Equals", "Up"]),
+    info(Group::Practice, Action::TempoDown, "tempo-down", "Tempo down by 1 BPM", Practice, &["Minus", "Down"]),
+    info(Group::Practice, Action::Tap, "tap", "Tap the tempo", Practice, &["T"]),
+    info(Group::Practice, Action::SongPlay, "song-play", "Play or stop the song's loop", Practice, &["Enter"]),
+    info(Group::Practice, Action::SongRecord, "song-record", "Record over the song's loop", Practice, &["Shift+Enter"]),
+];
+
+/// What cannot be changed, under headings: the same keys in every program, and
+/// what the mouse does.
+pub(super) const FIXED: &[(&str, &[(&str, &str)])] = &[
+    ("Always the same", &[
+        ("Ctrl+C, X, V", "Copy, cut, paste at cursor"),
+        ("Esc", "Close a window, or clear the loop or the selection"),
+        ("Tab", "Move between controls"),
+        ("Ctrl and +, - or 0", "Make everything larger, smaller or as it was"),
+        ("Shift while dragging", "Ignore snap"),
+    ]),
+    ("Mouse: timeline", &[
+        ("Wheel", "Zoom"),
+        ("Alt or Shift + wheel", "Scroll sideways"),
+        ("Ctrl + wheel", "Track height"),
+        ("Ctrl+Alt + wheel", "Scroll tracks"),
+        ("Drag ruler", "Mark the loop, or the part to punch in"),
+        ("Double-click the tempo lane", "Change the tempo from there"),
+        ("Drag a tempo point", "Its tempo and its place"),
+        ("Right-click the tempo lane", "Gradual changes and time signatures"),
+    ]),
+    ("Mouse: items", &[
+        ("Drag item", "Move it, with all that are selected (Ctrl copies, Alt slips the audio inside)"),
+        ("Drag across empty lanes", "Select items in a box (Ctrl adds to the selection)"),
+        ("Drag item edge", "Trim"),
+        ("Alt + drag item's right edge", "Stretch: same audio, new speed"),
+        ("Drag item top corner", "Fade in or out"),
+        ("Drag item top edge", "Item volume"),
+        ("Drag a stretch marker", "Stretch the sound on both sides of it"),
+        ("Double-click an item", "Its settings, or the notes of a MIDI item"),
+        ("Drag across a take", "Play that part of it"),
+        ("Click a take", "Play all of it there"),
+        ("Alt + drag a take", "Move it"),
+    ]),
+    ("Mouse: tracks and automation", &[
+        ("Drag across track headers", "Select tracks (Ctrl or Shift + click adds more)"),
+        ("Drag a selected track's fader", "Volume of all the selected tracks"),
+        ("Drag a track's name", "Move it, or drop it on a folder"),
+        ("Click an automation lane", "Add a point"),
+        ("Ctrl + click or drag in a lane", "Choose several points"),
+        ("Alt + drag an automation line", "Bend it"),
+        ("Right-click an automation point", "Delete it"),
+    ]),
+    ("Mouse: piano roll", &[
+        ("Click", "Add a note (Ctrl+click selects more)"),
+        ("Drag a note", "Move it; its right end lengthens it"),
+        ("Drag empty space", "Select notes in a box"),
+        ("Right-click a note", "Delete it"),
+        ("Drag in the lane below", "How hard notes play, or the pedal, bend or controller"),
+    ]),
+    ("Mouse: Practice", &[
+        ("Drag the tempo", "Change it quickly"),
+        ("Drag across the song", "Mark the part to loop"),
+        ("Wheel over the song", "Zoom"),
+    ]),
 ];
 
 impl Action {
@@ -193,6 +330,10 @@ impl Chord {
             Key::Equals => "=",
             Key::Delete => "Del",
             Key::Escape => "Esc",
+            Key::PageUp => "Page Up",
+            Key::PageDown => "Page Down",
+            // The arrows by name: the font has no signs for them.
+            other @ (Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) => other.name(),
             other => other.symbol_or_name(),
         })
     }
@@ -355,13 +496,15 @@ pub(super) struct Form {
     waiting: Option<Action>,
     /// What the last change did, or why it was refused.
     note: String,
+    /// Typed to find an action by its words or its key.
+    find: String,
 }
 
 #[cfg(test)]
 impl Form {
     /// As after pressing an action's Change button.
     pub(super) fn waiting_for(action: Action) -> Form {
-        Form { waiting: Some(action), note: String::new() }
+        Form { waiting: Some(action), ..Form::default() }
     }
 }
 
@@ -389,6 +532,23 @@ fn listen(ctx: &egui::Context) -> Option<Heard> {
             .retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_)));
         heard
     })
+}
+
+/// Whether what was typed is in an action's words or its keys.
+fn matches(find: &str, label: &str, keys: &str) -> bool {
+    let find = find.trim().to_lowercase();
+    label.to_lowercase().contains(&find) || keys.to_lowercase().contains(&find)
+}
+
+/// The name of a group, under a thin line unless it is the first.
+pub(super) fn heading(ui: &mut egui::Ui, text: &str, first: bool) {
+    ui.add_space(8.0);
+    if !first {
+        ui.separator();
+        ui.add_space(4.0);
+    }
+    ui.label(controls::strong(text));
+    ui.add_space(2.0);
 }
 
 /// A table cell of a set width, so that the three tables line up.
@@ -454,49 +614,72 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context, mut form: Form) -> Option
         ui.set_width(660.0);
         ui.heading("Keyboard shortcuts");
         ui.label(
-            RichText::new("Press Change, then the new keys. Esc cancels. Copy, cut, paste and Esc stay as they are.").color(theme::c().dim),
+            RichText::new("Press Change, then the new keys. Esc cancels.").color(theme::c().dim),
         );
         ui.add_space(6.0);
         let mut remove = None;
         let mut reset = None;
+        let search = egui::TextEdit::singleline(&mut form.find).hint_text("Find an action or a key").desired_width(f32::INFINITY);
+        ui.add(search);
+        ui.add_space(4.0);
         // The bar stays in view to show that the list goes on.
+        let height = (ctx.content_rect().height() - 250.0).clamp(160.0, 420.0);
         let list = egui::ScrollArea::vertical()
-            .max_height(360.0)
-            .auto_shrink([false, true])
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
         list.show(ui, |ui| {
-            for scope in [Everywhere, Arrange, Practice] {
-                ui.add_space(8.0);
-                ui.label(controls::strong(scope.heading()));
-                egui::Grid::new(("shortcut-grid", scope.heading())).num_columns(5).spacing([8.0, 6.0]).show(
-                    ui,
-                    |ui| {
-                        for info in ACTIONS.iter().filter(|i| i.scope == scope) {
-                            let action = info.action;
-                            cell(ui, 220.0, egui::Label::new(info.label).truncate());
-                            let keys = app.keys.all_text(action);
-                            let shown = if form.waiting == Some(action) {
-                                RichText::new("Press the new keys...").color(theme::c().violet_text)
-                            } else if keys.is_empty() {
-                                RichText::new("none").color(theme::c().dim)
-                            } else {
-                                RichText::new(&keys).font(theme::medium(13.0))
-                            };
-                            cell(ui, 215.0, egui::Label::new(shown).truncate());
-                            if ui.add(Btn::soft("Change").height(26.0)).clicked() {
-                                form.waiting = Some(action);
-                                form.note.clear();
-                            }
-                            if ui.add_enabled(!keys.is_empty(), Btn::quiet("Remove").height(26.0)).clicked() {
-                                remove = Some(action);
-                            }
-                            if ui.add_enabled(app.keys.differs(action), Btn::quiet("Reset").height(26.0)).clicked() {
-                                reset = Some(action);
-                            }
-                            ui.end_row();
+            let mut any = false;
+            for group in Group::ALL {
+                let found: Vec<&Info> = group.actions().filter(|i| matches(&form.find, i.label, &app.keys.all_text(i.action))).collect();
+                if found.is_empty() {
+                    continue;
+                }
+                heading(ui, group.heading(), !any);
+                any = true;
+                egui::Grid::new(("shortcut-grid", group.heading())).num_columns(5).spacing([8.0, 6.0]).show(ui, |ui| {
+                    for info in found {
+                        let action = info.action;
+                        cell(ui, 220.0, egui::Label::new(info.label).truncate());
+                        let keys = app.keys.all_text(action);
+                        let shown = if form.waiting == Some(action) {
+                            RichText::new("Press the new keys...").color(theme::c().violet_text)
+                        } else if keys.is_empty() {
+                            RichText::new("none").color(theme::c().dim)
+                        } else {
+                            RichText::new(&keys).font(theme::medium(13.0))
+                        };
+                        cell(ui, 215.0, egui::Label::new(shown).truncate());
+                        if ui.add(Btn::soft("Change").height(26.0)).clicked() {
+                            form.waiting = Some(action);
+                            form.note.clear();
                         }
-                    },
-                );
+                        if ui.add_enabled(!keys.is_empty(), Btn::quiet("Remove").height(26.0)).clicked() {
+                            remove = Some(action);
+                        }
+                        if ui.add_enabled(app.keys.differs(action), Btn::quiet("Reset").height(26.0)).clicked() {
+                            reset = Some(action);
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+            let found: Vec<_> = FIXED[0].1.iter().filter(|(keys, action)| matches(&form.find, action, keys)).collect();
+            if !found.is_empty() {
+                heading(ui, FIXED[0].0, !any);
+                any = true;
+                egui::Grid::new("shortcut-fixed").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                    for (keys, action) in found {
+                        cell(ui, 220.0, egui::Label::new(*action).truncate());
+                        cell(ui, 300.0, egui::Label::new(RichText::new(*keys).color(theme::c().dim)).truncate());
+                        ui.end_row();
+                    }
+                });
+            }
+            if !any {
+                ui.add_space(12.0);
+                ui.label(RichText::new("No action or key like that.").color(theme::c().dim));
             }
         });
         if let Some(action) = remove {
@@ -556,7 +739,26 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ACTIONS.len(), Action::SongPlay as usize + 1);
+        assert_eq!(ACTIONS.len(), Action::SongRecord as usize + 1);
+        // Each is under one heading, and the headings come in order.
+        let listed: Vec<_> = Group::ALL.into_iter().flat_map(|g| g.actions().map(|i| i.action)).collect();
+        assert!(listed.iter().copied().eq(ACTIONS.iter().map(|i| i.action)));
+    }
+
+    #[test]
+    fn every_key_is_shown_in_signs_the_font_has() {
+        for &key in Key::ALL {
+            let chord = Chord { ctrl: false, shift: false, alt: false, key };
+            assert!(chord.text().is_ascii(), "{key:?} is shown as {}", chord.text());
+        }
+    }
+
+    #[test]
+    fn an_action_is_found_by_its_words_or_its_key() {
+        assert!(matches("", "Split at cursor", "S"));
+        assert!(matches(" SPLIT", "Split at cursor", "S"));
+        assert!(matches("ctrl+m", "Show or hide the mixer", "Ctrl+M"));
+        assert!(!matches("zebra", "Split at cursor", "S"));
     }
 
     #[test]

@@ -173,16 +173,11 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                     app.split_at_cursor();
                 }
                 // Of the selected items, or of all of them.
-                let chosen: Vec<ld_core::ClipId> = if selected {
-                    app.session.selection.iter().copied().collect()
-                } else {
-                    app.session.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
-                };
-                let open = app.session.project.overlaps_without_crossfade(&chosen);
-                if item(ui, "Crossfade overlapping items", "", idle && open > 0) {
-                    app.session.crossfade_existing(&chosen);
+                let open = app.session.project.overlaps_without_crossfade(&app.items_to_crossfade());
+                if item(ui, "Crossfade overlapping items", key(Action::Crossfade), idle && open > 0) {
+                    app.crossfade_overlaps();
                 }
-                if item(ui, "Turn into takes", "", idle && app.session.takes_track().is_some()) {
+                if item(ui, "Turn into takes", key(Action::TurnIntoTakes), idle && app.session.takes_track().is_some()) {
                     super::take_lanes::turn_into_takes(app);
                 }
                 ui.separator();
@@ -205,13 +200,12 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 }
                 ui.menu_button("Master automation", |ui| super::automation::choose_menu(app, ui, None));
                 ui.separator();
-                let chosen = app.session.selected_tracks();
-                let targets: Vec<_> = app.session.project.tracks.iter().map(|t| t.id).filter(|t| chosen.contains(t)).collect();
+                let targets = app.chosen_tracks();
                 let delete = match targets.len() {
                     0 | 1 => "Delete selected track".to_string(),
                     n => format!("Delete {n} selected tracks"),
                 };
-                if item(ui, &delete, "", !targets.is_empty() && app.recording_from.is_none()) {
+                if item(ui, &delete, key(Action::DeleteTracks), !targets.is_empty() && app.recording_from.is_none()) {
                     app.delete_tracks(&targets);
                 }
             });
@@ -225,11 +219,11 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                     inspector::toggle(app);
                     ui.close();
                 }
-                if controls::menu_line(ui, Some(app.show_tempo), "Tempo lane", "", true).clicked() {
+                if controls::menu_line(ui, Some(app.show_tempo), "Tempo lane", key(Action::TempoLane), true).clicked() {
                     app.show_tempo = !app.show_tempo;
                 }
                 ui.separator();
-                if controls::menu_line(ui, Some(app.follow), "Follow playhead", "", true).clicked() {
+                if controls::menu_line(ui, Some(app.follow), "Follow playhead", key(Action::Follow), true).clicked() {
                     app.follow = !app.follow;
                 }
                 ui.separator();
@@ -237,7 +231,7 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 let label = if practising { "Back to Arrange" } else { "Practice" };
                 if plain(ui, label, key(Action::SwitchScreen), true) {
                     let next = if practising { super::practice::Screen::Arrange } else { super::practice::Screen::Practice };
-                    app.switch_screen(next, &ctx, true);
+                    app.screen = next;
                 }
                 ui.separator();
                 if plain(ui, "Zoom in", key(Action::ZoomIn), true) {
@@ -267,14 +261,14 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 }
                 // What opens a window is above; what is on or off is below.
                 controls::menu_heading(ui, "Playing and recording");
-                if controls::menu_line(ui, Some(app.metronome), "Metronome", "", true).clicked() {
+                if controls::menu_line(ui, Some(app.metronome), "Metronome", key(Action::Metronome), true).clicked() {
                     app.metronome = !app.metronome;
                 }
-                if controls::menu_line(ui, Some(app.auto_write), "Write automation while playing", "", true).clicked() {
+                if controls::menu_line(ui, Some(app.auto_write), "Write automation while playing", key(Action::WriteAutomation), true).clicked() {
                     app.auto_write = !app.auto_write;
                 }
                 controls::menu_heading(ui, "Editing");
-                if controls::menu_line(ui, Some(app.snap), "Snap to grid", "", true).clicked() {
+                if controls::menu_line(ui, Some(app.snap), "Snap to grid", key(Action::Snap), true).clicked() {
                     app.snap = !app.snap;
                 }
                 let crossfade = app.settings.layout.crossfade;
@@ -301,7 +295,7 @@ pub(super) fn menu_bar(app: &mut App, ui: &mut Ui) {
                 if item(ui, "What's new...", "", true) {
                     app.dialog = Some(dialogs::Dialog::WhatsNew(super::whats_new::WhatsNew::this_version()));
                 }
-                if item(ui, "Shortcuts and mouse...", "", true) {
+                if item(ui, "Shortcuts and mouse...", key(Action::Help), true) {
                     app.dialog = Some(dialogs::Dialog::Help);
                 }
                 if item(ui, "About Wren...", "", true) {

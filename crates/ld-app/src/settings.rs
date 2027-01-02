@@ -23,6 +23,34 @@ pub enum Appearance {
     Light,
 }
 
+/// The colour of what is switched on or chosen and of the main buttons, Play
+/// among them. None of them is red, which is for recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Accent {
+    #[default]
+    Violet,
+    Blue,
+    Teal,
+    Green,
+    Orange,
+    Pink,
+}
+
+impl Accent {
+    pub const ALL: [Accent; 6] = [Accent::Violet, Accent::Blue, Accent::Teal, Accent::Green, Accent::Orange, Accent::Pink];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Accent::Violet => "Violet",
+            Accent::Blue => "Blue",
+            Accent::Teal => "Teal",
+            Accent::Green => "Green",
+            Accent::Orange => "Orange",
+            Accent::Pink => "Pink",
+        }
+    }
+}
+
 /// How the window was left, so that the next start looks the same.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,6 +93,7 @@ impl Default for Layout {
 pub struct Settings {
     pub layout: Layout,
     pub appearance: Appearance,
+    pub accent: Accent,
     /// Play through an ASIO driver instead of Windows audio.
     pub use_asio: bool,
     pub asio_driver: Option<String>,

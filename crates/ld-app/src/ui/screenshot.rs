@@ -550,7 +550,7 @@ impl App {
             return;
         };
         let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
-        script.wait = 20;
+        script.wait = script.between.unwrap_or(20);
         let numbers: Vec<f32> = rest.split_whitespace().filter_map(|n| n.parse().ok()).collect();
         match (word, numbers.as_slice()) {
             ("show", _) => self.show_named(Some(rest), ctx),
@@ -558,6 +558,12 @@ impl App {
                 let look = if rest == "light" { crate::settings::Appearance::Light } else { crate::settings::Appearance::Dark };
                 super::theme::choose(ctx, look);
             }
+            ("accent", _) => {
+                let accent = crate::settings::Accent::ALL.into_iter().find(|a| a.name().eq_ignore_ascii_case(rest));
+                self.settings.accent = accent.unwrap_or_default();
+                super::theme::set_accent(ctx, self.settings.accent);
+            }
+            ("between", &[frames]) => script.between = Some(frames as u32),
             ("size", &[x, y]) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(x, y)));
                 script.wait = 40;
@@ -594,6 +600,7 @@ impl App {
 /// Steps read from the file `--script` names, one to a line:
 /// `show NAME`, `screen arrange|practice`, `theme dark|light`, `size W H`, `open FILE`, `close`,
 /// `say TEXT`, `fail TEXT` (a message), `wait FRAMES`, `shot FILE`, `move X Y`,
+/// `accent NAME`, `between FRAMES` (how long each next step waits; 20 at first),
 /// `click|rclick|dclick X Y [ctrl|shift|alt]`, `down X Y`, `up X Y`, `drag X Y X Y [ctrl|shift|alt]`,
 /// `scroll X Y DX DY [ctrl]`, `key ctrl+Z`, `type TEXT`.
 pub(super) struct Script {
@@ -601,6 +608,7 @@ pub(super) struct Script {
     /// What each of the next frames gets as input.
     events: VecDeque<(egui::Modifiers, Vec<egui::Event>)>,
     wait: u32,
+    between: Option<u32>,
     taking: Option<PathBuf>,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
 }
@@ -611,7 +619,7 @@ impl Script {
         let file = args.get(args.iter().position(|a| a == "--script")? + 1)?;
         let text = std::fs::read_to_string(file).inspect_err(|e| eprintln!("{file}: {e}")).ok()?;
         let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
-        Some(Script { lines, events: VecDeque::new(), wait: 60, taking: None, image: Default::default() })
+        Some(Script { lines, events: VecDeque::new(), wait: 60, between: None, taking: None, image: Default::default() })
     }
 
     /// Replaces the real mouse and keyboard with the script's.

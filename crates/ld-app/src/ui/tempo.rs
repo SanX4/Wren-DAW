@@ -158,6 +158,15 @@ fn add_change(app: &mut App, x: f32) {
     app.session.project.put_tempo_change(quarters, bpm);
 }
 
+/// A tempo change at the edit cursor, and the lane to set it in.
+pub(super) fn add_at_cursor(app: &mut App) {
+    let map = app.session.project.tempo_map();
+    let (quarters, bpm) = (map.quarters_at(app.session.cursor), map.bpm_at(app.session.cursor));
+    app.session.begin("Add tempo change");
+    app.session.project.put_tempo_change(quarters, bpm);
+    app.show_tempo = true;
+}
+
 /// A change of time signature on the bar line nearest `seconds`, as it is there
 /// until it is set.
 pub(super) fn add_signature(app: &mut App, seconds: f64) {

@@ -13,7 +13,6 @@
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-b7410e?style=flat-square&logo=rust">
   <img alt="Windows 10 and 11, 64-bit" src="https://img.shields.io/badge/Windows%2010%20%C2%B7%2011-x64-2f7bf5?style=flat-square">
   <img alt="License: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-3a3a3a?style=flat-square">
-  <img alt="Status: early release" src="https://img.shields.io/badge/status-early%20release-d69e2e?style=flat-square">
   <br>
   <a href="https://github.com/SanX4/Wren-DAW/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/SanX4/Wren-DAW?style=flat-square&label=release&color=5b47d6"></a>
   <a href="https://github.com/SanX4/Wren-DAW/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/SanX4/Wren-DAW/total?style=flat-square&color=5b47d6"></a>
@@ -41,9 +40,9 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/arrange.png" alt="The Wren editor: drum, bass and pad tracks on a timeline with markers, the transport bar with Record idea, count-in and punch, and the mixer below" width="100%">
+  <img src="docs/images/arrange.png" alt="The Wren editor: drum, bass and pad tracks on a timeline with markers, the transport bar with Record idea, count-in and punch-in, the mixer below and the sidebar with an item's settings" width="100%">
   <br>
-  <sub>A song on the timeline with the mixer below.<br>
+  <sub>A song on the timeline, with the mixer below and the sidebar at the right.<br>
   Every screenshot here is the real app, playing made-up demo songs.</sub>
 </p>
 
@@ -97,7 +96,7 @@
       <br>
       <sub>Two bars marked for a punch-in.</sub>
       <h3>Fix one mistake</h3>
-      Mark the part, turn <b>Punch</b> on and play along. Only that part is replaced, recording stops by itself, and the old version is kept as a take. A count-in gets you ready.
+      Mark the part, turn <b>Punch-in</b> on and play along. Only that part is replaced, recording stops by itself, and the old version is kept as a take. A count-in gets you ready.
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/takes.png" alt="A bass track with three takes in lanes below it, a different part of each one playing" width="100%">
@@ -132,11 +131,11 @@
       Name a project and it gets a folder of its own, with your imported audio, your recordings and your saves kept apart. Move the folder and the whole song goes along.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/light.png" alt="The timeline and mixer in the light look" width="100%">
+      <img src="docs/images/light.png" alt="The timeline, mixer and sidebar in the light look with a blue accent" width="100%">
       <br>
-      <sub>The light look.</sub>
-      <h3>Dark or light</h3>
-      Wren follows the Windows setting, or stays the way you choose in <b>Options > Appearance</b>.
+      <sub>The light look, in blue.</sub>
+      <h3>Dark or light, in your colour</h3>
+      Wren follows the Windows setting, or stays the way you choose in <b>Options > Appearance</b>. Six accent colours are there too.
     </td>
   </tr>
 </table>
@@ -149,7 +148,7 @@
   <tr>
     <td width="33%" valign="top">
       <h4>✂️ Timeline</h4>
-      Drag and drop import · move, copy, trim, split and slip · select with a box · one fader move for several tracks · fades, automatic crossfades and item volume · snap to grid · loop selection · markers · any number of tracks · stretch or pitch-shift an item
+      Drag and drop import · move, copy, trim, split and slip · select with a box · one fader move for several tracks · fades, automatic crossfades and item volume · snap to grid · loop selection · markers · any number of tracks · stretch or pitch-shift an item · stretch markers · tempo and time signature changes
     </td>
     <td width="33%" valign="top">
       <h4>🎚️ Mixing</h4>
@@ -157,7 +156,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>🎙️ Recording</h4>
-      Mono or stereo inputs · software monitoring · click and count-in · punch-in · takes · one-press <b>Record idea</b> · loopback calibration · input levels
+      Mono or stereo inputs · software monitoring · click and count-in · punch-in · takes · the waveform as you play · one-press <b>Record idea</b> · loopback calibration · input levels
     </td>
   </tr>
   <tr>
@@ -171,7 +170,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>💾 Projects</h4>
-      Readable <code>.wren</code> files · 200 levels of undo · autosave · a tidy folder for each project · missing files finder · your own keyboard shortcuts · dark and light looks
+      Readable <code>.wren</code> files · 200 levels of undo · autosave · a tidy folder for each project · missing files finder · a song in one file to share · your own keyboard shortcuts · dark and light looks, six accent colours
     </td>
   </tr>
 </table>
@@ -224,8 +223,7 @@ in place. To come from 0.7.0 or older, install the new one by hand, once.
 > `Get-FileHash` on it in PowerShell.
 
 > [!IMPORTANT]
-> **This is an early release**, still before version 1.0. Wren has been tried on Windows 11. Keep
-> backups of recordings you cannot make again, and please
+> Wren has been tried on Windows 11. Keep backups of recordings you cannot make again, and please
 > [report what breaks](https://github.com/SanX4/Wren-DAW/issues).
 
 <a id="what-it-cannot-do-yet"></a>

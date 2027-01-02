@@ -145,7 +145,7 @@ fn overlaps_already_there_are_crossfaded_from_the_edit_menu() {
     h.settle();
     h.click(line(&h, "Edit"));
     h.settle();
-    h.click(line(&h, "Crossfade overlapping items"));
+    h.click(line(&h, "Crossfade overlapping items X"));
     close(h.clip(a).fade_out, 1.0, 1e-9);
     close(h.clip(b).fade_in, 1.0, 1e-9);
     assert_eq!(h.app.session.undo_label(), Some("Crossfade overlaps"));

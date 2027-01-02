@@ -158,8 +158,7 @@ fn the_track_menu_works_on_every_selected_track() {
     h.ctrl(Key::Z);
 
     h.app.session.select_tracks([first, second].into(), Some(first));
-    // A menu line with no shortcut ends in a space.
-    choose(&mut h, "Track", "Delete 2 selected tracks ");
+    choose(&mut h, "Track", "Delete 2 selected tracks Ctrl+Del");
     let left: Vec<TrackId> = h.app.session.project.tracks.iter().map(|t| t.id).collect();
     assert_eq!(left, [third]);
     assert_eq!(h.app.session.undo_label(), Some("Delete tracks"));
