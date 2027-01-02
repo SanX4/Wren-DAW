@@ -161,7 +161,7 @@ fn split(text: &str) -> Item {
         };
         let mut more = words[1..].to_vec();
         if let Some((t, _)) = more.first_mut() {
-            let rest = t.trim_start_matches(':').trim_start();
+            let rest = t.trim_start_matches([':', ',', ';']).trim_start();
             let mut letters = rest.chars();
             *t = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default();
         }
@@ -518,6 +518,16 @@ item("Several practice songs", &[("Each song lives in a project of its own.", fa
     fn a_menu_in_bold_is_the_title_and_keeps_its_dots() {
         let added = &parse(LOG)[0].groups[0].items;
         assert_eq!(added[1], item("File > Rename project...", &[("Renames the folder and the file together.", false)]));
+    }
+
+    #[test]
+    fn no_text_of_this_version_starts_with_a_comma_or_a_small_letter() {
+        let mine = releases_between(CHANGELOG, None, &update::running());
+        for change in mine[0].groups.iter().flat_map(|g| &g.items) {
+            let Some(first) = change.more.first().and_then(|(t, _)| t.chars().next()) else { continue };
+            assert!(!first.is_ascii_punctuation() || first == '(', "{}: {:?}", change.title, change.more);
+            assert!(!first.is_lowercase(), "{}: {:?}", change.title, change.more);
+        }
     }
 
     #[test]
